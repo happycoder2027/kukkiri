@@ -10,7 +10,7 @@ import uuid
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent, QThread
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent, QThread, QItemSelectionModel
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
@@ -25,6 +25,7 @@ from kukkiri.i18n import tr
 class MaskCanvas(QWidget):
     edited = Signal(object)
     selected = Signal(str)
+    toggled_selection = Signal(str)
     interaction = Signal()
     painted = Signal(object)
 
@@ -33,14 +34,16 @@ class MaskCanvas(QWidget):
         self.setMinimumSize(480, 270)
         self.frame = self.project = None
         self.fi, self.region_id, self.mode = 0, None, "edit"
+        self.selected_ids = set()
         self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
         self.image_rect = QRectF()
         self.brush_size, self.stroke, self.cursor = 65, None, None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-    def set_frame(self, frame, project, fi, region_id):
+    def set_frame(self, frame, project, fi, region_id, selected_ids=None):
         self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
+        self.selected_ids = set(selected_ids) if selected_ids is not None else ({region_id} if region_id else set())
         self.points = []
         for r in project["regions"]:
             if r["id"] == region_id and r["start"] <= fi <= r["end"]:
@@ -84,8 +87,12 @@ class MaskCanvas(QWidget):
             for region, d in outlines:
                 color = QColor("#39e07b" if region["enabled"] else "#ff6a6a")
                 x0, y0, x1, y1 = d.box
-                painter.setPen(QPen(color, 2 if region["id"] == self.region_id else 1))
+                selected = region["id"] in self.selected_ids
+                painter.setPen(QPen(QColor("#ffdc57") if selected else color, 3 if selected else 1))
                 painter.drawRect(QRectF(self._screen((x0 / w, y0 / h)), self._screen((x1 / w, y1 / h))))
+                if selected:
+                    tag = f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])}"
+                    painter.drawText(self._screen((x0 / w, y0 / h)) + QPointF(4, -4), tag)
             if overlap:
                 painter.setPen(QColor("white"))
                 painter.fillRect(QRectF(self.image_rect.x(), self.image_rect.y(), self.image_rect.width(), 25), QColor(0, 0, 0, 180))
@@ -213,6 +220,11 @@ class MaskCanvas(QWidget):
         self.interaction.emit()
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         point = self._normal(event.position())
+        if event.button() == Qt.MouseButton.LeftButton and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            hit = self._selection_hit(point)
+            if hit is not None:
+                self.toggled_selection.emit(hit)
+            return  # Ctrl-click selects in every tool; it never paints or drags vertices.
         if self.mode in ("paint", "erase"):
             if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
                 self._begin_brush(point, self.mode == "erase" or event.button() == Qt.MouseButton.RightButton)
@@ -242,6 +254,28 @@ class MaskCanvas(QWidget):
             if d and d.box[0] <= point[0] * w < d.box[2] and d.box[1] <= point[1] * h < d.box[3]:
                 self.selected.emit(r["id"])
                 break
+
+    def _selection_hit(self, point):
+        """Prefer a box edge when several region bounds overlap."""
+        h,w = self.frame.shape[:2]
+        x,y = point[0]*w, point[1]*h
+        hits=[]
+        scale=max(1e-6,self.image_rect.width()/w)
+        for region in reversed(self.project["regions"]):
+            d=masks.region_at(region,self.fi,(h,w))
+            if d is None:
+                continue
+            x0,y0,x1,y1=d.box
+            border=min(abs(x-x0),abs(x-x1),abs(y-y0),abs(y-y1))*scale
+            margin=8/scale
+            if x0-margin <= x <= x1+margin and y0-margin <= y <= y1+margin:
+                hits.append((border,region["id"]))
+        edges=[hit for hit in hits if hit[0] <= 8]
+        if edges:
+            closest=min(hit[0] for hit in edges)
+            tied=[hit for hit in edges if hit[0]<=closest+1]
+            return next((rid for _,rid in tied if rid not in self.selected_ids),tied[0][1])
+        return hits[0][1] if hits else None
 
     def mouseMoveEvent(self, event):
         self.cursor = event.position() if self.image_rect.contains(event.position()) else None
@@ -275,6 +309,52 @@ class MaskCanvas(QWidget):
         super().leaveEvent(event)
 
 
+class ContinuityBar(QWidget):
+    seek = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(24)
+        self.profile, self.frame = None, 0
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event):
+        p=QPainter(self)
+        p.fillRect(self.rect(),QColor("#40454b"))
+        data=self.profile
+        if not data:
+            return
+        first,stop=data["first"],data["stop"]
+        def x(frame): return (frame-first)*self.width()/max(1,stop-first)
+        for a,b in data["runs"]:
+            p.fillRect(QRectF(x(a),3,max(1,x(b+1)-x(a)),18),QColor("#38b875" if data["enabled"] else "#ae6262"))
+            p.fillRect(QRectF(x(a),0,3,24),QColor("#ffc857"))
+        for cut in data["cuts"]:
+            p.fillRect(QRectF(x(cut),0,2,24),QColor("#ff6060"))
+        p.setPen(QPen(QColor("white"),2))
+        p.drawLine(QPointF(x(self.frame+.5),0),QPointF(x(self.frame+.5),24))
+
+    def mousePressEvent(self,event):
+        if self.profile and event.button()==Qt.MouseButton.LeftButton:
+            a,b=self.profile["first"],self.profile["stop"]
+            self.seek.emit(min(b-1,max(a,a+int(event.position().x()*(b-a)/max(1,self.width())))))
+
+
+class ContinuityWorker(QThread):
+    def __init__(self, project, region, first, stop, cache, revision, parent):
+        super().__init__(parent)
+        self.args = project, region, first, stop
+        self.cache, self.revision = cache, revision
+        self.result = self.error = None
+
+    def run(self):
+        from kukkiri.mask_continuity import profile
+        try:
+            self.result, self.cache = profile(*self.args,cache=self.cache,cancelled=self.isInterruptionRequested)
+        except Exception as e:
+            self.error=str(e)
+
+
 class PropagationWorker(QThread):
     progress = Signal(int, int)
 
@@ -297,7 +377,7 @@ class PropagationWorker(QThread):
 
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
-                 gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None):
+                 gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Review and edit masks"))
         self.resize(1150, 730)
@@ -317,11 +397,19 @@ class MaskReviewDialog(QDialog):
         self.last_edit = None
         self.worker = self.scan_temp = None
         self.propagation_worker = self.propagation_progress = None
+        self.continuity_worker = None
+        self.continuity_revision, self.continuity_closed = 0, False
+        self.continuity_profile, self.continuity_cache_id, self.continuity_cache = None, None, {}
+        self.continuity_timer=QTimer(self)
+        self.continuity_timer.setSingleShot(True)
+        self.continuity_timer.setInterval(100)
+        self.continuity_timer.timeout.connect(self._launch_continuity)
         self.scan_log = self.scan_log_path = None
         self.canvas = MaskCanvas()
         self.canvas.edited.connect(self._edited)
         self.canvas.painted.connect(self._painted)
         self.canvas.selected.connect(self._select_id)
+        self.canvas.toggled_selection.connect(self._toggle_region_selection)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
         self.timeline.setRange(self.first_frame, self.stop_frame - 1)
         self.timeline.valueChanged.connect(self._seek)
@@ -382,6 +470,9 @@ class MaskReviewDialog(QDialog):
         self.merge_button = QPushButton(tr("Merge selected regions (this period)"))
         self.merge_button.setToolTip(tr("Ctrl-click or Shift-click enabled regions, then merge their mask shapes into one region for this review period. The enclosing rectangle is not filled."))
         self.merge_button.clicked.connect(self._merge_regions)
+        self.merge_selection_label=QLabel()
+        self.merge_selection_label.setWordWrap(True)
+        self.regions.itemSelectionChanged.connect(self._selection_changed)
         remove_key.clicked.connect(self._delete_key)
         delete.clicked.connect(self._delete_region)
         self.detect = QPushButton(tr("Run detection only"))
@@ -463,7 +554,7 @@ class MaskReviewDialog(QDialog):
         sidebar = QVBoxLayout()
         for widget in (self.confidence_group, self.detect, self.detect_frame, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, self.regions, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
-                       remove_key, delete, self.merge_button):
+                       remove_key, delete):
             sidebar.addWidget(widget)
         view = QVBoxLayout()
         view.addWidget(self.canvas, 1)
@@ -471,6 +562,23 @@ class MaskReviewDialog(QDialog):
                                   start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"]))
         section_label.setWordWrap(True)
         view.addWidget(section_label)
+        self.continuity_label=QLabel()
+        self.continuity_label.setWordWrap(True)
+        self.continuity_bar=ContinuityBar()
+        self.continuity_bar.seek.connect(self.timeline.setValue)
+        continuity_help=QLabel(tr("Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut. Actual smoothing also depends on export sampling and motion confidence."))
+        continuity_help.setWordWrap(True)
+        if temporal_smoothing is not None:
+            text=(tr("Temporal smoothing is off for export; the strip shows mask continuity only.") if not temporal_smoothing else
+                  tr("Export smoothing: up to {percent}% previous output. Links show eligibility, not measured blending weights.",percent=round(100*temporal_smoothing)))
+            continuity_help.setText(continuity_help.text()+"\n"+text)
+        view.addWidget(self.continuity_label)
+        view.addWidget(self.continuity_bar)
+        view.addWidget(continuity_help)
+        merge_row=QHBoxLayout()
+        merge_row.addWidget(self.merge_selection_label,1)
+        merge_row.addWidget(self.merge_button)
+        view.addLayout(merge_row)
         view.addWidget(self.timeline)
         bar = QHBoxLayout()
         for widget in (prev, self.play, nxt, self.frame_box, self.position, self.overlay):
@@ -518,6 +626,76 @@ class MaskReviewDialog(QDialog):
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
 
+    def _invalidate_continuity(self):
+        if self.continuity_closed:
+            return
+        self.continuity_revision+=1
+        self.continuity_profile=self.continuity_bar.profile=None
+        self.continuity_bar.update()
+        if self.continuity_worker is not None:
+            self.continuity_worker.requestInterruption()
+        self.continuity_timer.start(100)
+        self._continuity_text()
+
+    def _launch_continuity(self):
+        if self.continuity_closed:
+            return
+        if self.continuity_worker is not None:
+            return  # Completion launches the newest revision after cancellation.
+        if self._busy():
+            self.continuity_timer.start(100)
+            return
+        region=self._region()
+        if region is None:
+            return
+        project={k:self.project[k] for k in ("width","height","cuts")}
+        snapshot=dict(region, **{k:dict(region.get(k,{})) for k in ("samples","brushes","frame_shapes")})
+        cache=self.continuity_cache if region["id"]==self.continuity_cache_id else {}
+        worker=ContinuityWorker(project,snapshot,self.first_frame,self.stop_frame,cache,self.continuity_revision,self)
+        self.continuity_worker=worker
+        worker.finished.connect(self._continuity_done)
+        worker.start()
+
+    def _continuity_done(self):
+        worker=self.continuity_worker
+        if worker is None:
+            return
+        self.continuity_worker=None
+        if not self.continuity_closed and worker.revision==self.continuity_revision:
+            if worker.error:
+                self.continuity_label.setText(tr("Could not check mask continuity: {error}",error=worker.error))
+            elif worker.result is not None:
+                self.continuity_profile=self.continuity_bar.profile=worker.result
+                self.continuity_cache_id=worker.result["id"]
+                self.continuity_cache=worker.cache
+                self._continuity_text()
+                self.continuity_bar.update()
+        elif not self.continuity_closed:
+            self.continuity_timer.start(0)
+        worker.deleteLater()
+
+    def _continuity_text(self):
+        region=self._region()
+        if region is None:
+            self.continuity_label.setText(tr("Select a region to inspect linked frames. Ctrl-click boxes or list rows to select several for merging."))
+            return
+        tag=f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])} · {region['id']}"
+        data=self.continuity_profile
+        if not region["enabled"]:
+            text=tr("Excluded region: no restoration or smoothing history.")
+        elif data is None or data["id"]!=region["id"]:
+            text=tr("Checking mask continuity…")
+        else:
+            run=next(((a,b) for a,b in data["runs"] if a<=self.fi<=b),None)
+            if run is None:
+                text=tr("Frame {frame}: no mask here; history is interrupted.",frame=self.fi)
+            else:
+                a,b=run
+                text=tr("Linked masks: frames {start}–{end} ({begin:.3f}–{finish:.3f}s).",start=a,end=b,begin=a/self.project["fps"],finish=(b+1)/self.project["fps"])
+                text+=" "+(tr("Frame {frame}: history starts here.",frame=self.fi) if self.fi==a else
+                            tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=self.fi))
+        self.continuity_label.setText(tag+"\n"+text)
+
     def _busy(self):
         return self.worker is not None or self.propagation_worker is not None
 
@@ -564,11 +742,11 @@ class MaskReviewDialog(QDialog):
     def _list(self):
         self.regions.blockSignals(True)
         self.regions.clear()
-        for region in self.project["regions"]:
+        for number, region in enumerate(self.project["regions"], 1):
             if region["end"] < self.first_frame or region["start"] >= self.stop_frame:
                 continue
             label = tr({"mosaic": "Mosaic", "face": "Face detection", "manual": "Manual mask"}.get(region["label"], region["label"]))
-            text = f"{region['id']} · {label} · {region['start']}–{region['end']}"
+            text = f"R{number} · {region['id']} · {label} · {region['start']}–{region['end']}"
             sample = region.get("samples", {}).get(str(self.fi))
             if sample:
                 text += f" · {sample.get('score', 1):.0%}"
@@ -581,6 +759,8 @@ class MaskReviewDialog(QDialog):
                 self.regions.setCurrentItem(item)
         self.regions.blockSignals(False)
         self._details()
+        self._update_merge_selection()
+        self._invalidate_continuity()
 
     def _details(self):
         region = self._region()
@@ -618,12 +798,43 @@ class MaskReviewDialog(QDialog):
         item = self.regions.item(row)
         self.current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         self._details()
+        self._invalidate_continuity()
+        self._refresh()
+
+    def _selection_changed(self):
+        self._update_merge_selection()
+        self._refresh()
+
+    def _update_merge_selection(self):
+        count=len(self.regions.selectedItems())
+        self.merge_selection_label.setText(tr("Merge selection: {count} regions. Ctrl-click boxes or list rows; checkboxes enable restoration.",count=count))
+        self.merge_button.setEnabled(count>=2 and not self._busy())
+
+    def _toggle_region_selection(self, region_id):
+        self.regions.blockSignals(True)
+        for i in range(self.regions.count()):
+            item=self.regions.item(i)
+            if item.data(Qt.ItemDataRole.UserRole)==region_id:
+                item.setSelected(not item.isSelected())
+                if item.isSelected():
+                    self.regions.setCurrentItem(item,QItemSelectionModel.SelectionFlag.NoUpdate)
+                break
+        selected=self.regions.selectedItems()
+        current=self.regions.currentItem()
+        if current is None or not current.isSelected():
+            current=selected[-1] if selected else None
+            self.regions.setCurrentItem(current,QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.current_id=current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.regions.blockSignals(False)
+        self._details()
+        self._update_merge_selection()
+        self._invalidate_continuity()
         self._refresh()
 
     def _select_id(self, region_id):
         for row in range(self.regions.count()):
             if self.regions.item(row).data(Qt.ItemDataRole.UserRole) == region_id:
-                self.regions.setCurrentRow(row)
+                self.regions.setCurrentRow(row,QItemSelectionModel.SelectionFlag.ClearAndSelect)
                 return
 
     def _enabled(self, item):
@@ -631,6 +842,7 @@ class MaskReviewDialog(QDialog):
         region = next(r for r in self.project["regions"] if r["id"] == item.data(Qt.ItemDataRole.UserRole))
         region["enabled"] = item.checkState() == Qt.CheckState.Checked
         self.dirty = True
+        self._invalidate_continuity()
         self._refresh()
 
     def _seek(self, frame):
@@ -655,7 +867,11 @@ class MaskReviewDialog(QDialog):
 
     def _refresh(self):
         if self.frame is not None:
-            self.canvas.set_frame(self.frame, self.project, self.fi, self.current_id)
+            selected={i.data(Qt.ItemDataRole.UserRole) for i in self.regions.selectedItems()}
+            self.canvas.set_frame(self.frame, self.project, self.fi, self.current_id,selected)
+        self.continuity_bar.frame=self.fi
+        self.continuity_bar.update()
+        self._continuity_text()
 
     def _next_frame(self):
         if self._busy():
@@ -798,6 +1014,7 @@ class MaskReviewDialog(QDialog):
         a, b = self.start.value(), self.end.value()
         region["start"], region["end"] = min(a, b), max(a, b)
         self.dirty = True
+        self._invalidate_continuity()
         self._refresh()
 
     def _propagate(self):
@@ -930,8 +1147,10 @@ class MaskReviewDialog(QDialog):
             self._list()
             self._refresh()
             self.status.setText(tr("Merged shapes into one region. Only the mask is restored, not the entire rectangle."))
+            self.merge_selection_label.setText(tr("Merged into {region}: one shared region identity. Gaps and cuts still interrupt history.",region=region_id))
         except ValueError as e:
             self.status.setText(tr(str(e)))
+            self.merge_selection_label.setText(tr(str(e)))
         finally:
             progress.close()
             progress.deleteLater()
@@ -1134,6 +1353,13 @@ class MaskReviewDialog(QDialog):
             return
         if result != QDialog.DialogCode.Accepted and self.dirty:
             if QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
+                return
+        self.continuity_closed=True
+        self.continuity_timer.stop()
+        if self.continuity_worker is not None:
+            self.continuity_worker.requestInterruption()
+            if not self.continuity_worker.wait(5000):
+                self.continuity_closed=False
                 return
         self.timer.stop()
         self._cancel_scan()

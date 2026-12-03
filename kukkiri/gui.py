@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import math
 import os
 import re
 import sys
@@ -151,6 +153,21 @@ def _section_text(job: Job) -> str:
     return tr("from {start}", start=job.start) if job.start else tr("whole video")
 
 
+def _section_times(start, duration):
+    start,duration=start.strip(),duration.strip()
+    for text,is_duration in ((start,False),(duration,True)):
+        if text:
+            value=_seconds(text)
+            if not math.isfinite(value) or value<0 or (is_duration and value<=0):
+                raise ValueError("Invalid section time")
+    return start,duration
+
+
+def _section_key(source):
+    path=os.path.normcase(str(Path(source).resolve()))
+    return "sections/"+hashlib.sha256(path.encode("utf-8")).hexdigest()
+
+
 class SectionDialog(QDialog):
 
     def __init__(self, parent, job: Job) -> None:
@@ -179,9 +196,7 @@ class SectionDialog(QDialog):
 
     def _ok(self) -> None:
         try:
-            for t in (self.start.text().strip(), self.duration.text().strip()):
-                if t:
-                    _seconds(t)
+            _section_times(self.start.text(),self.duration.text())
         except ValueError:
             self.error.setText(tr("Times are seconds, mm:ss or hh:mm:ss."))
             return
@@ -619,8 +634,12 @@ class MainWindow(QMainWindow):
         self.requeue_btn = QPushButton()
         self.requeue_btn.setEnabled(False)
         self.requeue_btn.clicked.connect(self._requeue_selected)
+        self.clear_cut_btn=QPushButton()
+        self.clear_cut_btn.setEnabled(False)
+        self.clear_cut_btn.clicked.connect(self._clear_selected_cuts)
         self.table.itemSelectionChanged.connect(self._update_requeue)
         top.insertWidget(0, self.requeue_btn)
+        top.insertWidget(1, self.clear_cut_btn)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
@@ -679,6 +698,8 @@ class MainWindow(QMainWindow):
                             (self.folder_btn.setText, "Add folder"), (self.remove_btn.setText, "Remove"),
                             (self.review_btn.setText, "Review masks"),
                             (self.requeue_btn.setText, "Queue again"),
+                            (self.clear_cut_btn.setText, "Clear cut"),
+                            (self.clear_cut_btn.setToolTip, "Clear selected videos' cut ranges and their saved defaults. They return to Waiting for full-length export. Reviewed masks and previous outputs are kept. Available when the queue is idle."),
                             (self.requeue_btn.setToolTip, "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept."),
                             (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
                             (self.advanced_btn.setText, "Advanced"),
@@ -1080,7 +1101,8 @@ class MainWindow(QMainWindow):
         for path in collect_videos(paths):
             if path.suffix.lower() not in VIDEO_EXTS:
                 continue
-            job = Job(path, "", "")
+            start,duration=self._load_section(path)
+            job = Job(path, start, duration)
             saved_masks = path.with_suffix(".kukkiri-masks.json")
             if saved_masks.exists():
                 job.mask_project = saved_masks
@@ -1101,8 +1123,44 @@ class MainWindow(QMainWindow):
 
     def set_section(self, row: int, start: str, duration: str) -> None:
         job = self.jobs[row]
-        job.start, job.duration = start.strip(), duration.strip()
+        job.start, job.duration = _section_times(start,duration)
+        key=_section_key(job.src)
+        if not (job.start or job.duration):
+            self.settings.remove(key)
+        else:
+            try:
+                stat=job.src.stat()
+                self.settings.setValue(key,json.dumps({"size":stat.st_size,"mtime_ns":stat.st_mtime_ns,
+                                                       "start":job.start,"duration":job.duration}))
+            except OSError:
+                pass
+        self.settings.sync()
         self.table.item(row, _SECTION).setText(_section_text(job))
+        self._update_requeue()
+
+    def _load_section(self, source):
+        try:
+            saved=json.loads(self.settings.value(_section_key(source),"") or "{}")
+            stat=source.stat()
+            if saved.get("size")==stat.st_size and saved.get("mtime_ns")==stat.st_mtime_ns:
+                return _section_times(saved["start"],saved["duration"])
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            pass
+        return "",""
+
+    def _clear_selected_cuts(self):
+        if self.proc is not None:
+            return
+        rows=sorted({i.row() for i in self.table.selectedIndexes()})
+        changed=False
+        for row in rows:
+            if self.jobs[row].start or self.jobs[row].duration:
+                self.set_section(row,"","")
+                self._set(row,"Waiting",0,"","")
+                changed=True
+        if changed:
+            self._status("Cuts cleared and saved defaults removed. Press Start to export the full video.")
+        self._update_requeue()
 
     def _edit_section(self, job: Job) -> None:
         if job.status != "Waiting":
@@ -1133,6 +1191,7 @@ class MainWindow(QMainWindow):
             dialog = MaskReviewDialog(self, job.src, project_path=job.mask_project, weights=self.weights.text(),
                                       model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
                                       threshold=self.confidence.value() if self.custom_confidence.isChecked() else None,
+                                      temporal_smoothing=self.temporal_smoothing.value()/100,
                                       gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
@@ -1240,6 +1299,8 @@ class MainWindow(QMainWindow):
 
     def _update_requeue(self) -> None:
         self.requeue_btn.setEnabled(self.proc is None and bool(self._requeue_rows()))
+        rows={i.row() for i in self.table.selectedIndexes() if i.row()<len(self.jobs)}
+        self.clear_cut_btn.setEnabled(self.proc is None and any(self.jobs[i].start or self.jobs[i].duration for i in rows))
 
     def _requeue_selected(self) -> None:
         if self.proc is not None:

@@ -319,6 +319,96 @@ def test_queue_time_period_is_forwarded_to_mask_review(window, tmp_path, monkeyp
     window.table.selectRow(0)
     window.custom_confidence.setChecked(True)
     window.confidence.setValue(.12)
+    window.temporal_smoothing.setValue(90)
     window._review_masks()
     assert calls[0]["start_s"] == 62.5 and calls[0]["duration_s"] == 5.
     assert calls[0]["threshold"] == .12
+    assert calls[0]["temporal_smoothing"] == .9
+
+
+def test_cut_range_survives_remove_readd_and_new_window(window,tmp_path):
+    source=tmp_path/"generated-saved-section.mp4"
+    source.write_bytes(b"generated metadata only")
+    window.add_files([str(source)])
+    window.set_section(0,"01:02.5","00:05")
+    window.table.selectRow(0)
+    window._remove_selected()
+    window.add_files([str(source)])
+    assert (window.jobs[0].start,window.jobs[0].duration)==("01:02.5","00:05")
+    reopened=gui.MainWindow()
+    try:
+        reopened.add_files([str(source)])
+        assert (reopened.jobs[0].start,reopened.jobs[0].duration)==("01:02.5","00:05")
+        assert reopened.table.item(0,gui._SECTION).text()==window.table.item(0,gui._SECTION).text()
+    finally:
+        reopened.close()
+        reopened.deleteLater()
+
+
+def test_clear_cut_resets_finished_row_and_persisted_default_keeps_masks_and_output(window,tmp_path,monkeypatch):
+    source=tmp_path/"generated-source.mp4"
+    source.write_bytes(b"generated metadata only")
+    window.add_files([str(source)])
+    window.set_section(0,"12","5")
+    job=window.jobs[0]
+    job.mask_project=tmp_path/"generated-masks.json"
+    output=tmp_path/"generated-previous-output.mp4"
+    output.write_bytes(b"generated previous output")
+    job.output=output
+    window._set(0,"Done",100,"","")
+    window.table.selectRow(0)
+    assert window.clear_cut_btn.isEnabled()
+    window.clear_cut_btn.click()
+    assert (job.start,job.duration,job.status)==("","","Waiting")
+    assert job.mask_project==tmp_path/"generated-masks.json"
+    assert job.output==output and output.read_bytes()==b"generated previous output"
+    assert window._load_section(source)==("","")
+    assert not window.clear_cut_btn.isEnabled()
+    starts=[]
+    monkeypatch.setattr(gui.QProcess,"start",lambda self,program,args: starts.append(args))
+    window._next()
+    assert "--start" not in starts[0] and "--duration" not in starts[0]
+
+
+def test_saved_cut_is_per_video_and_ignored_if_source_changes(window,tmp_path):
+    a,b=tmp_path/"generated-a.mp4",tmp_path/"generated-b.mp4"
+    a.write_bytes(b"generated A")
+    b.write_bytes(b"generated B")
+    window.add_files([str(a),str(b)])
+    window.set_section(0,"2","3")
+    assert window._load_section(a)==("2","3")
+    assert window._load_section(b)==("","")
+    a.write_bytes(b"generated replacement with different identity")
+    assert window._load_section(a)==("","")
+
+
+def test_clear_cut_respects_multiselection_and_active_worker(window,tmp_path):
+    for i in range(3):
+        source=tmp_path/f"generated-{i}.mp4"
+        source.write_bytes(b"generated metadata only")
+        window.add_files([str(source)])
+        window.set_section(i,str(i+1),"5")
+    window.table.setSelectionMode(gui.QAbstractItemView.SelectionMode.MultiSelection)
+    window.table.selectRow(0)
+    window.table.selectRow(2)
+    window.proc=object()
+    window._update_requeue()
+    assert not window.clear_cut_btn.isEnabled()
+    window._clear_selected_cuts()
+    assert all(j.duration=="5" for j in window.jobs)
+    window.proc=None
+    window._update_requeue()
+    window.clear_cut_btn.click()
+    assert [(j.start,j.duration) for j in window.jobs]==[("",""),("2","5"),("","")]
+    assert window._load_section(window.jobs[1].src)==("2","5")
+
+
+@pytest.mark.parametrize("start,duration",[("nan","5"),("0","0"),("-1","5"),("0","inf"),("bad","5")])
+def test_invalid_saved_cut_is_ignored(window,tmp_path,start,duration):
+    import json
+    source=tmp_path/"generated-invalid-cut.mp4"
+    source.write_bytes(b"generated metadata only")
+    stat=source.stat()
+    window.settings.setValue(gui._section_key(source),json.dumps({"size":stat.st_size,"mtime_ns":stat.st_mtime_ns,"start":start,"duration":duration}))
+    window.add_files([str(source)])
+    assert (window.jobs[0].start,window.jobs[0].duration)==("","")

@@ -3,6 +3,49 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Clear cut": ("구간 지우기", "清除截取", "清除截取"),
+    "Clear selected videos' cut ranges and their saved defaults. They return to Waiting for full-length export. Reviewed masks and previous outputs are kept. Available when the queue is idle.": (
+        "선택한 동영상의 구간과 저장된 기본 구간을 지웁니다. 전체 길이 출력 대기 상태로 돌아갑니다. 검토한 마스크와 기존 출력은 유지됩니다. 대기열이 유휴 상태일 때 사용할 수 있습니다.",
+        "清除所选视频的截取时段及保存的默认时段，恢复为等待状态以导出完整视频。保留已检查蒙版和之前的输出。队列空闲时可用。",
+        "清除所選影片的截取時段及儲存的預設時段，恢復為等待狀態以匯出完整影片。保留已檢查遮罩和先前的輸出。佇列閒置時可用。"),
+    "Cuts cleared and saved defaults removed. Press Start to export the full video.": (
+        "구간과 저장된 기본값을 지웠습니다. 전체 동영상을 출력하려면 시작을 누르세요.",
+        "已清除截取时段及保存的默认值，点击开始可导出完整视频。",
+        "已清除截取時段及儲存的預設值，點擊開始可匯出完整影片。"),
+    "Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut. Actual smoothing also depends on export sampling and motion confidence.": (
+        "원본 프레임 연속성: 녹색 = 같은 영역의 마스크, 노란색 = 이전 결과 누적 시작, 회색 = 마스크 없음, 빨간색 = 장면 전환. 실제 안정화는 출력 샘플링과 움직임 신뢰도에도 영향을 받습니다.",
+        "原视频帧连续性：绿色＝同一区域有蒙版；黄色＝历史起点；灰色＝缺少蒙版；红色＝切镜。实际平滑还取决于导出采样和运动置信度。",
+        "原影片影格連續性：綠色＝同一區域有遮罩；黃色＝歷史起點；灰色＝缺少遮罩；紅色＝切鏡。實際平滑還取決於匯出取樣和運動信心值。"),
+    "Temporal smoothing is off for export; the strip shows mask continuity only.": (
+        "출력 안정화가 꺼져 있습니다. 막대는 마스크 연속성만 표시합니다.", "导出时序平滑已关闭；此条仅显示蒙版连续性。", "匯出時序平滑已關閉；此條僅顯示遮罩連續性。"),
+    "Export smoothing: up to {percent}% previous output. Links show eligibility, not measured blending weights.": (
+        "출력 안정화: 이전 결과를 최대 {percent}% 반영합니다. 연결 표시는 적용 가능 여부이며 실제 혼합 비율이 아닙니다.",
+        "导出平滑：上一帧结果最多占 {percent}%。连线表示可使用历史结果，不代表实测混合权重。",
+        "匯出平滑：上一影格結果最多占 {percent}%。連線表示可使用歷史結果，不代表實測混合權重。"),
+    "Could not check mask continuity: {error}": ("마스크 연속성 확인 실패: {error}", "无法检查蒙版连续性：{error}", "無法檢查遮罩連續性：{error}"),
+    "Select a region to inspect linked frames. Ctrl-click boxes or list rows to select several for merging.": (
+        "영역을 선택해 연결된 프레임을 확인하세요. Ctrl+클릭으로 상자나 목록 행을 여러 개 선택해 병합할 수 있습니다.",
+        "选择一个区域查看关联帧。按住 Ctrl 点击画面框或列表行，可多选后合并。",
+        "選取一個區域查看關聯影格。按住 Ctrl 點擊畫面框或清單列，可多選後合併。"),
+    "Excluded region: no restoration or smoothing history.": ("제외된 영역: 복원 및 이전 결과 누적 없음.", "已排除区域：不会修复或累计平滑历史。", "已排除區域：不會修復或累積平滑歷史。"),
+    "Checking mask continuity…": ("마스크 연속성 확인 중…", "正在检查蒙版连续性…", "正在檢查遮罩連續性…"),
+    "Frame {frame}: no mask here; history is interrupted.": ("프레임 {frame}: 마스크가 없어 누적이 중단됩니다.", "第 {frame} 帧：没有蒙版，历史在此中断。", "第 {frame} 格：沒有遮罩，歷史在此中斷。"),
+    "Linked masks: frames {start}–{end} ({begin:.3f}–{finish:.3f}s).": (
+        "연결된 마스크: 프레임 {start}–{end} ({begin:.3f}–{finish:.3f}초).",
+        "关联蒙版：第 {start}–{end} 帧（{begin:.3f}–{finish:.3f} 秒）。",
+        "關聯遮罩：第 {start}–{end} 格（{begin:.3f}–{finish:.3f} 秒）。"),
+    "Frame {frame}: history starts here.": ("프레임 {frame}: 누적 시작점입니다.", "第 {frame} 帧：历史从这里开始。", "第 {frame} 格：歷史從這裡開始。"),
+    "Frame {frame}: eligible for previous-frame smoothing history.": (
+        "프레임 {frame}: 이전 복원 결과를 안정화에 사용할 수 있습니다.",
+        "第 {frame} 帧：可使用上一帧修复结果进行平滑。", "第 {frame} 格：可使用上一影格修復結果進行平滑。"),
+    "Merge selection: {count} regions. Ctrl-click boxes or list rows; checkboxes enable restoration.": (
+        "병합 선택: {count}개 영역. Ctrl+클릭으로 상자나 목록을 선택하세요. 체크박스는 복원 활성화용입니다.",
+        "已选 {count} 个区域待合并。按住 Ctrl 点击画面框或列表行进行多选；勾选框用于启用修复。",
+        "已選 {count} 個區域待合併。按住 Ctrl 點擊畫面框或清單列進行多選；核取方塊用於啟用修復。"),
+    "Merged into {region}: one shared region identity. Gaps and cuts still interrupt history.": (
+        "{region}으로 병합해 같은 영역 ID를 공유합니다. 빈 프레임과 장면 전환에서는 누적이 중단됩니다.",
+        "已合并为 {region}，现在共享同一区域身份。缺帧和切镜仍会中断历史。",
+        "已合併為 {region}，現在共用同一區域身分。缺格和切鏡仍會中斷歷史。"),
     "Queue again": ("다시 대기열에 추가", "重新排队", "重新排隊"),
     "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept.": (
         "대기열이 유휴 상태일 때 선택한 완료 동영상을 대기 상태로 되돌립니다. 구간과 검토한 마스크를 유지하며, 시작을 누르면 현재 설정을 사용합니다. 기존 출력 파일은 보존됩니다.",

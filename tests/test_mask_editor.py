@@ -73,6 +73,120 @@ def finish_tracking(dialog):
             QApplication.processEvents()
 
 
+def finish_continuity(dialog):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    for _ in range(200):
+        QApplication.processEvents()
+        if dialog.continuity_profile is not None and dialog.continuity_worker is None and not dialog.continuity_timer.isActive():
+            return
+        QTest.qWait(10)
+    pytest.fail("Generated continuity preview did not finish")
+
+
+def ctrl_box(dialog, point):
+    from PySide6.QtCore import QPoint,Qt
+    from PySide6.QtTest import QTest
+    r=dialog.canvas.image_rect
+    position=QPoint(round(r.x()+point[0]*r.width()),round(r.y()+point[1]*r.height()))
+    QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,pos=position)
+
+
+@pytest.mark.parametrize("mode",["edit","paint","erase","rectangle","polygon"])
+def test_ctrl_canvas_multiselects_and_toggles_without_editing_in_any_tool(dialog,mode):
+    import copy
+    a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]],0,5)
+    b=masks.add_region(dialog.project,0,[[.6,.2],[.8,.2],[.8,.6],[.6,.6]],0,5)
+    dialog._list()
+    dialog._refresh()
+    dialog.tool.setCurrentIndex(dialog.tool.findData(mode))
+    before=copy.deepcopy(dialog.project)
+    ctrl_box(dialog,(.2,.4))
+    ctrl_box(dialog,(.7,.4))
+    selected={i.data(editor.Qt.ItemDataRole.UserRole) for i in dialog.regions.selectedItems()}
+    assert selected==dialog.canvas.selected_ids=={a["id"],b["id"]}
+    assert dialog.merge_button.isEnabled()
+    assert dialog.project==before and not dialog.undo_stack and not dialog.dirty
+    ctrl_box(dialog,(.2,.4))
+    assert dialog.canvas.selected_ids=={b["id"]} and not dialog.merge_button.isEnabled()
+
+
+def test_ctrl_canvas_selection_across_frames_can_merge_into_one_continuous_region(dialog):
+    a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]])
+    b=masks.add_region(dialog.project,1,[[.6,.2],[.8,.2],[.8,.6],[.6,.6]])
+    dialog._list()
+    dialog._refresh()
+    ctrl_box(dialog,(.2,.4))
+    dialog.timeline.setValue(1)
+    ctrl_box(dialog,(.7,.4))
+    assert dialog.canvas.selected_ids=={a["id"],b["id"]}
+    dialog.merge_button.click()
+    assert len(dialog.project["regions"])==1
+    finish_continuity(dialog)
+    assert dialog.continuity_profile["runs"]==[(0,1)]
+    assert editor.tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=1) in dialog.continuity_label.text()
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    assert set(saved["regions"][0]["samples"])=={"0","1"}
+
+
+def test_overlapping_box_borders_can_select_both_regions(dialog):
+    points=[[.2,.2],[.5,.2],[.5,.6],[.2,.6]]
+    a=masks.add_region(dialog.project,0,points,0,5)
+    b=masks.add_region(dialog.project,0,points,0,5)
+    dialog._list()
+    dialog._refresh()
+    ctrl_box(dialog,(.2,.4))
+    ctrl_box(dialog,(.2,.4))
+    assert dialog.canvas.selected_ids=={a["id"],b["id"]}
+
+
+def test_continuity_hint_shows_gap_cut_and_brushing_preserves_identity(dialog):
+    region,_=add_segmented_region(dialog)
+    dialog.project["cuts"]=[3]
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog,(.6,.5))
+    dialog.timeline.setValue(4)
+    stroke(dialog,(.65,.5))  # No F/propagation: same selected ID is sufficient.
+    finish_continuity(dialog)
+    assert dialog.current_id==region["id"]
+    assert dialog.continuity_profile["runs"]==[(0,2),(3,5)]
+    dialog.timeline.setValue(3)
+    assert editor.tr("Frame {frame}: history starts here.",frame=3) in dialog.continuity_label.text()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(512)
+    stroke(dialog,(.5,.5))
+    finish_continuity(dialog)
+    assert dialog.continuity_profile["runs"]==[(0,2),(4,5)]
+    assert editor.tr("Frame {frame}: no mask here; history is interrupted.",frame=3) in dialog.continuity_label.text()
+
+
+def test_merge_counter_distinguishes_checked_boxes_from_multiselection_and_shows_error(dialog):
+    points=[[.2,.2],[.4,.2],[.4,.4],[.2,.4]]
+    masks.add_region(dialog.project,0,points,0,5)
+    masks.add_region(dialog.project,0,points,0,5)
+    dialog._list()
+    assert not dialog.merge_button.isEnabled()  # Both enabled, neither selected.
+    dialog.regions.selectAll()
+    assert dialog.merge_button.isEnabled()
+    dialog.regions.item(1).setCheckState(editor.Qt.CheckState.Unchecked)
+    dialog.merge_button.click()
+    assert len(dialog.project["regions"])==2
+    assert dialog.merge_selection_label.text()==editor.tr("Only enabled regions can be merged. Check the intended regions first.")
+
+
+def test_continuity_preview_defers_without_spinning_when_another_worker_is_busy(dialog,monkeypatch):
+    monkeypatch.setattr(dialog,"_busy",lambda:True)
+    # A cancelled older preview schedules its replacement immediately.
+    # That replacement must back off if detection/propagation has since started.
+    dialog.continuity_timer.start(0)
+    dialog._launch_continuity()
+    assert dialog.continuity_worker is None
+    assert dialog.continuity_timer.isActive() and dialog.continuity_timer.interval()>=100
+    dialog.continuity_timer.stop()
+
+
 def test_custom_confidence_is_used_by_frame_and_period_detection(dialog, monkeypatch):
     starts = []
     monkeypatch.setattr(editor.QProcess, "start", lambda self, program, args: starts.append(args))

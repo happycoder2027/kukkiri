@@ -139,6 +139,12 @@ reviewed masks. Adjust settings (for example, temporal smoothing from 40% to 60%
 Multiple completed rows can be selected. The next run writes a new numbered output when the previous
 filename exists, so earlier results remain available for comparison.
 
+Cut ranges are saved automatically **per source video**, including across app restarts and removing/
+re-adding the file. **Clear cut / 清除截取** clears the selected videos' ranges and their saved defaults,
+returns them to Waiting and makes the next export full length. Reviewed masks and previous outputs are
+kept. The button is available while the queue is idle. A replaced/changed source file starts with no
+saved cut rather than inheriting a range from its old contents.
+
 In the desktop app, open **Advanced** and adjust **Detection sensitivity**, **Fill detection gaps (frames)**,
 **Minimum track length (frames)** and **Extra mask expansion (pixels)**. The settings are remembered for later runs.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
@@ -210,6 +216,19 @@ If the queued video has a start time or duration set with **✂**, review opens 
 timeline, playback, frame stepping and detection to the selected period. The display shows both section
 time and original-source time. Frame numbers and saved masks remain anchored to the original video;
 rescanning a period preserves cached masks outside it and keeps manual edits.
+
+The **continuity strip** above the timeline shows the selected region's source-frame mask coverage:
+**green** is a linked run with one region identity, **amber** marks the start of history, **gray** is a
+missing mask, and **red** is a known scene cut. Click the strip to seek. The label gives the linked frame
+range and whether the current frame starts history or is eligible to reuse previous restored output.
+An excluded region is marked as excluded. The current export smoothing setting is shown too.
+
+Matching **R1/R2/...** tags identify selected boxes, list items and the continuity label. Paint/erase on
+the same selected region keeps its identity across frames; F is optional. Masks need coverage on each
+consecutive frame for an uninterrupted source-frame run. Drawing a new rectangle/polygon creates a
+new region, with its own identity. Merging can join separately drawn frame masks into one identity;
+missing frames and cuts still split its history. This strip shows mask continuity, not a measured
+blending weight: output frame sampling and motion confidence still determine effective smoothing.
 
 1. Run detection, then scrub the timeline or step frame by frame. Green regions are enabled; red regions are
    excluded. Face detections start excluded. Checking one explicitly approves that region for restoration.
@@ -298,6 +317,13 @@ overlap. Separate regions can still cause duplicate restoration work or differen
 Ctrl/Shift-click the intended **enabled** regions and choose **Merge selected regions (this period)** to
 union their masks into one region for the review period. It preserves their shapes and unpainted gaps;
 it does not fill the entire enclosing rectangle. Masks outside the period are preserved, and merging is undoable.
+
+You can also **Ctrl+click boxes directly on the video** to add/remove them from the selection, including
+while using paint/erase/drawing tools. All selected boxes get yellow outlines. Selection can span frames:
+select one box, step forward, Ctrl-click another, then merge. The visible **Merge selection** count shows
+what will be merged; checkboxes only enable restoration. At least two selected regions are required.
+Unchecked selected regions produce an explicit merge message. When box edges coincide, repeated
+Ctrl-clicks can select another overlapping region. The region list remains available for precise selection.
 
 Use **Rerun detection: this frame / 重新检测当前帧** to detect just the current frame again and replace
 that frame's edits. The editor's **Reset masks in a time interval / 按时间范围重置蒙版** section has its own
