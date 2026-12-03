@@ -16,7 +16,27 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
     cache = {} if cache is None else dict(cache)
     present = np.zeros(stop - first, bool)
     hw = project["height"], project["width"]
+    object_mode=region.get("object_track",False)
+    object_parts=[r for r in project.get("regions",[region]) if r.get("object_track")]
+    if object_mode:
+        from kukkiri.mask_objects import frame_detections
+        scale=min(1.,512/max(hw))
+        preview_hw=tuple(max(1,round(v*scale)) for v in hw)
+        for frame in range(first,stop):
+            if cancelled(): return None,cache
+            refs=tuple(value for r in object_parts for value in
+                       (r["id"],r["start"],r["end"],r["enabled"],r.get("hidden_ranges"),r.get("object_layer"),
+                        r.get("samples",{}).get(str(frame)),r.get("brushes",{}).get(str(frame)),
+                        r.get("frame_shapes",{}).get(str(frame)),r.get("keyframes")))
+            old=cache.get(frame)
+            if old is not None and all(a is b for a,b in zip(old[0],refs)) and len(old[0])==len(refs):
+                exists=old[1]
+            else:
+                exists=any(obj and obj["object_id"]==region["object_id"] for _,_,obj in frame_detections(project,frame,preview_hw,object_parts))
+                cache[frame]=refs,exists
+            present[frame-first]=exists
     for frame in range(max(first, region["start"]), min(stop, region["end"] + 1)):
+        if object_mode: break
         if cancelled():
             return None, cache
         key = str(frame)
@@ -45,5 +65,11 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
             start = frame
     if start is not None:
         runs.append((start, stop - 1))
-    return {"id": region["id"], "enabled": region["enabled"], "first": first, "stop": stop,
-            "runs": runs, "cuts": sorted(c for c in cuts if first <= c < stop)}, cache
+    data={"id": region["id"], "enabled": region["enabled"], "first": first, "stop": stop,
+          "runs": runs, "cuts": sorted(c for c in cuts if first <= c < stop)}
+    if object_mode:
+        data["object_id"]=region["object_id"]
+        data["memory_links"]=[(a[1],b[0]) for a,b in zip(runs,runs[1:])
+                              if (b[0]-a[1])/project["fps"]<=region["object_gap_s"]
+                              and not any(a[1]<c<=b[0] for c in cuts)]
+    return data,cache

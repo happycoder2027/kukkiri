@@ -187,6 +187,135 @@ def test_continuity_preview_defers_without_spinning_when_another_worker_is_busy(
     dialog.continuity_timer.stop()
 
 
+def test_named_object_redrawing_stays_on_same_identity_above_detector_mask(dialog):
+    auto,_=add_segmented_region(dialog)
+    dialog.object_name.setText("Object A")
+    dialog.object_new.click()
+    obj=dialog._region()
+    oid=obj["object_id"]
+    assert obj["id"]!=auto["id"] and dialog.object_edit.isChecked()
+    dialog.object_redraw.click()
+    dialog.brush_size.setValue(8)
+    stroke(dialog,(.7,.5))
+    own=masks.region_at(obj,0,(64,96))
+    assert own.mask[32,67] and not own.mask[30,24]
+    assert masks.region_at(auto,0,(64,96)).mask[30,24]
+    dialog.timeline.setValue(4)
+    dialog.object_redraw.click()
+    stroke(dialog,(.75,.5))
+    assert dialog._region()["object_id"]==oid
+    dialog.tool.setCurrentIndex(dialog.tool.findData("rectangle"))
+    dialog._edited([[.6,.3],[.8,.3],[.8,.6],[.6,.6]])
+    assert dialog._region()["object_id"]==oid
+    assert len([r for r in dialog.project["regions"] if r.get("object_track")])==1
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    assert any(r.get("object_id")==oid for r in saved["regions"])
+
+
+def test_object_hidden_interval_has_visual_memory_link_and_undo(dialog):
+    add_segmented_region(dialog)
+    dialog.object_name.setText("Object A")
+    dialog.object_new.click()
+    obj=dialog._region()
+    dialog.timeline.setValue(2)
+    dialog.object_hide_end.setValue(3)
+    dialog.object_hide.click()
+    assert obj["hidden_ranges"]==[[2,3]]
+    finish_continuity(dialog)
+    assert dialog.continuity_profile["memory_links"]==[(1,4)]
+    assert dialog.canvas._display_detection(obj,(64,96)) is None
+    dialog._undo()
+    assert dialog._region()["hidden_ranges"]==[]
+
+
+def test_object_dropdown_selects_its_mask_and_still_allows_selecting_link_sources(dialog):
+    auto,_=add_segmented_region(dialog)
+    dialog.object_name.setText("A")
+    dialog.object_new.click()
+    a=dialog._region()
+    dialog._new()
+    dialog.object_name.setText("B")
+    dialog.object_new.click()
+    b=dialog._region()
+    dialog.object_combo.setCurrentIndex(dialog.object_combo.findData(a["object_id"]))
+    assert dialog._region()["object_id"]==a["object_id"]
+    assert dialog.canvas.locked_region_id==a["id"]
+    dialog._select_id(auto["id"])
+    assert dialog.object_combo.currentData()==a["object_id"]
+    dialog.object_link.click()
+    assert dialog._region()["object_id"]==a["object_id"]
+    assert any(r.get("object_id")==b["object_id"] for r in dialog.project["regions"])
+
+
+def test_ctrl_multiselect_of_named_objects_keeps_both_selected_and_does_not_merge_identities(dialog):
+    from kukkiri import mask_objects
+    a=mask_objects.create(dialog.project,"A",0,6)
+    b=mask_objects.create(dialog.project,"B",0,6)
+    masks.set_frame_shape(a,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]])
+    masks.set_frame_shape(b,0,[[.6,.2],[.8,.2],[.8,.6],[.6,.6]])
+    dialog._list(); dialog._refresh()
+    ctrl_box(dialog,(.2,.4)); ctrl_box(dialog,(.7,.4))
+    assert dialog.canvas.selected_ids=={a["id"],b["id"]}
+    assert dialog.object_combo.currentData()==b["object_id"]
+    dialog.merge_button.click()
+    assert len(dialog.project["regions"])==2
+    assert dialog.merge_selection_label.text()==editor.tr("Different objects cannot be merged; keep their identities separate")
+
+
+def test_object_propagation_replaces_detector_blob_and_stops_at_hidden_interval(dialog):
+    add_segmented_region(dialog)
+    dialog.object_name.setText("Object A")
+    dialog.object_new.click()
+    dialog.object_redraw.click()
+    dialog.brush_size.setValue(8)
+    stroke(dialog,(.7,.5))
+    obj=dialog._region()
+    from kukkiri.mask_objects import set_hidden
+    set_hidden(dialog.project,obj["object_id"],3,5,True)
+    dialog._propagate()
+    finish_tracking(dialog)
+    obj=dialog._region()
+    assert obj["brushes"]["1"]["replace_base"]
+    mask=masks.region_at(obj,1,(64,96)).mask
+    assert not mask[30,24] and mask[32,67]
+    assert not obj.get("brushes",{}).get("3",{}).get("propagated")
+
+
+def test_object_carry_preserves_redrawn_shape_without_restoring_detector_blob(dialog):
+    add_segmented_region(dialog)
+    dialog.object_name.setText("Object A")
+    dialog.object_new.click()
+    dialog.object_redraw.click()
+    dialog.brush_size.setValue(8)
+    stroke(dialog,(.7,.5))
+    dialog._forward_edit()
+    obj=dialog._region()
+    assert dialog.fi==1 and obj["brushes"]["1"]["replace_base"]
+    mask=masks.region_at(obj,1,(64,96)).mask
+    assert not mask[30,24] and mask[32,67]
+
+
+def test_whole_period_redetection_replaces_customization_and_can_undo(section_dialog,monkeypatch):
+    import copy
+    d=section_dialog
+    auto,_=add_segmented_region(d)
+    d.object_name.setText("Object A")
+    d.object_new.click()
+    before=copy.deepcopy(d.project)
+    monkeypatch.setattr(editor.QProcess,"start",lambda *a:None)
+    d._start_detection(frame_only=False)
+    fresh=masks.inspect_source(d.src)
+    masks.add_region(fresh,2,[[.6,.2],[.8,.2],[.8,.5],[.6,.5]],2,4)
+    fresh["original_masks"]=masks.original_snapshot(fresh)
+    masks.save(fresh,d.scan_output)
+    d._scan_done(0)
+    assert not any(r.get("object_track") for r in d.project["regions"] if r["start"]<=3<=r["end"])
+    assert any(r["start"]<=0<=r["end"] for r in d.project["regions"])
+    d._undo()
+    assert d.project==before
+
+
 def test_custom_confidence_is_used_by_frame_and_period_detection(dialog, monkeypatch):
     starts = []
     monkeypatch.setattr(editor.QProcess, "start", lambda self, program, args: starts.append(args))

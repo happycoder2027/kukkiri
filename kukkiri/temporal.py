@@ -17,6 +17,8 @@ class TemporalStabilizer:
         self.max_history_bytes = max_history_bytes
         self.history = OrderedDict()
         self.history_bytes = 0
+        self.object_limits,self.object_boxes={},{}
+        self.object_areas={}
         self.fi = self.hw = self.gray = self.previous_gray = None
         self.indices = self.flow = None
         self.fields = {}
@@ -30,11 +32,17 @@ class TemporalStabilizer:
 
     def clear(self):
         self.history.clear()
+        self.object_limits.clear()
+        self.object_boxes.clear()
+        self.object_areas.clear()
         self.history_bytes = 0
         self.fi = self.gray = self.previous_gray = None
         self.fields.clear()
 
     def forget(self, key):
+        self.object_limits.pop(key,None)
+        self.object_boxes.pop(key,None)
+        self.object_areas.pop(key,None)
         old = self.history.pop(key, None)
         if old is not None:
             self.history_bytes -= old[2].numel() * old[2].element_size()
@@ -79,13 +87,14 @@ class TemporalStabilizer:
             a, b = (np.bincount(g.ravel() // 8, minlength=32) for g in (previous, gray))
             if (np.abs(a - b).sum() / (2 * gray.size) > .45
                     and np.abs(previous.astype(np.float32) - gray).mean() > 51):
-                self.clear()
+                for key in list(self.history):
+                    if key not in self.object_limits: self.forget(key)
                 previous = None
                 self.stats["scene_resets"] += 1
         self.previous_gray, self.gray, self.fi, self.hw = previous, gray, fi, hw
         self.fields.clear()
         for key in list(self.history):
-            if self.history[key][0] != fi - 1:
+            if fi-self.history[key][0] > self.object_limits.get(key,1):
                 self.forget(key)
 
     def _field(self, device):
@@ -154,8 +163,13 @@ class TemporalStabilizer:
                 self.stats["blended_region_frames"] += 1
         # One frame per active region, with an aggregate bound. Oversized
         # regions safely use the current output rather than retaining history.
+        self._store(key,result,alpha,rect)
+        return result
+
+    def _store(self,key,result,alpha,rect):
+        import torch
         self.forget(key)
-        needed = (crop.numel() + alpha[:1].numel()) * 4
+        needed = (result.numel() + alpha[:1].numel()) * 4
         if needed <= self.max_history_bytes:
             while self.history and self.history_bytes + needed > self.max_history_bytes:
                 self.forget(next(iter(self.history)))
@@ -169,4 +183,76 @@ class TemporalStabilizer:
             self.history_bytes += data.numel() * data.element_size()
         else:
             self.stats["history_drops"] += 1
+
+    def apply_object(self, identity, crop, alpha, rect, object_box, max_gap):
+        """User-confirmed identity survives detector split/merge and hidden gaps.
+
+        User-defined object extents align translation/scale without following
+        changing mosaic blocks. A more complete recent reference can reacquire
+        a reappearing object without painting invisible frames. Rotation and
+        deformation may need lower weights/new masks; this is an appearance
+        prior, not an amodal reconstruction or a learned identity model.
+        """
+        import torch
+        try:
+            return self._apply_object(identity,crop,alpha,rect,object_box,max_gap)
+        except (torch.OutOfMemoryError,cv2.error) as error:
+            self._disable(error)
+            return crop
+
+    def _apply_object(self,identity,crop,alpha,rect,box,max_gap):
+        import torch
+        import torch.nn.functional as F
+        if not self.strength: return crop
+        key=("object",*identity)
+        reference=("object-reference",*identity)
+        previous=self.history.get(key)
+        old_box=self.object_boxes.get(key)
+        anchor=self.history.get(reference)
+        if anchor is not None and (previous is None or self.fi-previous[0]>1
+                                   or self.object_areas.get(key,0)<.75*self.object_areas.get(reference,0)):
+            previous=anchor
+            old_box=self.object_boxes.get(reference)
+        result=crop
+        if previous is not None and old_box is not None:
+            old_fi,old_rect,data,event=previous
+            age=self.fi-old_fi
+            if 1<=age<=max_gap and data.device==crop.device:
+                if event is not None:
+                    torch.cuda.current_stream(crop.device).wait_event(event)
+                    data.record_stream(torch.cuda.current_stream(crop.device))
+                x0,y0,x1,y1=rect
+                ys,xs=torch.meshgrid(torch.arange(y0,y1,device=crop.device,dtype=torch.float32),
+                                     torch.arange(x0,x1,device=crop.device,dtype=torch.float32),indexing="ij")
+                bx0,by0,bx1,by1=box
+                ox0,oy0,ox1,oy1=old_box
+                px=ox0+(xs-bx0)*max(1,ox1-ox0-1)/max(1,bx1-bx0-1)
+                py=oy0+(ys-by0)*max(1,oy1-oy0-1)/max(1,by1-by0-1)
+                ratio=((bx1-bx0)*(by1-by0))/max(1,(ox1-ox0)*(oy1-oy0))
+                confidence=min(ratio,1/max(ratio,1e-6))**.5
+                rx0,ry0,rx1,ry1=old_rect
+                grid=torch.stack(((px-rx0)*(2/max(1,rx1-rx0-1))-1,(py-ry0)*(2/max(1,ry1-ry0-1))-1),-1)[None]
+                warped=F.grid_sample(data[None],grid,align_corners=True,padding_mode="zeros")[0]
+                inside=(px>=rx0)&(px<=rx1-1)&(py>=ry0)&(py<=ry1-1)
+                influence=self.strength if age==1 else min(self.strength,.65)*math.exp(-(age-1)/max(1,max_gap))
+                weight=influence*confidence*inside*warped[3:4]*alpha[:1]
+                result=crop*(1-weight)+warped[:3]*weight
+                self.stats["object_blended_frames"]=self.stats.get("object_blended_frames",0)+1
+                if age>1: self.stats["object_gap_reuses"]=self.stats.get("object_gap_reuses",0)+1
+                support=(alpha[:1]>.1).sum().clamp_min(1)
+                actual=float(((weight*(alpha[:1]>.1)).sum()/support).item())
+                self.stats["object_weight_sum"]=round(self.stats.get("object_weight_sum",0.)+actual,5)
+                self.stats["object_mean_weight"]=round(self.stats["object_weight_sum"]/self.stats["object_blended_frames"],5)
+        self._store(key,result,alpha,rect)
+        if key in self.history:
+            self.object_limits[key]=max(1,max_gap)
+            self.object_boxes[key]=tuple(box)
+            area=float(alpha[:1].sum().item())
+            self.object_areas[key]=area
+            if reference not in self.history or area>=.9*self.object_areas.get(reference,0):
+                self._store(reference,result,alpha,rect)
+                if reference in self.history:
+                    self.object_limits[reference]=max(1,max_gap)
+                    self.object_boxes[reference]=tuple(box)
+                    self.object_areas[reference]=area
         return result

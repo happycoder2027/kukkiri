@@ -170,6 +170,11 @@ class Track:
     raw_boxes: dict[int, Box] = field(default_factory=dict, repr=False)
     mask_padding: int = 0
     erase_masks: dict[int, np.ndarray] = field(default_factory=dict, repr=False)
+    object_id: str | None = None
+    object_layer: int = -1
+    object_max_gap: int = 1
+    object_epoch: int = 0
+    object_boxes: dict[int, Box] = field(default_factory=dict,repr=False)
 
     @property
     def start(self) -> int:

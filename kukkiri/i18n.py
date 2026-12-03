@@ -3,6 +3,57 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Moving object identity": ("움직이는 물체 ID", "移动对象身份", "移動物件身分"),
+    "Name, e.g. Object A": ("이름 (예: 물체 A)", "名称，例如：对象 A", "名稱，例如：物件 A"),
+    "New object / copy selected masks": ("새 물체 / 선택 마스크 복사", "新建对象 / 复制所选蒙版", "新增物件 / 複製所選遮罩"),
+    "Link selected masks to this object": ("선택 마스크를 이 물체에 연결", "将所选蒙版关联到此对象", "將所選遮罩關聯至此物件"),
+    "Paint/draw into this object": ("이 물체에 칠하기/그리기", "涂抹 / 绘制到此对象", "塗抹 / 繪製至此物件"),
+    "Redraw object mask: this frame": ("현재 프레임의 물체 마스크 다시 그리기", "重画此对象：当前帧", "重畫此物件：目前影格"),
+    "Hidden from current frame through end": ("현재부터 끝 프레임까지 숨김", "从当前帧至终点标记为隐藏", "從目前影格至終點標記為隱藏"),
+    "Visible again: clear hidden interval": ("다시 표시: 숨김 구간 지우기", "恢复可见：清除隐藏区间", "恢復可見：清除隱藏區間"),
+    "Bring this object to front": ("이 물체를 앞으로", "将此对象置于最前", "將此物件置於最前"),
+    "Selected object": ("선택한 물체", "所选对象", "所選物件"),
+    "New object name": ("새 물체 이름", "新对象名称", "新物件名稱"),
+    "Retain appearance across hidden gaps": ("숨김 구간의 외형 기억 시간", "隐藏期间的外观记忆时限", "隱藏期間的外觀記憶時限"),
+    "Hidden interval end frame (included)": ("숨김 끝 프레임 (포함)", "隐藏终点帧（包含）", "隱藏終點影格（包含）"),
+    "No object selected": ("물체 선택 안 됨", "未选择对象", "未選取物件"),
+    "Object hidden": ("물체 숨김", "对象隐藏", "物件隱藏"),
+    "Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes.": (
+        "마스크가 겹쳐도 물체의 추정 범위를 따로 정의하세요. 앞쪽 우선순위로 가려진 픽셀을 제외하고 완전히 가려진 구간을 표시하세요. 감지 영역이 합쳐지거나 나뉘어도 물체 범위로 복원 크롭을 유지합니다. 다시 나타난 마스크는 같은 물체에 연결하세요. 외형 재사용은 시간적 안정화가 필요하며 자세 변화 후 수정이 필요할 수 있습니다.",
+        "即使蒙版重叠，也请分别定义各对象的估计范围。前景优先级会裁掉被遮挡像素；完全隐藏时请标记区间。检测区域合并或分裂时，对象范围仍用于保持修复裁剪稳定。重新出现的蒙版可关联到同一对象。外观复用需要开启时序平滑，姿态变化后可能需要修正。",
+        "即使遮罩重疊，也請分別定義各物件的估計範圍。前景優先級會裁掉被遮擋像素；完全隱藏時請標記區間。偵測區域合併或分裂時，物件範圍仍用於保持修復裁剪穩定。重新出現的遮罩可關聯至同一物件。外觀重用需要開啟時序平滑，姿態變化後可能需要修正。"),
+    "Object overlap: front priority owns shared pixels. Keep different object identities separate.": (
+        "물체 겹침: 앞쪽 물체가 공통 픽셀을 소유합니다. 다른 물체 ID는 분리해 두세요.",
+        "对象重叠：前景优先级决定重叠像素归属。请保留不同对象的独立身份。",
+        "物件重疊：前景優先級決定重疊像素歸屬。請保留不同物件的獨立身分。"),
+    "Object created. Redraw its visible mask where detector objects overlap, and reuse its identity after hidden frames.": (
+        "물체를 만들었습니다. 감지 영역이 겹치는 곳은 마스크를 수정하고 가림 후에도 같은 ID를 사용하세요.",
+        "已创建对象。检测区域重叠时可重画对象蒙版，隐藏后重新出现时继续使用同一身份。",
+        "已建立物件。偵測區域重疊時可重畫物件遮罩，隱藏後重新出現時繼續使用同一身分。"),
+    "Masks linked to the same object. Missing/hidden frames stay unpainted; appearance can reconnect within the memory limit.": (
+        "마스크를 같은 물체에 연결했습니다. 누락/숨김 프레임에는 그리지 않으며 기억 시간 안에 외형을 다시 사용할 수 있습니다.",
+        "蒙版已关联到同一对象。缺失 / 隐藏帧不会补画对象；在记忆时限内可重新衔接外观。",
+        "遮罩已關聯至同一物件。缺失 / 隱藏影格不會補畫物件；在記憶時限內可重新銜接外觀。"),
+    "Hidden/no mask here. The same object can reconnect appearance from frame {before} to {after}; nothing is painted in the gap.": (
+        "숨김/마스크 없음. 같은 물체의 외형을 {before}에서 {after} 프레임으로 연결할 수 있습니다. 빈 구간에는 그리지 않습니다.",
+        "此处隐藏 / 无蒙版。同一对象可从第 {before} 帧向第 {after} 帧衔接外观；中间区间不会补画对象。",
+        "此處隱藏 / 無遮罩。同一物件可從第 {before} 格向第 {after} 格銜接外觀；中間區間不會補畫物件。"),
+    "Object reappears: eligible to reuse appearance from frame {frame}.": (
+        "물체 재등장: {frame} 프레임의 외형을 재사용할 수 있습니다.",
+        "对象重新出现：可复用第 {frame} 帧的外观。", "物件重新出現：可重用第 {frame} 格的外觀。"),
+    "Enter an object name": ("물체 이름을 입력하세요", "请输入对象名称", "請輸入物件名稱"),
+    "Choose ordinary regions or create an empty object": ("일반 영역을 선택하거나 빈 물체를 만드세요", "请选择普通区域，或创建空对象", "請選取一般區域，或建立空物件"),
+    "Select an object first": ("먼저 물체를 선택하세요", "请先选择对象", "請先選取物件"),
+    "Different objects cannot be linked together": ("다른 물체는 함께 연결할 수 없습니다", "不能将不同对象关联为同一对象", "不能將不同物件關聯為同一物件"),
+    "Different objects cannot be merged; keep their identities separate": (
+        "다른 물체는 병합할 수 없습니다. ID를 분리해 두세요.", "不能合并不同对象，请保留各自身份", "不能合併不同物件，請保留各自身分"),
+    "Select mask regions to link to this object": ("이 물체에 연결할 마스크를 선택하세요", "请选择要关联到此对象的蒙版区域", "請選取要關聯至此物件的遮罩區域"),
+    "Selected region has no masks in this period": ("선택한 영역은 이 구간에 마스크가 없습니다", "所选区域在此时段没有蒙版", "所選區域在此時段沒有遮罩"),
+    "Redetect review period — replace edits": ("검토 구간 다시 감지 — 편집 교체", "重新检测整个检查时段（替换编辑）", "重新偵測整個檢查時段（取代編輯）"),
+    "Fresh detection replaces all custom masks and object assignments in the review period. Other periods are kept. Undo is available. Wait for GPU restoration to finish first.": (
+        "새 감지가 검토 구간의 사용자 마스크와 물체 연결을 모두 교체합니다. 다른 구간은 유지되며 실행 취소가 가능합니다. GPU 복원이 끝난 뒤 실행하세요.",
+        "重新检测会替换检查时段内的全部自定义蒙版和对象关联，保留其他时段。支持撤销。请等待当前 GPU 修复结束后再执行。",
+        "重新偵測會取代檢查時段內的全部自訂遮罩和物件關聯，保留其他時段。支援復原。請等候目前 GPU 修復結束後再執行。"),
     "Clear cut": ("구간 지우기", "清除截取", "清除截取"),
     "Clear selected videos' cut ranges and their saved defaults. They return to Waiting for full-length export. Reviewed masks and previous outputs are kept. Available when the queue is idle.": (
         "선택한 동영상의 구간과 저장된 기본 구간을 지웁니다. 전체 길이 출력 대기 상태로 돌아갑니다. 검토한 마스크와 기존 출력은 유지됩니다. 대기열이 유휴 상태일 때 사용할 수 있습니다.",

@@ -145,7 +145,7 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
     import torch
 
     touched = False
-    if temporal is not None:
+    if temporal is not None and temporal.fi!=fi:
         temporal.begin_frame(fi, frame)  # Snapshot source guidance before any mask is composited.
     block = mosaic_block(frame_hw[0])
     sigma = _match_mean_blocks() * block
@@ -180,8 +180,9 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
             if fix and sigma > 0:
                 crop = _match_local_mean(crop, region, valid, sigma)
             if temporal is not None:
-                crop = temporal.apply(tr.track_id, crop, m, rect)
-                if tr.boxes and fi >= tr.end:
+                crop = (temporal.apply_object((tr.object_id,tr.object_epoch),crop,m,rect,tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap)
+                        if tr.object_id else temporal.apply(tr.track_id, crop, m, rect))
+                if not tr.object_id and tr.boxes and fi >= tr.end:
                     temporal.forget(tr.track_id)
             frame[y0:y1, x0:x1] = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0)
             touched = True
@@ -190,8 +191,9 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
         if fix and sigma > 0:
             crop = _match_local_mean(crop, region, valid, sigma)
         if temporal is not None:
-            crop = temporal.apply(tr.track_id, crop, m, rect)
-            if tr.boxes and fi >= tr.end:
+            crop = (temporal.apply_object((tr.object_id,tr.object_epoch),crop,m,rect,tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap)
+                    if tr.object_id else temporal.apply(tr.track_id, crop, m, rect))
+            if not tr.object_id and tr.boxes and fi >= tr.end:
                 temporal.forget(tr.track_id)
         out = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0).contiguous()
         frame[y0:y1, x0:x1] = out.cpu().numpy()
@@ -209,7 +211,7 @@ def _blend_alpha(track, frame, rect, frame_hw, device):
 
     mask = track.masks.get(frame)
     erased = getattr(track, "erase_masks", {}).get(frame)
-    key = (tuple(rect), tuple(frame_hw), track.mask_padding, str(device))
+    key = (tuple(rect), tuple(frame_hw), track.mask_padding, str(device),track.object_id)
     cache = getattr(track, "_blend_cache", None)
     def same(a, b):
         return a is b or (a is not None and b is not None and np.array_equal(a, b))
@@ -217,6 +219,8 @@ def _blend_alpha(track, frame, rect, frame_hw, device):
         cuda_record(cache[3])
         return cache[3]
     alpha = blend_mask(mask, rect, frame_hw, track.mask_padding)
+    if track.object_id and mask is not None:
+        alpha*=(_region_under(mask,rect,frame_hw)>.5)[...,None]
     if erased is not None:
         alpha[_region_under(erased, rect, frame_hw) > .5] = 0
     result = torch.from_numpy(alpha).to(device).permute(2, 0, 1)
@@ -346,10 +350,12 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             t0 = _time.time()
             with source.lock:
                 trs = by_frame.pop(nxt, ())
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw, temporal):
-                touched.add(nxt)
+            if temporal is not None and (trs or temporal.object_limits):
+                temporal.begin_frame(nxt,f)
             elif temporal is not None:
                 temporal.clear()
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.object_layer,nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw, temporal):
+                touched.add(nxt)
             t1 = _time.time()
             sink(nxt, f)
             tstats["blend"] += t1 - t0

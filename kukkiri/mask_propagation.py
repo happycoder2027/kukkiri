@@ -31,6 +31,9 @@ def _resize(mask, hw):
 def correction_layers(region, frame, hw):
     """Copy only the edit, never the source frame's automatic segmentation."""
     brush = region.get("brushes", {}).get(str(frame), {})
+    if region.get("object_track"):
+        desired=masks.region_at(region,frame,hw)
+        return (np.zeros(hw,bool) if desired is None else _resize(desired.mask,hw)),np.zeros(hw,bool)
     has_shape = (str(frame) in region.get("frame_shapes", {})
                  or any(k["frame"] == frame for k in region.get("keyframes", [])))
     if has_shape and not brush.get("replace_shape"):
@@ -109,6 +112,9 @@ def propagate(src, project, region_id, first, stop, *, anchor_frame=None, progre
     if original is None:
         raise ValueError("Select a region to propagate")
     protected = set(manual_frames(original))
+    if original.get("object_track"):
+        from kukkiri.mask_objects import hidden
+        protected={f for f in protected if not hidden(original,f)}
     anchors = sorted(f for f in protected if first <= f < stop)
     if anchor_frame is not None:
         anchors = [anchor_frame] if anchor_frame in anchors else []
@@ -182,6 +188,9 @@ def propagate(src, project, region_id, first, stop, *, anchor_frame=None, progre
                 motion = _Motion()
                 for frame in targets:
                     notify()
+                    if original.get("object_track") and hidden(original,frame):
+                        report["stops"].append({"frame":frame,"reason":"hidden"})
+                        break
                     # Never overwrite or track past another explicit edit,
                     # even in current-frame-only mode.
                     if frame in protected:
@@ -200,7 +209,8 @@ def propagate(src, project, region_id, first, stop, *, anchor_frame=None, progre
                         break
                     region["brushes"][str(frame)] = {
                         "add": masks.pack_mask(a), "erase": masks.pack_mask(e),
-                        "propagated": True, "anchor": anchor, **({"replace_shape": True} if replace_shape else {})}
+                        "propagated": True, "anchor": anchor, **({"replace_shape": True} if replace_shape else {}),
+                        **({"replace_base":True} if original.get("object_track") else {})}
                     region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
                     report["frames"] += 1
                     done += 1

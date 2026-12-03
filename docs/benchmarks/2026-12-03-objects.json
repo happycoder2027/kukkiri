@@ -1,0 +1,23 @@
+{
+  "frames": 72,
+  "objects": 2,
+  "hidden_object_A_frames": [
+    32,
+    35
+  ],
+  "named_jobs_while_hidden": 0,
+  "ownership_conflicts": 0,
+  "raw_error": 20.0,
+  "stable_error": 2.8872,
+  "error_reduction_percent": 85.56,
+  "temporal": {
+    "blended_region_frames": 0,
+    "scene_resets": 0,
+    "history_drops": 0,
+    "object_blended_frames": 138,
+    "object_weight_sum": 121.0528,
+    "object_mean_weight": 0.87719,
+    "object_gap_reuses": 10
+  },
+  "simulated_restoration_only": true
+}

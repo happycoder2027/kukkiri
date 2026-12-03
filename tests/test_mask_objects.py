@@ -1,0 +1,208 @@
+import copy
+import os
+import cv2
+import numpy as np
+import pytest
+import torch
+
+from kukkiri import mask_review as masks, mask_objects as objects
+from kukkiri.temporal import TemporalStabilizer
+from kukkiri.streaming import JobSource,_blend_frame_gpu
+
+
+@pytest.fixture
+def project(tmp_path):
+    source=tmp_path/"generated-object-identity.mp4"
+    source.write_bytes(b"generated metadata only")
+    return masks.new_project(source,96,64,6.,16)
+
+
+def paint_object(region,frame,x,y=20,w=20,h=20):
+    add=np.zeros((64,96),bool)
+    add[y:y+h,x:x+w]=True
+    masks.set_brush(region,frame,add,np.zeros_like(add))
+
+
+def test_objects_keep_identity_during_overlap_split_and_hidden_frames(project):
+    auto=masks.add_region(project,0,[[.05,.2],[.95,.2],[.95,.8],[.05,.8]],0,15)
+    a=objects.create(project,"A",0,16)
+    b=objects.create(project,"B",0,16)
+    for fi in range(16):
+        paint_object(a,fi,10+3*fi)
+        paint_object(b,fi,50-2*fi)
+    objects.set_hidden(project,a["object_id"],7,9,True)
+    original=copy.deepcopy(project)
+    for fi in range(16):
+        resolved=objects.frame_detections(project,fi,(64,96))
+        occupied=np.zeros((64,96),bool)
+        for _,d,meta in resolved:
+            assert not (occupied&d.mask).any()
+            occupied|=d.mask
+            if meta and meta["object_id"]==a["object_id"]:
+                assert fi not in (7,8)
+        assert any(meta and meta["object_id"]==b["object_id"] for _,_,meta in resolved)
+    assert project==original and auto["enabled"]
+    masks.validate(project)
+
+
+def test_object_paint_can_override_a_merged_detector_shape_without_changing_baseline(project):
+    auto=masks.add_region(project,0,[[.1,.2],[.8,.2],[.8,.7],[.1,.7]],0,15)
+    obj=objects.create(project,"A",0,16,[auto["id"]])
+    paint_object(obj,4,20)
+    obj["brushes"]["4"]["replace_base"]=True
+    resolved=objects.frame_detections(project,4,(64,96))
+    own=next(d for _,d,r in resolved if r)
+    assert own.box==(20,20,40,40)
+    assert masks.region_at(auto,4,(64,96)).box[2]>70
+
+
+def test_linking_separate_regions_preserves_object_identity_and_explicit_edits(project):
+    a=masks.add_region(project,0,[[.1,.2],[.3,.2],[.3,.5],[.1,.5]],0,3)
+    b=masks.add_region(project,10,[[.6,.2],[.8,.2],[.8,.5],[.6,.5]],10,15)
+    obj=objects.create(project,"A",0,16,[a["id"]])
+    oid=obj["object_id"]
+    paint_object(obj,2,35)
+    obj["brushes"]["2"]["replace_base"]=True
+    linked=objects.link(project,oid,[b["id"]],0,16)
+    assert linked["object_id"]==oid
+    assert masks.region_at(linked,2,(64,96)).box==(35,20,55,40)
+    from kukkiri.mask_propagation import manual_frames
+    assert 2 in manual_frames(linked)
+    assert masks.region_at(linked,6,(64,96)) is None
+    assert masks.region_at(linked,12,(64,96)) is not None
+    assert a in project["regions"] and b in project["regions"]
+
+
+def test_hidden_ranges_merge_and_can_be_cleared_in_the_middle(project):
+    r=objects.create(project,"A",0,16)
+    oid=r["object_id"]
+    objects.set_hidden(project,oid,2,8,True)
+    objects.set_hidden(project,oid,6,12,True)
+    assert r["hidden_ranges"]==[[2,11]]
+    objects.set_hidden(project,oid,4,7,False)
+    assert r["hidden_ranges"]==[[2,3],[7,11]]
+
+
+def test_different_named_object_ids_cannot_be_merged(project):
+    a=objects.create(project,"A",0,16)
+    b=objects.create(project,"B",0,16)
+    paint_object(a,0,10); paint_object(b,0,20)
+    with pytest.raises(ValueError,match="Different objects"):
+        masks.merge_selected(project,[a["id"],b["id"]],0,16)
+
+
+def test_object_history_follows_box_motion_and_reuses_nonadjacent_visible_frames():
+    t=TemporalStabilizer(.9)
+    guide=np.full((80,100,3),30,np.uint8)
+    alpha=torch.ones((1,20,20))
+    t.begin_frame(0,guide)
+    t.apply_object(("A",0),torch.full((3,20,20),100.),alpha,(10,20,30,40),(10,20,30,40),30)
+    t.begin_frame(1,guide)
+    out=t.apply_object(("A",0),torch.full((3,20,20),200.),alpha,(30,20,50,40),(30,20,50,40),30)
+    torch.testing.assert_close(out,torch.full_like(out,110.))
+    for fi in range(2,7): t.begin_frame(fi,guide)
+    out=t.apply_object(("A",0),torch.full((3,20,20),200.),alpha,(60,20,80,40),(60,20,80,40),30)
+    assert 110<float(out.mean())<170
+    assert t.stats["object_gap_reuses"]==1 and t.stats["object_mean_weight"]>0
+    t.begin_frame(40,guide)
+    out=t.apply_object(("A",0),torch.full((3,20,20),200.),alpha,(60,20,80,40),(60,20,80,40),30)
+    assert (out==200).all()
+
+
+def test_fresh_period_detection_discards_custom_objects_only_in_requested_interval(project):
+    obj=objects.create(project,"A",0,16)
+    for fi in range(16): paint_object(obj,fi,20)
+    project["original_masks"]=masks.original_snapshot(dict(project,regions=[]))
+    fresh=dict(project,regions=[])
+    detected=masks.add_region(fresh,4,[[.6,.2],[.8,.2],[.8,.5],[.6,.5]],4,7)
+    result=masks.apply_period_detection(project,fresh,4,8)
+    assert all(not r.get("object_track") for r in result["regions"] if r["start"]<=4<=r["end"])
+    assert any(r.get("object_id")==obj["object_id"] for r in result["regions"] if r["start"]<=0<=r["end"])
+    assert any(r.get("object_id")==obj["object_id"] for r in result["regions"] if r["start"]<=12<=r["end"])
+
+
+def test_partial_occlusion_keeps_a_more_complete_reference_for_reappearance():
+    t=TemporalStabilizer(.9)
+    guide=np.full((80,100,3),30,np.uint8)
+    full=torch.ones((1,20,20))
+    left=torch.zeros_like(full); left[:,:,:2]=1
+    right=torch.zeros_like(full); right[:,:,-2:]=1
+    rect=(20,20,40,40)
+    t.begin_frame(0,guide)
+    t.apply_object(("A",0),torch.full((3,20,20),100.),full,rect,rect,30)
+    t.begin_frame(1,guide)
+    t.apply_object(("A",0),torch.full((3,20,20),200.),left,rect,rect,30)
+    for fi in (2,3,4): t.begin_frame(fi,guide)
+    out=t.apply_object(("A",0),torch.full((3,20,20),200.),right,rect,rect,30)
+    assert float(out[:,:,-2:].mean())<170
+    assert (out[:,:,:-2]==200).all()
+    assert t.stats["object_gap_reuses"]>=1
+
+
+def test_object_memory_never_crosses_a_known_scene_epoch():
+    t=TemporalStabilizer(.9)
+    g=np.full((80,100,3),30,np.uint8)
+    alpha=torch.ones((1,20,20)); rect=(20,20,40,40)
+    t.begin_frame(0,g)
+    t.apply_object(("A",0),torch.full((3,20,20),100.),alpha,rect,rect,30)
+    t.begin_frame(1,g)
+    out=t.apply_object(("A",1),torch.full((3,20,20),200.),alpha,rect,rect,30)
+    assert (out==200).all()
+
+
+def test_object_continuity_preview_connects_hidden_gaps_but_not_cuts(project):
+    from kukkiri.mask_continuity import profile
+    r=objects.create(project,"A",0,16)
+    for fi in (*range(3),*range(6,12)): paint_object(r,fi,20)
+    p,_=profile(project,r,0,16)
+    assert p["runs"]==[(0,2),(6,11)] and p["memory_links"]==[(2,6)]
+    project["cuts"]=[5]
+    p,_=profile(project,r,0,16)
+    assert not p["memory_links"]
+
+
+def test_crop_pipeline_reuses_same_object_after_occlusion_without_restoring_hidden_masks(project):
+    from kukkiri.streaming import restore_stream
+    r=objects.create(project,"A",0,16)
+    for fi in (*range(5),*range(9,16)): paint_object(r,fi,10+fi*2)
+    objects.set_hidden(project,r["object_id"],5,9,True)
+    class Frames:
+        fps=6.
+        def __init__(self): self.frames=[torch.full((64,96,3),30,dtype=torch.uint8) for _ in range(16)]
+        def __getitem__(self,fi): return self.frames[fi]
+        def iter_batches(self):
+            for start in range(0,16,4): yield self.frames[start:start+4]
+        def release(self,fi): pass
+        def stop(self): pass
+    class Restorer:
+        device="cpu"
+        def restore_canvas(self,frames): return np.full(frames.shape,180,np.uint8)
+    frames=Frames(); source=JobSource(16)
+    stats={"n_frames":0,"n_detections":0,"n_tracks":0,"tracks":[]}
+    masks.produce_jobs(project,frames,source,stats)
+    assert "error" not in stats
+    output=[]
+    touched=restore_stream(source,frames,Restorer(),lambda fi,f:output.append((fi,f.clone())),min_ahead=1,temporal_smoothing=.9)
+    assert touched==set(range(5))|set(range(9,16))
+    assert source.timing["temporal"]["object_gap_reuses"]>=1
+    assert all((frame==30).all() for fi,frame in output if 5<=fi<=8)
+
+
+@pytest.mark.skipif(os.environ.get("KUKKIRI_TEST_CUDA")!="1",reason="explicit CUDA test")
+def test_object_memory_cuda_matches_cpu_through_motion_and_hidden_gap():
+    if not torch.cuda.is_available(): pytest.skip("CUDA unavailable")
+    cpu,gpu=TemporalStabilizer(.9),TemporalStabilizer(.9)
+    guide=np.full((64,96,3),30,np.uint8)
+    alpha=torch.ones((1,20,20)); alpha[:,:,:3]=0
+    for fi in range(12):
+        cpu.begin_frame(fi,guide)
+        gpu.begin_frame(fi,torch.from_numpy(guide).cuda())
+        if 3<=fi<=6: continue
+        rect=(10+fi*2,20,30+fi*2,40)
+        crop=torch.full((3,20,20),100.+fi*5)
+        a=cpu.apply_object(("A",0),crop,alpha,rect,rect,30)
+        b=gpu.apply_object(("A",0),crop.cuda(),alpha.cuda(),rect,rect,30)
+        torch.testing.assert_close(a,b.cpu(),rtol=0,atol=1e-3)
+    assert gpu.stats["object_gap_reuses"]>0
+    gpu.clear()
+    assert not gpu.history and gpu.history_bytes==0 and not gpu.object_boxes

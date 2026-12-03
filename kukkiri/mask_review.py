@@ -106,6 +106,19 @@ def validate(project: dict, src: Path | None = None) -> None:
                 or not 0 <= r["start"] <= r["end"] < project["frames"]):
             raise ValueError("Invalid region ID or frame range")
         ids.add(r["id"])
+        if r.get("object_track"):
+            if (not isinstance(r.get("object_id"),str) or not r["object_id"]
+                    or not isinstance(r.get("object_name"),str) or not r["object_name"].strip()
+                    or not isinstance(r.get("object_layer"),int)
+                    or not isinstance(r.get("object_gap_s"),(int,float))
+                    or not math.isfinite(r["object_gap_s"]) or not 0<=r["object_gap_s"]<=120):
+                raise ValueError("Invalid object identity or memory settings")
+            color=r.get("object_color",[80,170,255])
+            if len(color)!=3 or any(not isinstance(v,int) or not 0<=v<=255 for v in color):
+                raise ValueError("Invalid object color")
+            if any(not isinstance(a,int) or not isinstance(b,int) or not 0<=a<=b<project["frames"]
+                   for a,b in r.get("hidden_ranges",[])):
+                raise ValueError("Invalid hidden-object interval")
         shapes = [{"frame": int(f), "points": points} for f, points in r.get("frame_shapes", {}).items()]
         for k in r.get("keyframes", []) + shapes:
             points = np.asarray(k["points"], float)
@@ -128,7 +141,7 @@ def validate(project: dict, src: Path | None = None) -> None:
             add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
             if add is None or erase is None or add.shape != erase.shape:
                 raise ValueError("Invalid brush mask layers")
-            for flag in ("propagated", "replace_shape"):
+            for flag in ("propagated", "replace_shape", "replace_base"):
                 if flag in edit and not isinstance(edit[flag], bool):
                     raise ValueError("Invalid propagation flag")
             if edit.get("propagated") and (not isinstance(edit.get("anchor"), int)
@@ -189,6 +202,14 @@ def carry_edit(region, source_frame, target_frame, hw):
     """
     if source_frame == target_frame:
         raise ValueError("Choose a later frame to carry an edit")
+    if region.get("object_track"):
+        det=region_at(region,source_frame,hw)
+        shape=brush_shape(hw)
+        add=(np.zeros(shape,np.uint8) if det is None else
+             cv2.resize(det.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
+        set_brush(region,target_frame,add,np.zeros_like(add))
+        region["brushes"][str(target_frame)]["replace_base"]=True
+        return
     if polygon_at(region, source_frame) is not None:
         det = region_at(region, source_frame, hw)
         shape = brush_shape(hw)
@@ -231,7 +252,7 @@ def set_frame_shape(region, frame, points):
     elif str(frame) in region.get("brushes", {}):
         # A new explicit outline takes precedence over a propagated polygon.
         edit = region["brushes"][str(frame)]
-        region["brushes"][str(frame)] = {k: v for k, v in edit.items() if k not in ("propagated", "replace_shape")}
+        region["brushes"][str(frame)] = {k: v for k, v in edit.items() if k not in ("propagated", "replace_shape", "replace_base")}
     region["enabled"], region["label"] = True, "manual"
     region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
 
@@ -281,8 +302,8 @@ def set_brush(region, frame, add, erase):
     # share compressed bytes safely.
     previous = region.get("brushes", {}).get(str(frame), {})
     edit = {"add": pack_mask(add), "erase": pack_mask(erase)}
-    if previous.get("replace_shape"):
-        edit["replace_shape"] = True
+    for flag in ("replace_shape","replace_base"):
+        if previous.get(flag): edit[flag]=True
     region.setdefault("brushes", {})[str(frame)] = edit
     region["label"] = "manual"
     region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
@@ -297,7 +318,7 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
     h, w = hw
     erase_mask = None
     edit = region.get("brushes", {}).get(str(frame), {})
-    points = None if edit.get("replace_shape") else polygon_at(region, frame)
+    points = None if edit.get("replace_shape") or edit.get("replace_base") else polygon_at(region, frame)
     if points is not None:
         mask = np.zeros((GRID, GRID), np.uint8)
         p = np.clip(np.rint(points * (GRID - 1)), 0, GRID - 1).astype(np.int32)
@@ -305,7 +326,7 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
         box = [points[:, 0].min(), points[:, 1].min(), points[:, 0].max(), points[:, 1].max()]
         score = 1.0
     else:
-        sample = region.get("samples", {}).get(str(frame))
+        sample = None if edit.get("replace_base") else region.get("samples", {}).get(str(frame))
         if sample is None:
             if not apply_brush or str(frame) not in region.get("brushes", {}):
                 return None
@@ -568,9 +589,15 @@ def replace_period(previous, replacement, first, stop):
 
 
 def apply_frame_detection(project, detected, frame):
-    result = replace_period(project, detected, frame, frame + 1)
-    baseline = replace_period(original_project(project), original_project(detected), frame, frame + 1)
+    return apply_period_detection(project,detected,frame,frame+1)
+
+
+def apply_period_detection(project,detected,first,stop):
+    result = replace_period(project, detected, first, stop)
+    baseline = replace_period(original_project(project), original_project(detected), first, stop)
     result["original_masks"] = original_snapshot(baseline)
+    if "detector" in detected: result["detector"]=copy.deepcopy(detected["detector"])
+    result["scanned_ranges"]=project.get("scanned_ranges",[])+[[first,stop]]
     validate(result)
     return result
 
@@ -591,6 +618,9 @@ def merge_selected(project, region_ids, first, stop, progress=None):
         raise ValueError("Select at least two regions with Ctrl-click or Shift-click")
     if any(not r["enabled"] for r in selected):
         raise ValueError("Only enabled regions can be merged. Check the intended regions first.")
+    object_ids={r["object_id"] for r in selected if r.get("object_track")}
+    if len(object_ids)>1:
+        raise ValueError("Different objects cannot be merged; keep their identities separate")
     first, stop = max(0, first), min(project["frames"], stop)
     hw = brush_shape((project["height"], project["width"]))
     mh, mw = hw
@@ -619,6 +649,9 @@ def merge_selected(project, region_ids, first, stop, progress=None):
     merged = {"id": "merged-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
               "manual_union": True, "start": min(map(int, samples)), "end": max(map(int, samples)),
               "samples": samples, "keyframes": [], "merged_from": sorted(ids)}
+    if object_ids:
+        from kukkiri.mask_objects import _metadata
+        merged.update(_metadata(next(r for r in selected if r.get("object_track"))))
     regions = [r for r in project["regions"] if r["id"] not in ids]
     for r in selected:
         for start, end in ((r["start"], min(r["end"], first - 1)), (max(r["start"], stop), r["end"])):
@@ -640,6 +673,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
     from kukkiri.remaster import _track_span
 
     enabled = [r for r in project["regions"] if r["enabled"]]
+    object_mode=any(r.get("object_track") for r in enabled)
     emitter, active, next_id, fi = SpanEmitter(min_length=1), {}, 0, 0
     starts = {}
     prev_src_frame = -1
@@ -661,17 +695,31 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     for key in list(active):
                         close(key)
                 present = set()
-                for region in enabled:
-                    det = region_at(region, src_frame, tuple(frame.shape[:2]))
-                    if det is None:
-                        continue
-                    key = region["id"]
+                if object_mode:
+                    from kukkiri.mask_objects import frame_detections
+                    detections=frame_detections(project,src_frame,tuple(frame.shape[:2]),enabled)
+                else:
+                    detections=[(r["id"],det,None) for r in enabled
+                                if (det:=region_at(r,src_frame,tuple(frame.shape[:2]))) is not None]
+                for key,det,object_region in detections:
                     present.add(key)
                     if key not in active:
                         active[key] = Track(next_id, mask_padding=padding)
+                        if object_region is not None:
+                            import bisect
+                            active[key].object_id=object_region["object_id"]
+                            active[key].object_layer=object_region["object_layer"]
+                            active[key].object_max_gap=max(1,round(object_region["object_gap_s"]*frames.fps))
+                            active[key].object_epoch=bisect.bisect_right(project.get("cuts",[]),src_frame)
                         starts[key] = fi
                         next_id += 1
                     track = active[key]
+                    if object_region is not None:
+                        from kukkiri.detector import Detection
+                        track.object_boxes[fi]=object_region["object_pose"]
+                        # Keep the model crop/routing tied to object extent,
+                        # while its mask contains only currently owned pixels.
+                        det=Detection(object_region["object_pose"],det.score,det.label,det.mask,det.erase_mask)
                     track.add(fi, det)
                     if det.erase_mask is not None:
                         track.erase_masks[fi] = det.erase_mask
@@ -686,6 +734,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                         track.boxes.pop(f, None)
                         track.masks.pop(f, None)
                         track.erase_masks.pop(f, None)
+                        track.object_boxes.pop(f,None)
                     track.seen = track.seen[-3:]
                 for key in list(active):
                     if key not in present:

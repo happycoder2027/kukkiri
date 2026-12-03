@@ -35,6 +35,7 @@ class MaskCanvas(QWidget):
         self.frame = self.project = None
         self.fi, self.region_id, self.mode = 0, None, "edit"
         self.selected_ids = set()
+        self.locked_region_id = None
         self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
         self.image_rect = QRectF()
         self.brush_size, self.stroke, self.cursor = 65, None, None
@@ -47,6 +48,9 @@ class MaskCanvas(QWidget):
         self.points = []
         for r in project["regions"]:
             if r["id"] == region_id and r["start"] <= fi <= r["end"]:
+                if r.get("object_track"):
+                    from kukkiri.mask_objects import hidden
+                    if hidden(r,fi): continue
                 points = masks.polygon_at(r, fi)
                 if points is None:
                     d = masks.region_at(r, fi, frame.shape[:2])
@@ -67,6 +71,12 @@ class MaskCanvas(QWidget):
         return [float(np.clip((point.x() - r.x()) / max(1, r.width()), 0, 1)),
                 float(np.clip((point.y() - r.y()) / max(1, r.height()), 0, 1))]
 
+    def _display_detection(self,region,hw,apply_brush=True):
+        if region.get("object_track"):
+            from kukkiri.mask_objects import hidden
+            if hidden(region,self.fi): return None
+        return masks.region_at(region,self.fi,hw,apply_brush=apply_brush)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor("#181818"))
@@ -83,20 +93,30 @@ class MaskCanvas(QWidget):
                 mh, mw = mask.shape
                 rgba = np.zeros((mh, mw, 4), np.uint8)
                 rgba[..., :3], rgba[..., 3] = color, mask.astype(np.uint8) * 75
+                if color==(57,224,123) and any(r.get("object_track") for r in self.project["regions"]):
+                    from kukkiri.mask_objects import frame_detections
+                    for _,det,obj in frame_detections(self.project,self.fi,(mh,mw)):
+                        if obj is not None:
+                            rgba[det.mask,:3]=obj.get("object_color",[80,170,255])
                 painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
             for region, d in outlines:
-                color = QColor("#39e07b" if region["enabled"] else "#ff6a6a")
+                color = (QColor(*region.get("object_color",[80,170,255])) if region.get("object_track") and region["enabled"] else
+                         QColor("#39e07b" if region["enabled"] else "#ff6a6a"))
                 x0, y0, x1, y1 = d.box
                 selected = region["id"] in self.selected_ids
                 painter.setPen(QPen(QColor("#ffdc57") if selected else color, 3 if selected else 1))
                 painter.drawRect(QRectF(self._screen((x0 / w, y0 / h)), self._screen((x1 / w, y1 / h))))
                 if selected:
                     tag = f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])}"
+                    if region.get("object_track"): tag+=" · "+region["object_name"]
                     painter.drawText(self._screen((x0 / w, y0 / h)) + QPointF(4, -4), tag)
             if overlap:
                 painter.setPen(QColor("white"))
                 painter.fillRect(QRectF(self.image_rect.x(), self.image_rect.y(), self.image_rect.width(), 25), QColor(0, 0, 0, 180))
-                painter.drawText(self.image_rect.topLeft() + QPointF(5, 18), tr("Overlapping enabled masks: merge regions that belong together."))
+                message=("Object overlap: front priority owns shared pixels. Keep different object identities separate."
+                         if any(r.get("object_track") for r in self.project["regions"]) else
+                         "Overlapping enabled masks: merge regions that belong together.")
+                painter.drawText(self.image_rect.topLeft() + QPointF(5, 18), tr(message))
         points = [] if self.mode in ("paint", "erase") else self.draft or self.points
         if points:
             painter.setPen(QPen(QColor("#ffdc57"), 2))
@@ -116,7 +136,7 @@ class MaskCanvas(QWidget):
         for region in self.project["regions"]:
             if not self.overlays or (self.stroke is not None and region["id"] == self.stroke["region_id"]):
                 continue
-            d = masks.region_at(region, self.fi, hw)
+            d = self._display_detection(region,hw)
             if d is None:
                 continue
             mask = cv2.resize(d.mask.astype(np.uint8), (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
@@ -138,6 +158,8 @@ class MaskCanvas(QWidget):
         return enabled, excluded, overlap, outlines
 
     def _brush_region(self, point, erasing, start=None):
+        locked=next((r for r in self.project["regions"] if r["id"]==self.locked_region_id),None)
+        if locked is not None: return locked
         selected = next((r for r in self.project["regions"] if r["id"] == self.region_id), None)
         if selected is not None and not erasing:
             return selected  # Painting can extend the selected component.
@@ -148,7 +170,7 @@ class MaskCanvas(QWidget):
                        if r is not selected and r["enabled"] == enabled]
         hits = []
         for region in candidates:
-            d = masks.region_at(region, self.fi, self.frame.shape[:2])
+            d = self._display_detection(region,self.frame.shape[:2])
             if d is None:
                 continue
             mh, mw = d.mask.shape
@@ -250,7 +272,7 @@ class MaskCanvas(QWidget):
                 return
         h, w = self.frame.shape[:2]
         for r in reversed(self.project["regions"]):
-            d = masks.region_at(r, self.fi, (h, w))
+            d = self._display_detection(r,(h,w))
             if d and d.box[0] <= point[0] * w < d.box[2] and d.box[1] <= point[1] * h < d.box[3]:
                 self.selected.emit(r["id"])
                 break
@@ -262,7 +284,7 @@ class MaskCanvas(QWidget):
         hits=[]
         scale=max(1e-6,self.image_rect.width()/w)
         for region in reversed(self.project["regions"]):
-            d=masks.region_at(region,self.fi,(h,w))
+            d=self._display_detection(region,(h,w))
             if d is None:
                 continue
             x0,y0,x1,y1=d.box
@@ -331,6 +353,9 @@ class ContinuityBar(QWidget):
             p.fillRect(QRectF(x(a),0,3,24),QColor("#ffc857"))
         for cut in data["cuts"]:
             p.fillRect(QRectF(x(cut),0,2,24),QColor("#ff6060"))
+        p.setPen(QPen(QColor("#62c5ff"),2,Qt.PenStyle.DashLine))
+        for a,b in data.get("memory_links",[]):
+            p.drawLine(QPointF(x(a+1),12),QPointF(x(b),12))
         p.setPen(QPen(QColor("white"),2))
         p.drawLine(QPointF(x(self.frame+.5),0),QPointF(x(self.frame+.5),24))
 
@@ -458,6 +483,8 @@ class MaskReviewDialog(QDialog):
         self.forward_button.clicked.connect(self._forward_edit)
         self.regions = QListWidget()
         self.regions.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.regions.setMinimumHeight(110)
+        self.regions.setMaximumHeight(150)
         self.regions.currentRowChanged.connect(self._selected)
         self.regions.itemChanged.connect(self._enabled)
         self.start, self.end = QSpinBox(), QSpinBox()
@@ -473,11 +500,47 @@ class MaskReviewDialog(QDialog):
         self.merge_selection_label=QLabel()
         self.merge_selection_label.setWordWrap(True)
         self.regions.itemSelectionChanged.connect(self._selection_changed)
+        self.object_group=QGroupBox(tr("Moving object identity"))
+        object_form=QFormLayout(self.object_group)
+        object_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.object_combo=QComboBox()
+        self.object_combo.currentIndexChanged.connect(lambda _:self._object_selected(select=True))
+        self.object_name=QLineEdit()
+        self.object_name.setPlaceholderText(tr("Name, e.g. Object A"))
+        self.object_new=QPushButton(tr("New object / copy selected masks"))
+        self.object_new.clicked.connect(self._new_object)
+        self.object_link=QPushButton(tr("Link selected masks to this object"))
+        self.object_link.clicked.connect(self._link_object)
+        self.object_edit=QCheckBox(tr("Paint/draw into this object"))
+        self.object_edit.toggled.connect(lambda on:self._object_selected(select=on))
+        self.object_redraw=QPushButton(tr("Redraw object mask: this frame"))
+        self.object_redraw.clicked.connect(self._redraw_object)
+        self.object_gap=QDoubleSpinBox()
+        self.object_gap.setRange(0,120)
+        self.object_gap.setSuffix(" s")
+        self.object_gap.valueChanged.connect(self._object_gap_changed)
+        self.object_hide_end=QSpinBox()
+        self.object_hide_end.setRange(0,self.project["frames"]-1)
+        self.object_hide=QPushButton(tr("Hidden from current frame through end"))
+        self.object_hide.clicked.connect(lambda:self._object_visibility(True))
+        self.object_show=QPushButton(tr("Visible again: clear hidden interval"))
+        self.object_show.clicked.connect(lambda:self._object_visibility(False))
+        self.object_front=QPushButton(tr("Bring this object to front"))
+        self.object_front.clicked.connect(self._object_to_front)
+        for label,field in ((tr("Selected object"),self.object_combo),(tr("New object name"),self.object_name),
+                            ("",self.object_new),("",self.object_edit),("",self.object_redraw),("",self.object_link),
+                            (tr("Retain appearance across hidden gaps"),self.object_gap),
+                            (tr("Hidden interval end frame (included)"),self.object_hide_end),
+                            ("",self.object_hide),("",self.object_show),("",self.object_front)):
+            object_form.addRow(label,field)
+        object_help=QLabel(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."))
+        object_help.setWordWrap(True)
+        object_form.addRow(object_help)
         remove_key.clicked.connect(self._delete_key)
         delete.clicked.connect(self._delete_region)
-        self.detect = QPushButton(tr("Run detection only"))
+        self.detect = QPushButton(tr("Redetect review period — replace edits"))
         self.detect.setEnabled(can_detect)
-        self.detect.setToolTip(tr("Wait for the current restoration to finish before starting GPU detection."))
+        self.detect.setToolTip(tr("Fresh detection replaces all custom masks and object assignments in the review period. Other periods are kept. Undo is available. Wait for GPU restoration to finish first."))
         self.detect.clicked.connect(self._detect)
         self.detect_frame = QPushButton(tr("Rerun detection: this frame"))
         self.detect_frame.setEnabled(can_detect)
@@ -552,7 +615,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
         help_text.setWordWrap(True)
         sidebar = QVBoxLayout()
-        for widget in (self.confidence_group, self.detect, self.detect_frame, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, self.regions, QLabel(tr("Start frame")),
+        for widget in (self.detect, self.detect_frame,self.regions,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -626,6 +689,128 @@ class MaskReviewDialog(QDialog):
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
 
+    def _object_region(self):
+        oid=self.object_combo.currentData()
+        parts=[r for r in self.project["regions"] if r.get("object_id")==oid] if oid else []
+        return min(parts,key=lambda r:0 if r["start"]<=self.fi<=r["end"] else min(abs(self.fi-r["start"]),abs(self.fi-r["end"])),default=None)
+
+    def _sync_objects(self):
+        from kukkiri.mask_objects import objects
+        current=self.object_combo.currentData()
+        region=self._region()
+        if region and region.get("object_track"): current=region["object_id"]
+        self.object_combo.blockSignals(True)
+        self.object_combo.clear()
+        self.object_combo.addItem(tr("No object selected"),None)
+        for oid,r in sorted(objects(self.project).items(),key=lambda item:item[1]["object_layer"]):
+            self.object_combo.addItem(f"{r['object_name']} · {oid[:8]}",oid)
+        self.object_combo.setCurrentIndex(max(0,self.object_combo.findData(current)))
+        self.object_combo.blockSignals(False)
+        self._object_selected()
+
+    def _object_selected(self,select=False):
+        r=self._object_region()
+        if select and r is not None:
+            self.current_id=r["id"]
+            self._select_id(r["id"])
+            self._details()
+            self._invalidate_continuity()
+        self.object_gap.blockSignals(True)
+        self.object_gap.setValue(r["object_gap_s"] if r else 5.)
+        self.object_gap.blockSignals(False)
+        for widget in (self.object_edit,self.object_redraw,self.object_link,self.object_gap,self.object_hide,self.object_show,self.object_front,self.object_hide_end):
+            widget.setEnabled(r is not None)
+        if r is None: self.object_edit.setChecked(False)
+        self._refresh()
+
+    def _new_object(self):
+        if self._busy(): return
+        from kukkiri import mask_objects
+        ids={i.data(Qt.ItemDataRole.UserRole) for i in self.regions.selectedItems()}
+        sources=[r["id"] for r in self.project["regions"] if r["id"] in ids and not r.get("object_track")]
+        try:
+            project=self._snapshot()
+            r=mask_objects.create(project,self.object_name.text(),self.first_frame,self.stop_frame,sources)
+            if not sources: r["start"]=r["end"]=self.fi
+            elif (seed:=masks.region_at(r,self.fi,self.frame.shape[:2])) is not None:
+                shape=masks.brush_shape(self.frame.shape[:2])
+                add=cv2.resize(seed.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST)
+                masks.set_brush(r,self.fi,add,np.zeros_like(add))
+                r["brushes"][str(self.fi)]["replace_base"]=True
+            self._remember()
+            self.project,self.current_id,self.dirty=project,r["id"],True
+            self._list()
+            self.object_edit.setChecked(True)
+            self.tool.setCurrentIndex(self.tool.findData("paint"))
+            self._refresh()
+            self.status.setText(tr("Object created. Redraw its visible mask where detector objects overlap, and reuse its identity after hidden frames."))
+        except ValueError as e: self.status.setText(tr(str(e)))
+
+    def _link_object(self):
+        if self._busy(): return
+        from kukkiri import mask_objects
+        oid=self.object_combo.currentData()
+        ids=[i.data(Qt.ItemDataRole.UserRole) for i in self.regions.selectedItems()]
+        try:
+            project=self._snapshot()
+            r=mask_objects.link(project,oid,ids,self.first_frame,self.stop_frame)
+            self._remember()
+            self.project,self.current_id,self.dirty=project,r["id"],True
+            self._list()
+            self._refresh()
+            self.status.setText(tr("Masks linked to the same object. Missing/hidden frames stay unpainted; appearance can reconnect within the memory limit."))
+        except ValueError as e: self.status.setText(tr(str(e)))
+
+    def _redraw_object(self):
+        if self._busy(): return
+        r=self._object_region()
+        if r is None: return
+        self._remember()
+        add,erase=masks.brush_layers(None,self.fi,self.frame.shape[:2])
+        r.get("frame_shapes",{}).pop(str(self.fi),None)
+        masks.set_brush(r,self.fi,add,erase)
+        r["brushes"][str(self.fi)]["replace_base"]=True
+        from kukkiri.mask_objects import set_hidden
+        set_hidden(self.project,r["object_id"],self.fi,self.fi+1,False)
+        self.current_id,self.dirty=r["id"],True
+        self._list()
+        self.object_edit.setChecked(True)
+        self.tool.setCurrentIndex(self.tool.findData("paint"))
+        self._refresh()
+
+    def _object_gap_changed(self,value):
+        if self._busy(): return
+        r=self._object_region()
+        if r is None: return
+        self._remember()
+        for part in self.project["regions"]:
+            if part.get("object_id")==r["object_id"]: part["object_gap_s"]=value
+        self.dirty=True
+        self._invalidate_continuity()
+
+    def _object_visibility(self,hidden):
+        if self._busy(): return
+        r=self._object_region()
+        if r is None: return
+        from kukkiri.mask_objects import set_hidden
+        self._remember()
+        set_hidden(self.project,r["object_id"],self.fi,max(self.fi,self.object_hide_end.value())+1,hidden)
+        self.dirty=True
+        self._list()
+        self._refresh()
+
+    def _object_to_front(self):
+        if self._busy(): return
+        r=self._object_region()
+        if r is None: return
+        self._remember()
+        layer=max([p.get("object_layer",-1) for p in self.project["regions"]]+[-1])+1
+        for part in self.project["regions"]:
+            if part.get("object_id")==r["object_id"]: part["object_layer"]=layer
+        self.dirty=True
+        self._list()
+        self._refresh()
+
     def _invalidate_continuity(self):
         if self.continuity_closed:
             return
@@ -648,7 +833,10 @@ class MaskReviewDialog(QDialog):
         region=self._region()
         if region is None:
             return
-        project={k:self.project[k] for k in ("width","height","cuts")}
+        project={k:self.project[k] for k in ("width","height","cuts","fps")}
+        if region.get("object_track"):
+            project["regions"]=[dict(r,**{k:dict(r.get(k,{})) for k in ("samples","brushes","frame_shapes")})
+                                for r in self.project["regions"] if r.get("object_track")]
         snapshot=dict(region, **{k:dict(region.get(k,{})) for k in ("samples","brushes","frame_shapes")})
         cache=self.continuity_cache if region["id"]==self.continuity_cache_id else {}
         worker=ContinuityWorker(project,snapshot,self.first_frame,self.stop_frame,cache,self.continuity_revision,self)
@@ -680,6 +868,7 @@ class MaskReviewDialog(QDialog):
             self.continuity_label.setText(tr("Select a region to inspect linked frames. Ctrl-click boxes or list rows to select several for merging."))
             return
         tag=f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])} · {region['id']}"
+        if region.get("object_track"): tag=region["object_name"]+" · "+tag
         data=self.continuity_profile
         if not region["enabled"]:
             text=tr("Excluded region: no restoration or smoothing history.")
@@ -689,10 +878,15 @@ class MaskReviewDialog(QDialog):
             run=next(((a,b) for a,b in data["runs"] if a<=self.fi<=b),None)
             if run is None:
                 text=tr("Frame {frame}: no mask here; history is interrupted.",frame=self.fi)
+                link=next(((a,b) for a,b in data.get("memory_links",[]) if a<self.fi<b),None)
+                if link:
+                    text=tr("Hidden/no mask here. The same object can reconnect appearance from frame {before} to {after}; nothing is painted in the gap.",before=link[0],after=link[1])
             else:
                 a,b=run
                 text=tr("Linked masks: frames {start}–{end} ({begin:.3f}–{finish:.3f}s).",start=a,end=b,begin=a/self.project["fps"],finish=(b+1)/self.project["fps"])
-                text+=" "+(tr("Frame {frame}: history starts here.",frame=self.fi) if self.fi==a else
+                returning=next((previous for previous,later in data.get("memory_links",[]) if later==a),None)
+                text+=" "+(tr("Object reappears: eligible to reuse appearance from frame {frame}.",frame=returning) if self.fi==a and returning is not None else
+                            tr("Frame {frame}: history starts here.",frame=self.fi) if self.fi==a else
                             tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=self.fi))
         self.continuity_label.setText(tag+"\n"+text)
 
@@ -747,6 +941,7 @@ class MaskReviewDialog(QDialog):
                 continue
             label = tr({"mosaic": "Mosaic", "face": "Face detection", "manual": "Manual mask"}.get(region["label"], region["label"]))
             text = f"R{number} · {region['id']} · {label} · {region['start']}–{region['end']}"
+            if region.get("object_track"): text=f"{region['object_name']} · "+text
             sample = region.get("samples", {}).get(str(self.fi))
             if sample:
                 text += f" · {sample.get('score', 1):.0%}"
@@ -758,6 +953,7 @@ class MaskReviewDialog(QDialog):
             if region["id"] == self.current_id:
                 self.regions.setCurrentItem(item)
         self.regions.blockSignals(False)
+        self._sync_objects()
         self._details()
         self._update_merge_selection()
         self._invalidate_continuity()
@@ -797,9 +993,18 @@ class MaskReviewDialog(QDialog):
         self.timer.stop()
         item = self.regions.item(row)
         self.current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._follow_selected_object()
         self._details()
         self._invalidate_continuity()
         self._refresh()
+
+    def _follow_selected_object(self):
+        region=self._region()
+        if region and region.get("object_track"):
+            self.object_combo.blockSignals(True)
+            self.object_combo.setCurrentIndex(self.object_combo.findData(region["object_id"]))
+            self.object_combo.blockSignals(False)
+            self._object_selected()
 
     def _selection_changed(self):
         self._update_merge_selection()
@@ -826,6 +1031,7 @@ class MaskReviewDialog(QDialog):
             self.regions.setCurrentItem(current,QItemSelectionModel.SelectionFlag.NoUpdate)
         self.current_id=current.data(Qt.ItemDataRole.UserRole) if current else None
         self.regions.blockSignals(False)
+        self._follow_selected_object()
         self._details()
         self._update_merge_selection()
         self._invalidate_continuity()
@@ -863,9 +1069,12 @@ class MaskReviewDialog(QDialog):
                                   elapsed=(frame - self.first_frame) / self.project["fps"],
                                   length=(self.stop_frame - self.first_frame) / self.project["fps"],
                                   source=frame / self.project["fps"]))
+        self.object_hide_end.setMinimum(frame)
         self._refresh()
 
     def _refresh(self):
+        obj=self._object_region() if hasattr(self,"object_combo") else None
+        self.canvas.locked_region_id=obj["id"] if obj is not None and self.object_edit.isChecked() else None
         if self.frame is not None:
             selected={i.data(Qt.ItemDataRole.UserRole) for i in self.regions.selectedItems()}
             self.canvas.set_frame(self.frame, self.project, self.fi, self.current_id,selected)
@@ -935,6 +1144,7 @@ class MaskReviewDialog(QDialog):
 
     def _new(self):
         self.timer.stop()
+        self.object_edit.setChecked(False)
         self.current_id = None
         self.regions.setCurrentRow(-1)
         self.tool.setCurrentIndex(self.tool.findData("rectangle"))
@@ -942,6 +1152,18 @@ class MaskReviewDialog(QDialog):
 
     def _edited(self, points):
         self._remember()
+        selected=self._region()
+        obj=(self._object_region() if self.object_edit.isChecked() else
+             selected if selected and selected.get("object_track") and self.canvas.mode=="edit" else None)
+        if obj is not None:
+            obj.get("brushes",{}).pop(str(self.fi),None)
+            masks.set_frame_shape(obj,self.fi,points)
+            from kukkiri.mask_objects import set_hidden
+            set_hidden(self.project,obj["object_id"],self.fi,self.fi+1,False)
+            self.current_id,self.last_edit,self.dirty=obj["id"],(obj["id"],self.fi),True
+            self._list()
+            self._refresh()
+            return
         region = None if self.canvas.mode in ("rectangle", "polygon") else self._region()
         if region is None:
             region = masks.add_region(self.project, self.fi, points)
@@ -963,6 +1185,9 @@ class MaskReviewDialog(QDialog):
                       "start": stroke["frame"], "end": stroke["frame"], "samples": {}, "keyframes": []}
             self.project["regions"].append(region)
         masks.set_brush(region, stroke["frame"], stroke["add"], stroke["erase"])
+        if region.get("object_track"):
+            from kukkiri.mask_objects import set_hidden
+            set_hidden(self.project,region["object_id"],stroke["frame"],stroke["frame"]+1,False)
         self.current_id, self.dirty = region["id"], True
         self.last_edit = (region["id"], stroke["frame"])
         self._list()
@@ -999,6 +1224,9 @@ class MaskReviewDialog(QDialog):
             self.undo_stack.pop()
             self.status.setText(tr(str(e)))
             return
+        if region.get("object_track"):
+            from kukkiri.mask_objects import set_hidden
+            set_hidden(self.project,region["object_id"],target,target+1,False)
         self.current_id, self.last_edit, self.dirty = region["id"], (region["id"], target), True
         self.timeline.setValue(target)
         self._list()
@@ -1093,7 +1321,7 @@ class MaskReviewDialog(QDialog):
                 self._refresh()
             self.status.setText(tr("Tracked corrections on {frames} frames. Stopped at {stops} boundaries (cuts, manual anchors or uncertain motion). Review before saving; Undo is available.", frames=report["frames"], stops=len(report["stops"])))
             if report["stops"]:
-                reasons = {"cut": tr("Scene cut"), "manual": tr("Manual anchor"), "tracking": tr("Uncertain motion")}
+                reasons = {"cut": tr("Scene cut"), "manual": tr("Manual anchor"), "tracking": tr("Uncertain motion"),"hidden":tr("Object hidden")}
                 details = "; ".join(f"{s['frame']} ({s['frame'] / self.project['fps']:.3f}s): {reasons[s['reason']]}"
                                     for s in report["stops"][:8])
                 self.status.setText(self.status.text() + "\n" + details)
@@ -1261,7 +1489,7 @@ class MaskReviewDialog(QDialog):
                 if self.scan_frame_only:
                     project = masks.apply_frame_detection(self.project, project, self.scan_first)
                 else:
-                    project = masks.merge_scan(self.project, project, self.scan_first, self.scan_stop)
+                    project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop)
                 self.project, self.current_id, self.dirty = project, None, True
                 self.last_edit = None
                 self._list()

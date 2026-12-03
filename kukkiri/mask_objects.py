@@ -1,0 +1,168 @@
+"""User-defined object identities and visible-pixel ownership for reviewed masks."""
+from __future__ import annotations
+
+import copy
+import math
+import uuid
+
+import cv2
+import numpy as np
+
+from kukkiri import mask_review as masks
+
+
+def objects(project):
+    result={}
+    for r in project["regions"]:
+        if r.get("object_track"):
+            result.setdefault(r["object_id"],r)
+    return result
+
+
+def hidden(region, frame):
+    return any(a<=frame<=b for a,b in region.get("hidden_ranges",[]))
+
+
+def _metadata(region):
+    return {key:copy.deepcopy(region[key]) for key in
+            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color") if key in region}
+
+
+def create(project, name, first, stop, source_ids=()):
+    name=name.strip()
+    if not name:
+        raise ValueError("Enter an object name")
+    selected=[r for r in project["regions"] if r["id"] in set(source_ids)]
+    if any(r.get("object_track") for r in selected):
+        raise ValueError("Choose ordinary regions or create an empty object")
+    if len(selected)>1:
+        temporary,rid=masks.merge_selected(project,[r["id"] for r in selected],first,stop)
+        region=copy.deepcopy(next(r for r in temporary["regions"] if r["id"]==rid))
+    elif selected:
+        region=copy.deepcopy(selected[0])
+        region["start"],region["end"]=max(first,region["start"]),min(stop-1,region["end"])
+        if region["start"]>region["end"]:
+            raise ValueError("Selected region has no masks in this period")
+    else:
+        region={"start":first,"end":first,"samples":{},"keyframes":[]}
+    region.update(id="object-region-"+uuid.uuid4().hex[:12],label="manual",enabled=True,
+                  object_track=True,object_id=uuid.uuid4().hex,object_name=name,object_gap_s=5.,
+                  object_layer=max([r.get("object_layer",-1) for r in project["regions"]]+[-1])+1,
+                  hidden_ranges=[])
+    palette=((80,170,255),(255,165,65),(190,120,245),(70,210,180),(245,110,160))
+    region["object_color"]=list(palette[len(objects(project))%len(palette)])
+    project["regions"].append(region)
+    return region
+
+
+def set_hidden(project, object_id, first, stop, value):
+    if not 0<=first<stop<=project["frames"]:
+        raise ValueError("Hidden interval is outside the video")
+    for r in project["regions"]:
+        if r.get("object_id")!=object_id:
+            continue
+        ranges=[]
+        if value:
+            for a,b in sorted(r.get("hidden_ranges",[])+[[first,stop-1]]):
+                if ranges and a<=ranges[-1][1]+1: ranges[-1][1]=max(b,ranges[-1][1])
+                else: ranges.append([a,b])
+        else:
+            for a,b in r.get("hidden_ranges",[]):
+                if a<first: ranges.append([a,min(b,first-1)])
+                if b>=stop: ranges.append([max(a,stop),b])
+        r["hidden_ranges"]=ranges
+
+
+def _mask(det, hw):
+    return cv2.resize(det.mask.astype(np.uint8),hw[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+
+
+def frame_detections(project, frame, hw, regions=None):
+    """Named objects own visible pixels; unassigned detections restore the rest.
+
+    Object layers are resolved front-to-back. Hidden intervals never synthesize
+    a mask. The original project/detector samples are never modified.
+    """
+    from kukkiri.detector import Detection
+    regions=project["regions"] if regions is None else regions
+    enabled=[r for r in regions if r["enabled"]]
+    named={}
+    for r in enabled:
+        if r.get("object_track"):
+            named.setdefault(r["object_id"],[]).append(r)
+    if not named:
+        return [(r["id"],d,None) for r in enabled if (d:=masks.region_at(r,frame,hw)) is not None]
+    grid=masks.brush_shape(hw)
+    owned=np.zeros(grid,bool)
+    result=[]
+    def detection(mask, excluded=None):
+        bounds=masks.mask_bounds(mask)
+        if bounds is None: return None
+        x0,y0,x1,y1=bounds
+        box=(int(x0*hw[1]/grid[1]),int(y0*hw[0]/grid[0]),
+             min(hw[1],math.ceil(x1*hw[1]/grid[1])),min(hw[0],math.ceil(y1*hw[0]/grid[0])))
+        return Detection(box,1.,0,mask,excluded if excluded is not None and excluded.any() else None)
+    for oid,parts in sorted(named.items(),key=lambda item:max(r["object_layer"] for r in item[1]),reverse=True):
+        union=np.zeros(grid,bool)
+        for r in parts:
+            if not hidden(r,frame) and (d:=masks.region_at(r,frame,hw)) is not None:
+                union|=_mask(d,grid)
+        visible=union & ~owned
+        det=detection(visible,owned.copy())
+        if det is not None:
+            result.append(("object:"+oid,det,dict(parts[0],object_pose=detection(union).box)))
+        owned|=union
+    for r in enabled:
+        if r.get("object_track"):
+            continue
+        d=masks.region_at(r,frame,hw)
+        if d is None: continue
+        visible=_mask(d,grid)&~owned
+        exclusions=owned.copy()
+        if d.erase_mask is not None:
+            exclusions|=cv2.resize(d.erase_mask.astype(np.uint8),grid[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+        det=detection(visible,exclusions)
+        if det is not None: result.append((r["id"],det,None))
+    return result
+
+
+def link(project, object_id, source_ids, first, stop):
+    """Copy selected fragments into an object's masks; keep detector baselines."""
+    targets=[r for r in project["regions"] if r.get("object_id")==object_id]
+    if not targets: raise ValueError("Select an object first")
+    incoming=[r for r in project["regions"] if r["id"] in set(source_ids) and r not in targets]
+    if any(r.get("object_track") for r in incoming):
+        raise ValueError("Different objects cannot be linked together")
+    if not incoming: raise ValueError("Select mask regions to link to this object")
+    from kukkiri.mask_propagation import manual_frames
+    anchors={r["id"]:set(manual_frames(r)) for r in targets}
+    hw=masks.brush_shape((project["height"],project["width"]))
+    samples={}
+    for fi in range(first,stop):
+        if any(hidden(r,fi) for r in targets): continue
+        manual=[r for r in targets if fi in anchors[r["id"]]]
+        parts=manual if manual else targets+incoming
+        union=np.zeros(hw,bool)
+        for r in parts:
+            d=masks.region_at(r,fi,hw)
+            if d is not None: union|=_mask(d,hw)
+        bounds=masks.mask_bounds(union)
+        if bounds is not None:
+            x0,y0,x1,y1=bounds
+            samples[str(fi)]={"box":[x0/hw[1],y0/hw[0],x1/hw[1],y1/hw[0]],"mask":masks.pack_mask(union)}
+    if not samples: raise ValueError("Selected regions have no masks in this review period")
+    new=dict(id="object-region-"+uuid.uuid4().hex[:12],start=min(map(int,samples)),end=max(map(int,samples)),
+             samples=samples,keyframes=[],enabled=True,label="manual",**_metadata(targets[0]))
+    # Materialization must not turn painted anchors into uneditable detector
+    # samples. Keep their anchor status for another propagation after linking.
+    for fi in sorted(set().union(*anchors.values())):
+        if not first<=fi<stop or hidden(new,fi): continue
+        sample=samples.get(str(fi))
+        add=masks.unpack_mask(sample["mask"]) if sample else np.zeros(hw,bool)
+        masks.set_brush(new,fi,add,np.zeros_like(add))
+        new["brushes"][str(fi)]["replace_base"]=True
+    old=dict(project,regions=targets)
+    replacement=dict(project,regions=[new])
+    parts=masks.replace_period(old,replacement,first,stop)["regions"]
+    project["regions"]=[r for r in project["regions"] if r not in targets]+parts
+    return next(r for r in parts if r["id"]==new["id"])

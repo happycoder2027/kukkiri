@@ -171,8 +171,9 @@ Higher values can soften fine detail or retain incorrect texture longer, and add
 .\run-local.ps1 -Cli restore "input.mp4" --temporal-smoothing 0.4
 ```
 
-The CLI weight ranges from `0` (off) to `0.9`. Known track boundaries, frame gaps and detected scene changes
-reset history. Full-image blending without motion alignment would leave trails behind moving objects;
+The CLI weight ranges from `0` (off) to `0.9`. For ordinary regions, known track boundaries, frame gaps and
+detected scene changes reset history. Named objects can retain appearance across hidden gaps, as described
+below. Full-image blending without motion alignment would leave trails behind moving objects;
 this option uses source-guided optical flow and blends inside each restoration mask after overlapping
 clips have been combined. Very fast motion, textureless mosaics and occlusions can still cause errors.
 See [temporal smoothing validation](docs/temporal-smoothing.md) for generated test clips, measured cost
@@ -198,8 +199,11 @@ operations. Full-picture restoration at high resolution can still take substanti
 ### Review detection and edit masks before restoring
 
 Use **Review masks / 检查蒙版** after selecting one queued video. This opens a local timeline with the
-original RF-DETR masks and confidence scores. **Run detection only / 仅运行检测** loads the detector without
-loading the restoration models. It is disabled while another restoration is using the GPU.
+original RF-DETR masks and confidence scores. **Redetect review period — replace edits / 重新检测整个检查时段（替换编辑）**
+loads the detector without loading restoration models. Fresh detection **replaces every customization
+inside the review period**, including painted masks, exclusions, object assignments and hidden intervals.
+Masks outside the period are preserved. One Undo restores the previous state; Save keeps the replacement.
+It is disabled while another restoration is using the GPU.
 
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain
@@ -215,7 +219,7 @@ The CLI supports the same override for both `detect` and `restore`, for example:
 If the queued video has a start time or duration set with **✂**, review opens at that time and limits the
 timeline, playback, frame stepping and detection to the selected period. The display shows both section
 time and original-source time. Frame numbers and saved masks remain anchored to the original video;
-rescanning a period preserves cached masks outside it and keeps manual edits.
+redetection preserves cached masks outside it and replaces edits inside it.
 
 The **continuity strip** above the timeline shows the selected region's source-frame mask coverage:
 **green** is a linked run with one region identity, **amber** marks the start of history, **gray** is a
@@ -226,7 +230,7 @@ An excluded region is marked as excluded. The current export smoothing setting i
 Matching **R1/R2/...** tags identify selected boxes, list items and the continuity label. Paint/erase on
 the same selected region keeps its identity across frames; F is optional. Masks need coverage on each
 consecutive frame for an uninterrupted source-frame run. Drawing a new rectangle/polygon creates a
-new region, with its own identity. Merging can join separately drawn frame masks into one identity;
+new region, with its own identity, unless **Paint/draw into this object** is enabled. Merging can join separately drawn frame masks into one identity;
 missing frames and cuts still split its history. This strip shows mask continuity, not a measured
 blending weight: output frame sampling and motion confidence still determine effective smoothing.
 
@@ -278,6 +282,47 @@ with the stopping frame/time shown in the status. Only successfully reached fram
 masks elsewhere are kept. Long intervals, occlusions and textureless areas can still drift: review the
 result and add closer anchors. Cancellation or a decode failure commits no changes.
 
+For two objects that overlap, split apart or disappear temporarily, use **Moving object identity / 移动对象身份**:
+
+1. Select the first object's detector region(s), enter a name and click **New object / copy selected masks**.
+   It copies their masks into a persistent object identity. Original detector regions remain available and enabled.
+   Uncheck ordinary detector regions when you want to restore only your defined objects.
+2. Keep **Paint/draw into this object / 涂抹 / 绘制到此对象** checked. **Redraw object mask: this frame**
+   clears the copied blob on this frame; brush or draw the object's estimated full extent, including where
+   another named object covers it. Redrawing subsequent frames keeps the same object ID. Use **F** to copy
+   that object mask without motion estimation, or **Track corrections forward / backward** for optical-flow
+   propagation between manual anchors. Named-object propagation replaces the inherited blob and stops at hidden intervals.
+3. Create a separate named object for the other moving object. Its mask may overlap the first.
+   **Bring this object to front** determines ownership of shared pixels throughout the project.
+   Only the front object's visible pixels are blended there; object extents keep restoration crops from
+   shrinking to small visible fragments. Different object identities cannot be merged together.
+4. For full occlusion, seek its first hidden frame, set **Hidden interval end frame (included)** and click
+   **Hidden from current frame through end**. At reappearance, select the same object and redraw its mask,
+   or select the later detector fragments and use **Link selected masks to this object**.
+   Linking preserves explicit object edits and missing frames. It does not guess the object's hidden path.
+5. Enable **Temporal smoothing** for export. **Retain appearance across hidden gaps** defaults to 5 seconds
+   and accepts 0–120 seconds. A cyan dashed bridge in the continuity strip shows an eligible reconnection;
+   hidden frames themselves remain unpainted. Known scene cuts break these bridges.
+
+Named-object appearance reuse aligns prior restored patches using the object's position and size, rather
+than matching changing mosaic blocks. It keeps a more complete recent reference during partial occlusion.
+Reuse after a gap has a lower, decaying weight; it is bounded by the memory limit and 128 MiB history budget.
+This is a user-defined identity and appearance prior: it does not add a learned object detector, reconstruct
+hidden frames, or carry LTX's internal model state across separate visible episodes. Rotation, deformation,
+incorrect masks or changing foreground order can still cause artifacts; correct masks or reduce smoothing.
+The strip shows eligibility, not the measured weight. Runtime logs include `object_mean_weight` and
+`object_gap_reuses`. See [object-mask workflow and generated validation](docs/object-tracks.md).
+
+To try crossing objects with a hidden interval using only generated geometric footage:
+
+```powershell
+.\.local-runtime\python.exe scripts/generate_object_tracking_sample.py
+```
+
+Open `test-videos/generated-objects/generated-objects-source.mp4` in the queue and review its adjacent
+mask project. It includes simulated detector merge/split masks and two editable named objects. The script's
+raw/stable output videos use simulated restoration noise to validate blending; they are not AI restorations.
+
 To try this without personal media, run:
 
 ```powershell
@@ -311,9 +356,10 @@ Polygon keyframes control shape over time: a mask at frame 10 and another at fra
 the frames between them. A single keyframe holds its shape throughout that region's start/end range.
 **Painted frame** entries are different: they are current-frame brush corrections, not motion keyframes.
 
-Drawing a new overlapping region creates another region; brushing modifies only the active one. The
+Outside named-object editing, drawing a new overlapping region creates another region; brushing modifies only the active one. The
 overlay now displays one uniform green layer regardless of overlap, with a warning when enabled regions
-overlap. Separate regions can still cause duplicate restoration work or different blends in the shared area.
+overlap. Separate ordinary regions can still cause duplicate restoration work or different blends in the shared area.
+Named objects use distinct colors and foreground ownership instead.
 Ctrl/Shift-click the intended **enabled** regions and choose **Merge selected regions (this period)** to
 union their masks into one region for the review period. It preserves their shapes and unpainted gaps;
 it does not fill the entire enclosing rectangle. Masks outside the period are preserved, and merging is undoable.
@@ -335,19 +381,19 @@ including outside the currently displayed review period. It does not change the 
 period. Empty, reversed or out-of-source intervals are rejected without changing masks. No model rerun
 is needed. Original detections are stored in saved mask projects.
 Older projects without originals fall back to the masks as opened; rerun detection for fresh originals.
-Both reset and frame redetection are undoable and leave other source periods intact. Original snapshots
+Reset, frame redetection and whole-period redetection are undoable and leave other source periods intact.
+Redetection also updates the stored original baseline for its interval. Original snapshots
 are excluded from restoration-job data so they do not add work to the restoration pass.
 
 The source video is not modified. A `.kukkiri-masks.json` project stores compressed detector masks and
 normalized polygon keyframes, tied to the source file's path, size and modification time. Reopen **Review masks**
-to edit it later. To attach a project from another path, use **Open mask project** in the editor. A rescan
-replaces automatic detections and preserves manually drawn masks. Mask projects currently support flat video.
+to edit it later. To attach a project from another path, use **Open mask project** in the editor.
+Redetection replaces all masks and customizations in its interval. Mask projects currently support flat video.
 Re-adding a video automatically attaches its existing sidecar, including after restarting the GUI.
 Each save keeps the previous file as `.kukkiri-masks.json.bak`. Invalid existing projects produce an
 error instead of silently opening an empty replacement. Save and restore logs include matching mask
 fingerprints. Restoration checks that every scheduled reviewed frame was processed; skipped reviewed
-frames cause an error instead of a successful result. A rescan removes only pixels/frames already
-represented by retained manual regions, so a brief overlap cannot discard a whole automatic track.
+frames cause an error instead of a successful result.
 Trimmed sections, processing frame-rate changes and split jobs map masks back to the original source timeline.
 For frame-exact trimming of variable-frame-rate sources, first export a constant-frame-rate copy and review
 that copy; the section offset currently uses the source's nominal frame rate.
