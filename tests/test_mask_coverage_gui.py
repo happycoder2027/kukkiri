@@ -70,6 +70,100 @@ def test_temporal_smoothing_remains_available_in_whole_picture_mode(window, tmp_
     assert args[args.index("--temporal-smoothing")+1] == "0.4"
 
 
+def test_queue_again_keeps_cut_masks_old_output_and_uses_updated_settings(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import QProcess
+    source=tmp_path/"generated-source.mp4"
+    source.write_bytes(b"generated source metadata only; no decoder is used")
+    masks=tmp_path/"generated-reviewed.json"
+    masks.write_bytes(b"generated mask placeholder; workers are mocked")
+    window.add_files([str(source)])
+    window.set_section(0,"00:12.5","00:05")
+    job=window.jobs[0]
+    job.mask_project=masks
+    window.temporal_smoothing.setValue(40)
+    window.table.selectRow(0)
+    starts=[]
+    monkeypatch.setattr(gui.QProcess,"start",lambda self,program,args: starts.append(args))
+    monkeypatch.setattr(gui,"missing",lambda *a: False)
+    window._start_queue()
+    previous=job.output
+    previous.write_bytes(b"generated output from the 40 percent run")
+    window._finished(0,QProcess.ExitStatus.NormalExit)
+    assert job.status == "Done" and window.requeue_btn.isEnabled()
+    assert starts[0][starts[0].index("--temporal-smoothing")+1] == "0.4"
+    window.temporal_smoothing.setValue(60)
+    window.requeue_btn.click()
+    assert window.jobs[0] is job and job.status == "Waiting"
+    assert (job.start,job.duration,job.mask_project) == ("00:12.5","00:05",masks)
+    assert window.table.cellWidget(0,gui._TRIM).isEnabled()
+    assert window.table.cellWidget(0,gui._PROGRESS).value() == 0
+    assert window.table.item(0,gui._ETA).text() == window.table.item(0,gui._SPEED).text() == ""
+    assert not window.requeue_btn.isEnabled()
+    window._start_queue()
+    args=starts[1]
+    for flag,value in (("--temporal-smoothing","0.6"),("--start","00:12.5"),("--duration","00:05"),("--mask-project",str(masks))):
+        assert args[args.index(flag)+1] == value
+    assert job.output != previous and "(2)" in job.output.name
+    assert previous.read_bytes() == b"generated output from the 40 percent run"
+    assert masks.read_bytes() == b"generated mask placeholder; workers are mocked"
+
+
+def test_queue_again_only_resets_selected_finished_rows(window, tmp_path):
+    for i in range(3):
+        path=tmp_path/f"generated-{i}.mp4"
+        path.write_bytes(b"generated metadata only")
+        window.add_files([str(path)])
+        window.set_section(i,str(i+1),"3")
+        window._set(i,"Done",100,"","")
+    window.table.setSelectionMode(gui.QAbstractItemView.SelectionMode.MultiSelection)
+    window.table.selectRow(0)
+    window.table.selectRow(2)
+    window.requeue_btn.click()
+    assert [j.status for j in window.jobs] == ["Waiting","Done","Waiting"]
+    assert [(j.start,j.duration) for j in window.jobs] == [("1","3"),("2","3"),("3","3")]
+    assert window.table.cellWidget(1,gui._PROGRESS).value() == 1000
+
+
+def test_queue_again_is_unavailable_for_active_work_and_non_finished_selection(window, tmp_path):
+    source=tmp_path/"generated-source.mp4"
+    source.write_bytes(b"generated metadata only")
+    window.add_files([str(source)])
+    assert not window.requeue_btn.isEnabled()
+    window.table.selectRow(0)
+    assert not window.requeue_btn.isEnabled()
+    window._set(0,"Done",100,"","")
+    assert window.requeue_btn.isEnabled()
+    window.proc=object()  # Simulate a different active worker; never start/kill a process.
+    window._update_requeue()
+    assert not window.requeue_btn.isEnabled()
+    window._requeue_selected()
+    assert window.jobs[0].status == "Done"
+    window.proc=None
+    window._update_requeue()
+    window.language.setCurrentIndex(window.language.findData("zh_CN"))
+    assert window.requeue_btn.text() == "重新排队"
+
+
+def test_queue_again_skips_all_existing_output_names(window, tmp_path, monkeypatch):
+    source=tmp_path/"generated-source.mp4"
+    source.write_bytes(b"generated metadata only")
+    window.add_files([str(source)])
+    job=window.jobs[0]
+    name=gui._output_name(job,window.model.currentData())
+    previous=tmp_path/name
+    second=tmp_path/name.replace(".mp4"," (2).mp4")
+    for path in (previous,second):
+        path.write_bytes(b"generated completed output")
+    job.output=second
+    window._set(0,"Done",100,"","")
+    window.table.selectRow(0)
+    window.requeue_btn.click()
+    monkeypatch.setattr(gui.QProcess,"start",lambda *a: None)
+    window._next()
+    assert job.output.name == name.replace(".mp4"," (3).mp4")
+    assert previous.read_bytes() == second.read_bytes() == b"generated completed output"
+
+
 def test_custom_confidence_persists_and_overrides_preset_in_worker(window, tmp_path, monkeypatch):
     window.sensitivity.setCurrentIndex(window.sensitivity.findData("high"))
     assert not window.confidence.isEnabled()

@@ -133,6 +133,12 @@ and reuses the installed dependencies and model locations. It does not replace i
 Use `-RuntimeDir "C:\path\to\kukkiri"` for an installation in a different location, or `-Cli restore --help`
 for command-line usage.
 
+To retry a completed video with new settings, select its **Done** row and click **Queue again /
+重新排队** while the queue is idle. It returns to **Waiting**, keeping its cut start/duration and
+reviewed masks. Adjust settings (for example, temporal smoothing from 40% to 60%) and press **Start**.
+Multiple completed rows can be selected. The next run writes a new numbered output when the previous
+filename exists, so earlier results remain available for comparison.
+
 In the desktop app, open **Advanced** and adjust **Detection sensitivity**, **Fill detection gaps (frames)**,
 **Minimum track length (frames)** and **Extra mask expansion (pixels)**. The settings are remembered for later runs.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:

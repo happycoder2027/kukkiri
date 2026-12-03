@@ -3,6 +3,15 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Queue again": ("다시 대기열에 추가", "重新排队", "重新排隊"),
+    "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept.": (
+        "대기열이 유휴 상태일 때 선택한 완료 동영상을 대기 상태로 되돌립니다. 구간과 검토한 마스크를 유지하며, 시작을 누르면 현재 설정을 사용합니다. 기존 출력 파일은 보존됩니다.",
+        "队列空闲时，将选中的已完成视频恢复为等待状态，保留截取时段和已检查蒙版。点击开始后使用当前设置处理，并保留之前的输出文件。",
+        "佇列閒置時，將選取的已完成影片恢復為等待狀態，保留截取時段和已檢查遮罩。點擊開始後使用目前設定處理，並保留先前的輸出檔案。"),
+    "Queued again. Adjust settings, then press Start. Cut ranges and reviewed masks are kept.": (
+        "다시 대기열에 추가했습니다. 설정을 조정한 뒤 시작을 누르세요. 구간과 검토한 마스크는 유지됩니다.",
+        "已重新排队。调整设置后点击开始，保留原截取时段和已检查蒙版。",
+        "已重新排隊。調整設定後點擊開始，保留原截取時段和已檢查遮罩。"),
     "Off": ("끄기", "关闭", "關閉"),
     "Temporal smoothing": ("시간적 안정화", "时序平滑", "時序平滑"),
     "Maximum influence of the previous restored frame after motion alignment. Try 40% to reduce texture flicker. Higher values may soften detail and add processing time. Cuts, gaps and unreliable motion reduce or reset history.": (

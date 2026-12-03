@@ -616,6 +616,11 @@ class MainWindow(QMainWindow):
         self.remove_btn.clicked.connect(self._remove_selected)
         self.review_btn = QPushButton()
         self.review_btn.clicked.connect(self._review_masks)
+        self.requeue_btn = QPushButton()
+        self.requeue_btn.setEnabled(False)
+        self.requeue_btn.clicked.connect(self._requeue_selected)
+        self.table.itemSelectionChanged.connect(self._update_requeue)
+        top.insertWidget(0, self.requeue_btn)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
@@ -673,6 +678,8 @@ class MainWindow(QMainWindow):
         for setter, key in ((self.check_btn.setText, "System check"), (self.add_btn.setText, "Add videos"),
                             (self.folder_btn.setText, "Add folder"), (self.remove_btn.setText, "Remove"),
                             (self.review_btn.setText, "Review masks"),
+                            (self.requeue_btn.setText, "Queue again"),
+                            (self.requeue_btn.setToolTip, "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept."),
                             (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
                             (self.advanced_btn.setText, "Advanced"),
                             (self.previews.setText, "Before/after previews"),
@@ -1227,6 +1234,23 @@ class MainWindow(QMainWindow):
             if self.current is not None and r < self.current:
                 self.current -= 1
 
+    def _requeue_rows(self) -> list[int]:
+        return sorted({i.row() for i in self.table.selectedIndexes()
+                       if i.row() < len(self.jobs) and self.jobs[i.row()].status == "Done"})
+
+    def _update_requeue(self) -> None:
+        self.requeue_btn.setEnabled(self.proc is None and bool(self._requeue_rows()))
+
+    def _requeue_selected(self) -> None:
+        if self.proc is not None:
+            return
+        rows = self._requeue_rows()
+        for row in rows:
+            self._set(row, "Waiting", 0, "", "")
+        if rows:
+            self._status("Queued again. Adjust settings, then press Start. Cut ranges and reviewed masks are kept.")
+        self._update_requeue()
+
     def _set(self, row: int, status: str | None = None, pct: float | None = None, eta: str | None = None,
              speed: str | None = None, **status_args) -> None:
         if status is not None:
@@ -1240,6 +1264,7 @@ class MainWindow(QMainWindow):
             self.table.item(row, _ETA).setText(eta)
         if speed is not None:
             self.table.item(row, _SPEED).setText(speed)
+        self._update_requeue()
 
 
     def _start_queue(self) -> None:
@@ -1268,6 +1293,7 @@ class MainWindow(QMainWindow):
             self.cancel_btn.setEnabled(False)
             self.pause_btn.setEnabled(False)
             self._status("Stopped." if self.cancelled else "Queue finished.")
+            self._update_requeue()
             return
         job = self.jobs[self.current]
         outdir = Path(self.outdir.text()) if self.outdir.text() else job.src.parent
