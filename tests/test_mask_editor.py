@@ -292,6 +292,134 @@ def test_eraser_and_undo_redo_restore_the_original_pixel_mask(dialog):
     assert not masks.region_at(region, 0, (64, 96)).mask[30, 24]
 
 
+@pytest.mark.parametrize("old_track_ends", [True, False])
+def test_erase_after_forward_and_navigation_targets_current_visible_track(dialog, old_track_ends):
+    import copy
+    region, original = add_segmented_region(dialog)
+    if old_track_ends:
+        region["end"] = 2
+        region["samples"] = {f: s for f, s in region["samples"].items() if int(f) <= 2}
+        target_x = 24
+    else:
+        target_x = 70
+    visible = np.zeros((64, 96), bool)
+    visible[24:38, target_x-6:target_x+7] = True
+    new_track = {"id": "later-auto", "label": "mosaic", "enabled": True, "start": 3, "end": 5,
+                 "keyframes": [], "samples": {str(fi): {"box": [(target_x-6)/96, 24/64, (target_x+7)/96, 38/64],
+                                                       "mask": masks.pack_mask(visible)} for fi in (3,4,5)}}
+    dialog.project["regions"].append(new_track)
+    dialog._list()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (24/96, 30/64))
+    dialog._forward_edit()
+    assert dialog.fi == 1
+    dialog.timeline.setValue(4)
+    before = copy.deepcopy(dialog.project)
+    assert dialog.current_id == region["id"]  # The old selection survives navigation.
+    stroke(dialog, (target_x/96, 30/64))
+    assert not masks.region_at(new_track, 4, (64,96)).mask[30, target_x]
+    assert dialog.current_id == "later-auto"
+    assert "4" not in region.get("brushes", {})
+    dialog._undo()
+    assert dialog.project == before
+    dialog._redo()
+    dialog._save()
+    saved = masks.load(dialog.project_path, dialog.src)
+    saved_track = next(r for r in saved["regions"] if r["id"] == "later-auto")
+    assert not masks.region_at(saved_track, 4, (64,96)).mask[30, target_x]
+    np.testing.assert_array_equal(masks.region_at(saved_track, 3, (64,96)).mask, visible)
+
+
+def test_eraser_can_start_outside_mask_then_drag_into_it(dialog):
+    region, _ = add_segmented_region(dialog)
+    dialog.current_id = None
+    dialog._list()
+    dialog._refresh()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (2/96, 30/64), (24/96, 30/64))
+    assert not masks.region_at(region, 0, (64,96)).mask[30, 24]
+
+
+def test_eraser_empty_drag_does_not_create_edits_or_extend_old_track(dialog):
+    import copy
+    region, _ = add_segmented_region(dialog)
+    region["end"] = 1
+    dialog.timeline.setValue(4)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    before, history = copy.deepcopy(dialog.project), len(dialog.undo_stack)
+    stroke(dialog, (.6, .7), (.8, .7))
+    assert dialog.project == before and len(dialog.undo_stack) == history
+    assert dialog.canvas.stroke is None
+
+
+def test_eraser_acquires_mask_crossed_between_two_off_mask_points(dialog):
+    region, _ = add_segmented_region(dialog)
+    dialog.current_id = None
+    dialog._list()
+    dialog._refresh()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    # Both ends lie outside the mask; the swept brush crosses its center.
+    stroke(dialog, (2/96, 30/64), (50/96, 30/64))
+    assert not masks.region_at(region, 0, (64,96)).mask[30, 24]
+
+
+def test_eraser_brush_edge_can_hit_low_resolution_mask(dialog):
+    original = np.zeros((32, 48), bool)
+    original[10:22, 20:28] = True
+    region = {"id": "grid", "label": "mosaic", "enabled": True, "start": 0, "end": 5,
+              "samples": {str(f): {"box": [40/96,20/64,56/96,44/64], "mask": masks.pack_mask(original)} for f in range(6)},
+              "keyframes": []}
+    dialog.project["regions"] = [region]
+    dialog.current_id = None
+    dialog._list()
+    dialog._refresh()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(10)
+    # The pointer is outside; the circular brush overlaps the mask edge.
+    stroke(dialog, (37/96, 30/64))
+    d = masks.region_at(region, 0, (64,96))
+    assert not d.mask[30,40] and d.mask[30,48]
+    assert dialog.current_id == "grid"
+
+
+def test_eraser_keeps_selected_region_when_coverage_overlaps(dialog):
+    import copy
+    region, original = add_segmented_region(dialog)
+    other = copy.deepcopy(region)
+    other["id"] = "other-overlapping-region"
+    dialog.project["regions"].append(other)
+    dialog._list()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (24/96,30/64))
+    assert dialog.current_id == region["id"]
+    assert not masks.region_at(region, 0, (64,96)).mask[30,24]
+    np.testing.assert_array_equal(masks.region_at(other, 0, (64,96)).mask, original)
+
+
+def test_manual_erase_on_tracked_frame_becomes_anchor_and_retains_previous_erase(dialog):
+    from kukkiri.mask_propagation import manual_frames
+    region, _ = add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (20/96, 30/64))
+    dialog._propagate()
+    finish_tracking(dialog)
+    region = dialog._region()
+    assert region["brushes"]["4"]["propagated"]
+    dialog.timeline.setValue(4)
+    before = masks.region_at(region, 4, (64,96)).mask.copy()
+    stroke(dialog, (28/96, 30/64))
+    mask = masks.region_at(region, 4, (64,96)).mask
+    assert not mask[30, 28] and not (mask & ~before).any()
+    assert not region["brushes"]["4"].get("propagated")
+    assert 4 in manual_frames(region)
+
+
 def test_brush_can_create_a_mask_without_a_rectangle_or_detection(dialog):
     dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
     stroke(dialog, (.3, .4), (.6, .4))

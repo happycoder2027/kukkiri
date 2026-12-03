@@ -249,8 +249,12 @@ are also saved. See [tracking validation](docs/mask-propagation.md).
 Paint and erase edit the actual segmentation, preserving its irregular outline instead of replacing it
 with a rectangle. Select a region, choose **Paint mask / 画笔** or **Erase mask / 橡皮**, and drag; right-click
 temporarily erases. Without a selected region, painting can create a new current-frame mask. Diameter is
-in source pixels and defaults to **65 px**. Brush edits affect only the current frame, keep the region's enabled/excluded state,
-and are stored as compressed add/erase layers in the mask project. They appear as **Painted frame** entries
+in source pixels and defaults to **65 px**. Brush edits affect only the current frame and keep the region's
+enabled/excluded state. Erasing targets current-frame coverage: if the selected track no longer covers the brush after
+navigation or forwarding, the eraser selects the mask underneath it. An eraser drag can start outside
+the mask and sweep into it. When masks overlap, the selected mask retains priority. Painting can still
+extend the selected region into uncovered areas. Brush corrections are stored as compressed add/erase
+layers in the mask project. They appear as **Painted frame** entries
 in the keyframe list, where deleting an entry restores that frame's unpainted mask. Polygon keyframes
 continue to interpolate separately. The detector itself predicts a lower-resolution segmentation grid;
 the displayed outline is not a guarantee of exact source-pixel accuracy.

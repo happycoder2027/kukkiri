@@ -130,20 +130,47 @@ class MaskCanvas(QWidget):
                 excluded |= mask
         return enabled, excluded, overlap, outlines
 
-    def _begin_brush(self, point, erasing):
-        region = next((r for r in self.project["regions"] if r["id"] == self.region_id), None)
-        if region is None:
-            for candidate in reversed(self.project["regions"]):
-                d = masks.region_at(candidate, self.fi, self.frame.shape[:2])
-                if d is None:
-                    continue
-                mh, mw = d.mask.shape
-                if d.mask[min(mh - 1, int(point[1] * mh)), min(mw - 1, int(point[0] * mw))]:
-                    region = candidate
-                    self.selected.emit(region["id"])
-                    break
-        if region is None and erasing:
-            return
+    def _brush_region(self, point, erasing, start=None):
+        selected = next((r for r in self.project["regions"] if r["id"] == self.region_id), None)
+        if selected is not None and not erasing:
+            return selected  # Painting can extend the selected component.
+        # Selection can outlive a detector track when stepping forward. Erasing
+        # must hit current coverage, not write exclusions to an unrelated track.
+        candidates = ([selected] if selected is not None else [])
+        candidates += [r for enabled in (True, False) for r in reversed(self.project["regions"])
+                       if r is not selected and r["enabled"] == enabled]
+        hits = []
+        for region in candidates:
+            d = masks.region_at(region, self.fi, self.frame.shape[:2])
+            if d is None:
+                continue
+            mh, mw = d.mask.shape
+            if d.mask[min(mh - 1, int(point[1] * mh)), min(mw - 1, int(point[0] * mw))]:
+                return region
+            hits.append((region, d.mask))
+        if not erasing:
+            return None
+        # Test the swept circular brush too, including drags that begin outside
+        # coverage. Convert grid cells to source pixels so rectangular videos
+        # and low-resolution detector masks use the same brush diameter.
+        h, w = self.frame.shape[:2]
+        a, b = np.asarray(start if start is not None else point) * (w, h), np.asarray(point) * (w, h)
+        radius = self.brush_size / 2
+        for region, mask in hits:
+            mh, mw = mask.shape
+            lo = np.maximum(0, np.floor((np.minimum(a, b) - radius) * (mw / w, mh / h)).astype(int))
+            hi = np.minimum((mw, mh), np.ceil((np.maximum(a, b) + radius) * (mw / w, mh / h)).astype(int) + 1)
+            yy, xx = np.nonzero(mask[lo[1]:hi[1], lo[0]:hi[0]])
+            if not len(xx):
+                continue
+            points = np.column_stack(((xx + lo[0]) * w / mw, (yy + lo[1]) * h / mh))
+            direction = b - a
+            t = np.clip((points - a) @ direction / max(float(direction @ direction), 1e-8), 0, 1)
+            if (np.linalg.norm(points - a - t[:, None] * direction, axis=1) <= radius).any():
+                return region
+        return None
+
+    def _init_brush(self, region, point, erasing):
         add, erase = masks.brush_layers(region, self.fi, self.frame.shape[:2])
         d = masks.region_at(region, self.fi, self.frame.shape[:2], apply_brush=False) if region else None
         base = np.zeros_like(add) if d is None else cv2.resize(d.mask.astype(np.uint8),
@@ -151,11 +178,24 @@ class MaskCanvas(QWidget):
         self.stroke = {"region_id": region["id"] if region else None, "frame": self.fi,
                        "base": base, "add": add, "erase": erase, "last": point, "erasing": erasing,
                        "enabled": region["enabled"] if region else True}
+        if region is not None and region["id"] != self.region_id:
+            self.selected.emit(region["id"])
+
+    def _begin_brush(self, point, erasing):
+        self._init_brush(self._brush_region(point, erasing), point, erasing)
         self._brush_to(point)
 
     def _brush_to(self, point):
         stroke = self.stroke
         if stroke is not None:
+            if stroke["erasing"] and stroke["region_id"] is None:
+                region = self._brush_region(point, True, start=stroke["last"])
+                if region is None:
+                    stroke["last"] = point
+                    self.update()
+                    return
+                self._init_brush(region, stroke["last"], True)
+                stroke = self.stroke
             masks.brush_line(stroke["add"], stroke["erase"], stroke["last"], point,
                              self.brush_size, self.frame.shape[:2], stroke["erasing"])
             stroke["last"] = point
@@ -163,7 +203,7 @@ class MaskCanvas(QWidget):
 
     def finish_stroke(self):
         stroke, self.stroke = self.stroke, None
-        if stroke is not None:
+        if stroke is not None and (not stroke["erasing"] or stroke["region_id"] is not None):
             self.painted.emit(stroke)
             self.update()
 
@@ -317,6 +357,7 @@ class MaskReviewDialog(QDialog):
         self.brush_size.setEnabled(False)
         self.brush_size.valueChanged.connect(lambda size: (setattr(self.canvas, "brush_size", size), self.canvas.update()))
         self.brush_size.setToolTip(tr("Brush diameter in source pixels. Paint/erase changes only the current frame and preserves the detector mask elsewhere. Right-click temporarily erases."))
+        self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
         add = QPushButton(tr("Add region"))
         add.clicked.connect(self._new)
         self.undo_button, self.redo_button = QPushButton(tr("Undo")), QPushButton(tr("Redo"))
@@ -710,6 +751,8 @@ class MaskReviewDialog(QDialog):
         self.last_edit = (region["id"], stroke["frame"])
         self._list()
         self._refresh()
+        self.status.setText(tr("Edited {region} on frame {frame}. Undo is available; Save keeps the change.",
+                               region=region["id"], frame=stroke["frame"]))
 
     def _forward_edit(self):
         if self._busy():

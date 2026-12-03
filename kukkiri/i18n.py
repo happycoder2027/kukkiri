@@ -3,6 +3,14 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask.": (
+        "선택한 영역이 브러시 아래에 없으면 지우개가 현재 프레임의 마스크를 선택합니다. 마스크 바깥에서 드래그를 시작할 수 있습니다.",
+        "若所选区域未覆盖笔刷，橡皮会选择当前帧笔刷下的蒙版。可以从蒙版外开始拖动擦除。",
+        "若所選區域未覆蓋筆刷，橡皮會選取目前影格筆刷下的遮罩。可以從遮罩外開始拖曳擦除。"),
+    "Edited {region} on frame {frame}. Undo is available; Save keeps the change.": (
+        "프레임 {frame}의 {region}을 수정했습니다. 실행 취소가 가능하며 저장하면 변경이 유지됩니다.",
+        "已编辑第 {frame} 帧的 {region}。可以撤销；保存后保留更改。",
+        "已編輯第 {frame} 格的 {region}。可以復原；儲存後保留變更。"),
     "Custom confidence": ("사용자 지정 신뢰도", "自定义置信度", "自訂信心門檻"),
     "Detection confidence": ("감지 신뢰도", "检测置信度", "偵測信心門檻"),
     "Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks.": (
