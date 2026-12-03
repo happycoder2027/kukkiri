@@ -3,6 +3,44 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Custom confidence": ("사용자 지정 신뢰도", "自定义置信度", "自訂信心門檻"),
+    "Detection confidence": ("감지 신뢰도", "检测置信度", "偵測信心門檻"),
+    "Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks.": (
+        "낮을수록 불확실한 영역을 더 찾지만 오탐이 늘 수 있습니다. 민감도 설정보다 우선하며 저장된 마스크를 바꾸려면 감지를 다시 실행하세요.",
+        "数值越低，越容易检出不确定区域，也会增加误检。此值覆盖灵敏度预设；须重新运行检测才能更新已保存的蒙版。",
+        "數值越低，越容易檢出不確定區域，也會增加誤判。此值優先於靈敏度預設；須重新執行偵測才能更新已儲存的遮罩。"),
+    "Track manual corrections": ("수동 수정 추적", "跟踪手动修正", "追蹤手動修正"),
+    "All manually edited frames in interval": ("구간 내 모든 수동 편집 프레임", "区间内所有手动编辑帧", "區間內所有手動編輯影格"),
+    "Current edited frame only": ("현재 편집 프레임만", "仅当前编辑帧", "僅目前編輯影格"),
+    "Track start (included)": ("추적 시작 (포함)", "跟踪起点（包含）", "追蹤起點（包含）"),
+    "Track end (excluded)": ("추적 끝 (제외)", "跟踪终点（不包含）", "追蹤終點（不包含）"),
+    "Correction anchors": ("수정 기준 프레임", "修正参考帧", "修正參考影格"),
+    "Track corrections forward / backward": ("수정 내용을 앞뒤로 추적", "向前 / 向后跟踪修正", "向前 / 向後追蹤修正"),
+    "Select a region and edit a few frames. Track only its manual corrections through this interval. Original-video times: seconds, mm:ss or hh:mm:ss. Stops at scene cuts or uncertain motion; review the result. Undo is available.": (
+        "영역을 선택하고 몇 프레임을 수정하세요. 이 구간에서 수동 수정만 추적합니다. 원본 시간: 초, mm:ss 또는 hh:mm:ss. 장면 전환이나 불확실한 움직임에서 멈춥니다. 결과를 검토하세요. 실행 취소가 가능합니다.",
+        "选择一个区域并编辑几帧，将其手动修正跟踪到指定区间。原视频时间可用秒、分:秒或时:分:秒。遇到切镜或不可靠运动时停止，请检查结果。支持撤销。",
+        "選取一個區域並編輯幾格，將其手動修正追蹤至指定區間。原影片時間可用秒、分:秒或時:分:秒。遇到切鏡或不可靠運動時停止，請檢查結果。支援復原。"),
+    "Select a region to propagate": ("추적할 영역을 선택하세요", "请选择要跟踪的区域", "請選取要追蹤的區域"),
+    "Track times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.": (
+        "0 <= 시작 < 끝 <= {duration:.6f}초여야 합니다. 초, mm:ss 또는 hh:mm:ss를 사용하세요.",
+        "跟踪时间须满足 0 <= 起点 < 终点 <= {duration:.6f} 秒。请输入秒、分:秒或时:分:秒。",
+        "追蹤時間須滿足 0 <= 起點 < 終點 <= {duration:.6f} 秒。請輸入秒、分:秒或時:分:秒。"),
+    "No manually edited frames in this interval; paint, erase or draw an anchor first": (
+        "이 구간에 수동 편집 프레임이 없습니다. 먼저 칠하기, 지우기 또는 도형으로 기준을 만드세요.",
+        "区间内没有手动编辑帧；请先涂抹、擦除或绘制修正参考帧。",
+        "區間內沒有手動編輯影格；請先塗抹、擦除或繪製修正參考影格。"),
+    "Tracking manual mask corrections": ("수동 마스크 수정 추적 중", "正在跟踪手动蒙版修正", "正在追蹤手動遮罩修正"),
+    "Propagation cancelled; no masks were changed": ("추적 취소됨; 마스크는 변경되지 않았습니다", "已取消跟踪，蒙版未改变", "已取消追蹤，遮罩未變更"),
+    "Tracked corrections on {frames} frames. Stopped at {stops} boundaries (cuts, manual anchors or uncertain motion). Review before saving; Undo is available.": (
+        "{frames}개 프레임의 수정을 추적했습니다. 장면 전환, 수동 기준 또는 불확실한 움직임으로 {stops}곳에서 멈췄습니다. 저장 전에 검토하세요. 실행 취소가 가능합니다.",
+        "已跟踪修正 {frames} 帧，在 {stops} 个边界停止（切镜、手动参考帧或不可靠运动）。请检查后保存，支持撤销。",
+        "已追蹤修正 {frames} 格，在 {stops} 個邊界停止（切鏡、手動參考影格或不可靠運動）。請檢查後儲存，支援復原。"),
+    "Cancelling propagation; wait for it to finish before closing": (
+        "추적 취소 중입니다. 완료 후 창을 닫으세요", "正在取消跟踪，请等待结束后关闭窗口", "正在取消追蹤，請等候結束後關閉視窗"),
+    "Tracked frame": ("추적 프레임", "跟踪帧", "追蹤影格"),
+    "Scene cut": ("장면 전환", "切镜", "切鏡"),
+    "Manual anchor": ("수동 기준", "手动参考帧", "手動參考影格"),
+    "Uncertain motion": ("불확실한 움직임", "不可靠运动", "不可靠運動"),
     "Detection log: {path}": ("감지 로그: {path}", "检测日志：{path}", "偵測記錄：{path}"),
     "Reset masks in a time interval": ("시간 구간의 마스크 초기화", "按时间范围重置蒙版", "依時間範圍重設遮罩"),
     "Reset start (included)": ("초기화 시작 (포함)", "重置起点（包含）", "重設起點（包含）"),

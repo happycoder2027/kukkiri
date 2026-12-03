@@ -10,13 +10,13 @@ import uuid
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent, QThread
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
-                               QGroupBox, QFormLayout)
+                               QGroupBox, QFormLayout, QDoubleSpinBox)
 
 from kukkiri import mask_review as masks
 from kukkiri.i18n import tr
@@ -235,9 +235,29 @@ class MaskCanvas(QWidget):
         super().leaveEvent(event)
 
 
+class PropagationWorker(QThread):
+    progress = Signal(int, int)
+
+    def __init__(self, src, project, region_id, first, stop, anchor_frame, parent=None):
+        super().__init__(parent)
+        self.args = src, project, region_id, first, stop
+        self.anchor_frame = anchor_frame
+        self.result = self.error = None
+
+    def run(self):
+        from kukkiri.mask_propagation import propagate
+        def update(done, total):
+            self.progress.emit(done, total)
+            return not self.isInterruptionRequested()
+        try:
+            self.result = propagate(*self.args, anchor_frame=self.anchor_frame, progress=update)
+        except Exception as e:
+            self.error = str(e)
+
+
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
-                 gpu=0, can_detect=True, start_s=0., duration_s=None):
+                 gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Review and edit masks"))
         self.resize(1150, 730)
@@ -256,6 +276,7 @@ class MaskReviewDialog(QDialog):
         self.undo_stack, self.redo_stack = [], []
         self.last_edit = None
         self.worker = self.scan_temp = None
+        self.propagation_worker = self.propagation_progress = None
         self.scan_log = self.scan_log_path = None
         self.canvas = MaskCanvas()
         self.canvas.edited.connect(self._edited)
@@ -330,6 +351,49 @@ class MaskReviewDialog(QDialog):
         self.detect_frame.setEnabled(can_detect)
         self.detect_frame.setToolTip(tr("Run the detector on this frame only and replace its mask edits. Other frames are kept. Undo is available."))
         self.detect_frame.clicked.connect(lambda: self._start_detection(frame_only=True))
+        self.confidence_group = QGroupBox(tr("Detection confidence"))
+        confidence_form = QFormLayout(self.confidence_group)
+        confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.custom_confidence = QCheckBox(tr("Custom confidence"))
+        self.custom_confidence.setChecked(threshold is not None)
+        self.confidence = QDoubleSpinBox()
+        self.confidence.setRange(.001, 1.)
+        self.confidence.setDecimals(3)
+        self.confidence.setSingleStep(.01)
+        self.confidence.setValue(threshold if threshold is not None else .15)
+        self.confidence.setEnabled(threshold is not None)
+        self.custom_confidence.toggled.connect(self.confidence.setEnabled)
+        self.scan_sensitivity = QComboBox()
+        for label, value in (("Normal", "normal"), ("High (also finds faint or small mosaics)", "high"),
+                             ("Low (fewer false detections)", "low")):
+            self.scan_sensitivity.addItem(tr(label), value)
+        self.scan_sensitivity.setCurrentIndex(max(0, self.scan_sensitivity.findData(sensitivity)))
+        self.scan_sensitivity.setEnabled(threshold is None)
+        self.custom_confidence.toggled.connect(lambda on: self.scan_sensitivity.setEnabled(not on))
+        confidence_form.addRow(tr("Detection sensitivity"), self.scan_sensitivity)
+        confidence_form.addRow(self.custom_confidence, self.confidence)
+        confidence_help = QLabel(tr("Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks."))
+        confidence_help.setWordWrap(True)
+        confidence_form.addRow(confidence_help)
+        self.propagation_group = QGroupBox(tr("Track manual corrections"))
+        propagation_form = QFormLayout(self.propagation_group)
+        propagation_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.propagation_start = QLineEdit(f"{self.first_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
+        self.propagation_end = QLineEdit(f"{self.stop_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
+        self.propagation_anchors = QComboBox()
+        self.propagation_anchors.addItem(tr("All manually edited frames in interval"), "all")
+        self.propagation_anchors.addItem(tr("Current edited frame only"), "current")
+        self.propagation_anchors.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.propagation_anchors.setMinimumContentsLength(12)
+        propagation_form.addRow(tr("Track start (included)"), self.propagation_start)
+        propagation_form.addRow(tr("Track end (excluded)"), self.propagation_end)
+        propagation_form.addRow(tr("Correction anchors"), self.propagation_anchors)
+        self.propagate_button = QPushButton(tr("Track corrections forward / backward"))
+        self.propagate_button.clicked.connect(self._propagate)
+        propagation_form.addRow(self.propagate_button)
+        propagation_help = QLabel(tr("Select a region and edit a few frames. Track only its manual corrections through this interval. Original-video times: seconds, mm:ss or hh:mm:ss. Stops at scene cuts or uncertain motion; review the result. Undo is available."))
+        propagation_help.setWordWrap(True)
+        propagation_form.addRow(propagation_help)
         self.reset_start = QLineEdit(f"{self.first_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
         self.reset_end = QLineEdit(f"{self.stop_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
         self.reset_group = QGroupBox(tr("Reset masks in a time interval"))
@@ -356,7 +420,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
         help_text.setWordWrap(True)
         sidebar = QVBoxLayout()
-        for widget in (self.detect, self.detect_frame, self.reset_group, self.cancel_scan, open_project, help_text, self.regions, QLabel(tr("Start frame")),
+        for widget in (self.confidence_group, self.detect, self.detect_frame, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, self.regions, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete, self.merge_button):
             sidebar.addWidget(widget)
@@ -400,7 +464,9 @@ class MaskReviewDialog(QDialog):
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
-        layout.addLayout(body, 1)
+        self.editor_body = QWidget()
+        self.editor_body.setLayout(body)
+        layout.addWidget(self.editor_body, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.buttons)
         self._list()
@@ -411,13 +477,16 @@ class MaskReviewDialog(QDialog):
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
 
+    def _busy(self):
+        return self.worker is not None or self.propagation_worker is not None
+
     def _snapshot(self):
         # Compressed automatic samples are immutable in this editor; share them
         # between undo states instead of copying every frame's mask.
         project = dict(self.project)
-        project["regions"] = [dict(r, keyframes=copy.deepcopy(r.get("keyframes", [])),
-                                   frame_shapes=dict(r.get("frame_shapes", {})),
-                                   brushes=dict(r.get("brushes", {}))) for r in self.project["regions"]]
+        project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key == "keyframes" else dict(r[key])
+                                       for key in ("keyframes", "frame_shapes", "brushes") if key in r})
+                              for r in self.project["regions"]]
         return project
 
     def _remember(self):
@@ -438,14 +507,14 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _undo(self):
-        if self.worker is not None:
+        if self._busy():
             return
         if self.undo_stack:
             self.redo_stack.append(self._snapshot())
             self._restore_snapshot(self.undo_stack.pop())
 
     def _redo(self):
-        if self.worker is not None:
+        if self._busy():
             return
         if self.redo_stack:
             self.undo_stack.append(self._snapshot())
@@ -497,7 +566,8 @@ class MaskReviewDialog(QDialog):
             for frame in sorted(map(int, region.get("brushes", {}))):
                 if not self.first_frame <= frame < self.stop_frame:
                     continue
-                item = QListWidgetItem(f"{tr('Painted frame')}: {frame}")
+                generated = region["brushes"][str(frame)].get("propagated", False)
+                item = QListWidgetItem(f"{tr('Tracked frame') if generated else tr('Painted frame')}: {frame}")
                 item.setData(Qt.ItemDataRole.UserRole, frame)
                 item.setData(Qt.ItemDataRole.UserRole + 1, "brush")
                 self.keys.addItem(item)
@@ -547,7 +617,7 @@ class MaskReviewDialog(QDialog):
             self.canvas.set_frame(self.frame, self.project, self.fi, self.current_id)
 
     def _next_frame(self):
-        if self.worker is not None:
+        if self._busy():
             self.timer.stop()
             return
         if self.fi >= self.timeline.maximum():
@@ -556,7 +626,7 @@ class MaskReviewDialog(QDialog):
             self.timeline.setValue(self.fi + 1)
 
     def _step_frame(self, delta):
-        if self.worker is not None:
+        if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
@@ -566,6 +636,8 @@ class MaskReviewDialog(QDialog):
     def eventFilter(self, watched, event):
         if (event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget)
                 or watched.window() is not self):
+            return False
+        if self._busy():
             return False
         key, modifiers = event.key(), event.modifiers()
         control = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
@@ -640,7 +712,7 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _forward_edit(self):
-        if self.worker is not None:
+        if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
@@ -685,8 +757,90 @@ class MaskReviewDialog(QDialog):
         self.dirty = True
         self._refresh()
 
+    def _propagate(self):
+        if self._busy():
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        from kukkiri.cli import _seconds
+        from kukkiri.mask_propagation import manual_frames
+
+        region = self._region()
+        if region is None:
+            self.status.setText(tr("Select a region to propagate"))
+            return
+        duration = self.project["frames"] / self.project["fps"]
+        try:
+            start, end = _seconds(self.propagation_start.text().strip()), _seconds(self.propagation_end.text().strip())
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= duration + 1e-8):
+                raise ValueError
+            first, stop = masks.frame_range(self.project, start, min(end, duration) - start)
+        except ValueError:
+            self.status.setText(tr("Track times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.", duration=duration))
+            return
+        anchor = self.fi if self.propagation_anchors.currentData() == "current" else None
+        anchors = [f for f in manual_frames(region) if first <= f < stop and (anchor is None or f == anchor)]
+        if not anchors:
+            self.status.setText(tr("No manually edited frames in this interval; paint, erase or draw an anchor first"))
+            return
+        self.propagation_progress = QProgressDialog(tr("Tracking manual mask corrections"), tr("Cancel"), 0, stop - first, self)
+        self.propagation_progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self.propagation_progress.setAutoClose(False)
+        self.propagation_progress.setAutoReset(False)
+        self.propagation_worker = PropagationWorker(self.src, self._snapshot(), region["id"], first, stop, anchor, self)
+        self.propagation_cancelled = False
+        self.propagation_worker.progress.connect(self._propagation_update)
+        self.propagation_worker.finished.connect(self._propagation_done)
+        self.propagation_progress.canceled.connect(self._cancel_propagation)
+        self.propagation_progress.show()
+        self.editor_body.setEnabled(False)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
+        self.status.setText(tr("Tracking manual mask corrections"))
+        self.propagation_worker.start()
+
+    def _propagation_update(self, done, total):
+        if self.propagation_progress is not None:
+            self.propagation_progress.setMaximum(max(1, total))
+            self.propagation_progress.setValue(done)
+
+    def _cancel_propagation(self):
+        if self.propagation_worker is not None:
+            self.propagation_cancelled = True
+            self.propagation_worker.requestInterruption()
+
+    def _propagation_done(self):
+        worker = self.propagation_worker
+        if worker is None:
+            return
+        self.propagation_worker = None
+        self.propagation_progress.close()
+        self.propagation_progress.deleteLater()
+        self.propagation_progress = None
+        self.editor_body.setEnabled(True)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
+        if self.propagation_cancelled:
+            self.status.setText(tr("Propagation cancelled; no masks were changed"))
+        elif worker.error:
+            self.status.setText(tr(worker.error))
+        elif worker.result:
+            region, report = worker.result
+            if report["frames"]:
+                self._remember()
+                self.project = dict(self.project, regions=[region if r["id"] == region["id"] else r for r in self.project["regions"]])
+                self.dirty = True
+                self.last_edit = None
+                self._list()
+                self._refresh()
+            self.status.setText(tr("Tracked corrections on {frames} frames. Stopped at {stops} boundaries (cuts, manual anchors or uncertain motion). Review before saving; Undo is available.", frames=report["frames"], stops=len(report["stops"])))
+            if report["stops"]:
+                reasons = {"cut": tr("Scene cut"), "manual": tr("Manual anchor"), "tracking": tr("Uncertain motion")}
+                details = "; ".join(f"{s['frame']} ({s['frame'] / self.project['fps']:.3f}s): {reasons[s['reason']]}"
+                                    for s in report["stops"][:8])
+                self.status.setText(self.status.text() + "\n" + details)
+        worker.deleteLater()
+
     def _delete_key(self):
-        if self.worker is not None:
+        if self._busy():
             return
         region, item = self._region(), self.keys.currentItem()
         if region and item:
@@ -703,7 +857,7 @@ class MaskReviewDialog(QDialog):
             self._refresh()
 
     def _delete_region(self):
-        if self.worker is not None:
+        if self._busy():
             return
         self._remember()
         self.project["regions"] = [r for r in self.project["regions"] if r["id"] != self.current_id]
@@ -712,7 +866,7 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _merge_regions(self):
-        if self.worker is not None:
+        if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
@@ -740,7 +894,7 @@ class MaskReviewDialog(QDialog):
             progress.deleteLater()
 
     def _open(self):
-        if self.worker is not None:
+        if self._busy():
             return
         path, _ = QFileDialog.getOpenFileName(self, tr("Open mask project"), str(self.src.parent), "Mask projects (*.json)")
         if not path:
@@ -767,7 +921,7 @@ class MaskReviewDialog(QDialog):
         self._start_detection(frame_only=False)
 
     def _start_detection(self, frame_only=False):
-        if self.worker is not None:
+        if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
@@ -781,7 +935,9 @@ class MaskReviewDialog(QDialog):
         self.worker.finished.connect(self._scan_done)
         self.worker.errorOccurred.connect(self._scan_error)
         args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
-                "--sensitivity", self.sensitivity, "--gap", str(self.gap), "--gpu", str(self.gpu)]
+                "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
+        if self.custom_confidence.isChecked():
+            args += ["--threshold", str(self.confidence.value())]
         args += ["--start", str(self.scan_first / self.project["fps"]),
                  "--duration", str((self.scan_stop - self.scan_first) / self.project["fps"])]
         if self.weights:
@@ -803,6 +959,8 @@ class MaskReviewDialog(QDialog):
         self.detect_frame.setEnabled(False)
         self.reset_masks.setEnabled(False)
         self.reset_group.setEnabled(False)
+        self.propagation_group.setEnabled(False)
+        self.confidence_group.setEnabled(False)
         for widget in (self.canvas, self.timeline, self.frame_box, self.regions, self.start, self.end,
                        self.undo_button, self.redo_button):
             widget.setEnabled(False)
@@ -869,6 +1027,8 @@ class MaskReviewDialog(QDialog):
         self.detect_frame.setEnabled(self.can_detect)
         self.reset_masks.setEnabled(True)
         self.reset_group.setEnabled(True)
+        self.propagation_group.setEnabled(True)
+        self.confidence_group.setEnabled(True)
         for widget in (self.canvas, self.timeline, self.frame_box, self.regions):
             widget.setEnabled(True)
         self._details()
@@ -884,7 +1044,7 @@ class MaskReviewDialog(QDialog):
             self.scan_log = None
 
     def _reset_masks(self):
-        if self.worker is not None:
+        if self._busy():
             return
         from kukkiri.cli import _seconds
 
@@ -914,6 +1074,8 @@ class MaskReviewDialog(QDialog):
             self.worker.waitForFinished(5000)
 
     def _save(self):
+        if self._busy():
+            return
         try:
             self.canvas.finish_stroke()
             masks.save(self.project, self.project_path)
@@ -923,6 +1085,10 @@ class MaskReviewDialog(QDialog):
             QMessageBox.warning(self, tr("Review and edit masks"), str(e))
 
     def done(self, result):
+        if self.propagation_worker is not None:
+            self._cancel_propagation()
+            self.status.setText(tr("Cancelling propagation; wait for it to finish before closing"))
+            return
         if result != QDialog.DialogCode.Accepted and self.dirty:
             if QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
                 return

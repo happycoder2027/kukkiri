@@ -171,6 +171,17 @@ Use **Review masks / 检查蒙版** after selecting one queued video. This opens
 original RF-DETR masks and confidence scores. **Run detection only / 仅运行检测** loads the detector without
 loading the restoration models. It is disabled while another restoration is using the GPU.
 
+**Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
+confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain
+regions and can increase false detections. It overrides the Normal/High/Low preset. Run detection again
+to update masks: changing the cutoff does not change an already saved mask project, and restoring a
+reviewed project uses its saved masks. The editor can also change its own sensitivity preset.
+The CLI supports the same override for both `detect` and `restore`, for example:
+
+```powershell
+.\run-local.ps1 -Cli detect "input.mp4" -o "input.kukkiri-masks.json" --threshold 0.15
+```
+
 If the queued video has a start time or duration set with **✂**, review opens at that time and limits the
 timeline, playback, frame stepping and detection to the selected period. The display shows both section
 time and original-source time. Frame numbers and saved masks remain anchored to the original video;
@@ -201,6 +212,39 @@ are still on the edited frame; if you already stepped forward, it applies to the
 Press F repeatedly to extend a correction, adjusting it with the brush as the object moves. It does not
 estimate motion. Each carry is undoable. Brush corrections are copied without the previous frame's
 automatic masks.
+
+For motion-aware propagation, use **Track manual corrections / 跟踪手动修正**:
+
+1. Select a region and paint/erase its mask on a few frames. Keep the same region selected when making
+   additional anchors. A manually drawn polygon or edited outline can also be an anchor.
+2. Enter **Track start (included) / 跟踪起点（包含）** and **Track end (excluded) / 跟踪终点（不包含）**
+   using original-video times: seconds, `mm:ss` or `hh:mm:ss`. These controls are independent of reset,
+   review and export periods.
+3. Choose **All manually edited frames in interval / 区间内所有手动编辑帧** to track from the nearest
+   correction anchor in each shot. Alternatively, **Current edited frame only / 仅当前编辑帧** tracks
+   the displayed manual anchor forward/backward and stops before other explicit manual edits.
+4. Click **Track corrections forward / backward / 向前 / 向后跟踪修正**. Review the resulting **Tracked
+   frame / 跟踪帧** entries, add another manual correction where needed, and run tracking again. Save
+   before starting restoration. One Undo reverses the entire tracking run.
+
+Tracking moves the selected region's manual additions and erasures, preserving each frame's automatic
+segmentation and other regions. It uses CPU optical flow, with no extra model download. Polygon-only
+regions move without leaving their old shape behind. Explicit manual anchors are protected; generated
+frames become new anchors only when edited manually. Scene cuts and unreliable motion stop tracking,
+with the stopping frame/time shown in the status. Only successfully reached frames are updated; previous
+masks elsewhere are kept. Long intervals, occlusions and textureless areas can still drift: review the
+result and add closer anchors. Cancellation or a decode failure commits no changes.
+
+To try this without personal media, run:
+
+```powershell
+.\.local-runtime\python.exe scripts/generate_propagation_sample.py
+```
+
+This creates `test-videos/generated-propagation/generated-propagation-demo.mp4` and an adjacent editable
+mask project with four correction anchors. Its simulated missed regions have known ground truth; they
+are not predictions from the mosaic detector. A separate tracked project and numeric accuracy report
+are also saved. See [tracking validation](docs/mask-propagation.md).
 
 Paint and erase edit the actual segmentation, preserving its irregular outline instead of replacing it
 with a rectangle. Select a region, choose **Paint mask / 画笔** or **Erase mask / 橡皮**, and drag; right-click

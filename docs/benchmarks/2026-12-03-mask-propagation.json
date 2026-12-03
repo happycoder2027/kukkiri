@@ -1,0 +1,27 @@
+{
+  "frames": 92,
+  "anchors": [
+    8,
+    40,
+    56,
+    88
+  ],
+  "stops": [
+    {
+      "frame": 48,
+      "reason": "cut"
+    },
+    {
+      "frame": 47,
+      "reason": "cut"
+    }
+  ],
+  "first": 0,
+  "stop": 96,
+  "elapsed_s": 0.808,
+  "generated_frames": 96,
+  "manual_anchor_count": 4,
+  "mean_correction_iou": 0.9475,
+  "min_correction_iou": 0.9061,
+  "input_project_unchanged": true
+}

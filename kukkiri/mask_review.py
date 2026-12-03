@@ -128,6 +128,12 @@ def validate(project: dict, src: Path | None = None) -> None:
             add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
             if add is None or erase is None or add.shape != erase.shape:
                 raise ValueError("Invalid brush mask layers")
+            for flag in ("propagated", "replace_shape"):
+                if flag in edit and not isinstance(edit[flag], bool):
+                    raise ValueError("Invalid propagation flag")
+            if edit.get("propagated") and (not isinstance(edit.get("anchor"), int)
+                                           or not 0 <= edit["anchor"] < project["frames"]):
+                raise ValueError("Invalid propagation anchor")
     if "original_masks" in project:
         original = project["original_masks"]
         validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])))
@@ -207,6 +213,8 @@ def add_region(project, frame: int, points, start=None, end=None) -> dict:
 
 
 def set_keyframe(region, frame: int, points) -> None:
+    if region.get("brushes", {}).get(str(frame), {}).get("propagated"):
+        region["brushes"].pop(str(frame))
     keys = [k for k in region.get("keyframes", []) if k["frame"] != frame]
     keys.append({"frame": frame, "points": points})
     region["keyframes"] = sorted(keys, key=lambda k: k["frame"])
@@ -218,6 +226,12 @@ def set_keyframe(region, frame: int, points) -> None:
 def set_frame_shape(region, frame, points):
     """Replace a detected outline on one frame, preserving all other samples."""
     region.setdefault("frame_shapes", {})[str(frame)] = copy.deepcopy(points)
+    if region.get("brushes", {}).get(str(frame), {}).get("propagated"):
+        region["brushes"].pop(str(frame))
+    elif str(frame) in region.get("brushes", {}):
+        # A new explicit outline takes precedence over a propagated polygon.
+        edit = region["brushes"][str(frame)]
+        region["brushes"][str(frame)] = {k: v for k, v in edit.items() if k not in ("propagated", "replace_shape")}
     region["enabled"], region["label"] = True, "manual"
     region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
 
@@ -265,7 +279,11 @@ def brush_line(add, erase, start, end, diameter, source_hw, erasing=False):
 def set_brush(region, frame, add, erase):
     # Replace records rather than mutating packed masks, so undo snapshots can
     # share compressed bytes safely.
-    region.setdefault("brushes", {})[str(frame)] = {"add": pack_mask(add), "erase": pack_mask(erase)}
+    previous = region.get("brushes", {}).get(str(frame), {})
+    edit = {"add": pack_mask(add), "erase": pack_mask(erase)}
+    if previous.get("replace_shape"):
+        edit["replace_shape"] = True
+    region.setdefault("brushes", {})[str(frame)] = edit
     region["label"] = "manual"
     region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
 
@@ -278,7 +296,8 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
         return None
     h, w = hw
     erase_mask = None
-    points = polygon_at(region, frame)
+    edit = region.get("brushes", {}).get(str(frame), {})
+    points = None if edit.get("replace_shape") else polygon_at(region, frame)
     if points is not None:
         mask = np.zeros((GRID, GRID), np.uint8)
         p = np.clip(np.rint(points * (GRID - 1)), 0, GRID - 1).astype(np.int32)

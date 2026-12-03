@@ -46,6 +46,19 @@ def collect_videos(paths) -> list[Path]:
     return out
 
 
+def _confidence(text: str) -> float:
+    import argparse
+    import math
+
+    try:
+        value = float(text)
+        if math.isfinite(value) and 0 < value <= 1:
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("confidence must be greater than 0 and at most 1")
+
+
 def _seconds(text: str) -> float:
     total = 0.0
     for part in text.split(":"):
@@ -726,7 +739,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="also write up to 3 watermarked before/after clips of the most restored moments")
     r.add_argument("--weights", help="weights directory (default: KUKKIRI_WEIGHTS or a per-user folder); "
                    "missing weights are downloaded on first use")
-    r.add_argument("--threshold", type=float, default=None, help="detector score threshold (default: by resolution)")
+    r.add_argument("--threshold", type=_confidence, default=None, help="detector score threshold (0–1; default: by resolution)")
     r.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal",
                    help="how readily mosaics are detected: high also finds faint or small ones, low makes fewer "
                    "false detections (ignored with --threshold)")
@@ -798,6 +811,8 @@ def main(argv: list[str] | None = None) -> None:
     review.add_argument("--model", default="kiyo-v4")
     review.add_argument("--device", choices=["cpu", "cuda", "mps"], default=None)
     review.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal")
+    review.add_argument("--threshold", type=_confidence, default=None,
+                        help="custom confidence cutoff, 0 < value <= 1; overrides --sensitivity")
     review.add_argument("--gap", type=partial(_bounded_int, low=0, high=120), default=6)
     review.add_argument("--start", type=_seconds, default=0., help="detect only from this source time")
     review.add_argument("--duration", type=_seconds, help="detect only this long; masks keep original frame numbers")
@@ -847,7 +862,8 @@ def main(argv: list[str] | None = None) -> None:
             from kukkiri.mask_review import frame_range
 
             frame_range(info, args.start, args.duration)
-            threshold = (.2 if info["height"] < 720 else .35) * RESTORE_SENSITIVITY[args.sensitivity]
+            threshold = args.threshold if args.threshold is not None else (
+                (.2 if info["height"] < 720 else .35) * RESTORE_SENSITIVITY[args.sensitivity])
             detector = CensorDetector(detector_checkpoint(restore_detector_dir(weights)), size=detector_size(version),
                                       threshold=threshold, device=args.device or pick().value)
             detector.trt = (args.device or pick().value) == "cuda"

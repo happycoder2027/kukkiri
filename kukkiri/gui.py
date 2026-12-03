@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -453,6 +454,26 @@ class MainWindow(QMainWindow):
         self.sensitivity.setCurrentIndex(max(0, self.sensitivity.findData(self.settings.value("sensitivity", "normal"))))
         self.sensitivity.currentIndexChanged.connect(
             lambda: self.settings.setValue("sensitivity", self.sensitivity.currentData()))
+        self.custom_confidence = QCheckBox()
+        self._t(self.custom_confidence.setText, "Custom confidence")
+        self.custom_confidence.setChecked(self.settings.value("custom_confidence", "false") == "true")
+        self.confidence = QDoubleSpinBox()
+        self.confidence.setRange(.001, 1.)
+        self.confidence.setDecimals(3)
+        self.confidence.setSingleStep(.01)
+        self.confidence.setValue(float(self.settings.value("confidence", .15)))
+        self._t(self.confidence.setToolTip, "Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks.")
+        self.confidence.setEnabled(self.custom_confidence.isChecked())
+        self.sensitivity.setEnabled(not self.custom_confidence.isChecked())
+        self.custom_confidence.toggled.connect(lambda on: (
+            self.settings.setValue("custom_confidence", "true" if on else "false"),
+            self.confidence.setEnabled(on), self.sensitivity.setEnabled(not on)))
+        self.confidence.valueChanged.connect(lambda value: self.settings.setValue("confidence", value))
+        confidence_row = QWidget()
+        confidence_layout = QHBoxLayout(confidence_row)
+        confidence_layout.setContentsMargins(0, 0, 0, 0)
+        confidence_layout.addWidget(self.custom_confidence)
+        confidence_layout.addWidget(self.confidence)
         self.gap, self.min_track_length, self.mask_padding = QSpinBox(), QSpinBox(), QSpinBox()
         for box, key, low, high, default in ((self.gap, "gap", 0, 120, 6),
                                             (self.min_track_length, "min_track_length", 1, 30, 2),
@@ -553,6 +574,7 @@ class MainWindow(QMainWindow):
                            ("", whole_row), ("", self.compile_ltx),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           ("", confidence_row),
                            ("Fill detection gaps (frames)", self.gap),
                            ("Minimum track length (frames)", self.min_track_length),
                            ("Extra mask expansion (pixels)", self.mask_padding),
@@ -1013,8 +1035,10 @@ class MainWindow(QMainWindow):
             self.skip_check.setChecked(False)
         if whole or not ltx:
             self.compile_ltx.setChecked(False)
-        for widget in (self.sensitivity, self.gap, self.min_track_length, self.mask_padding, self.skip_check):
+        for widget in (self.sensitivity, self.custom_confidence, self.gap, self.min_track_length, self.mask_padding, self.skip_check):
             widget.setEnabled(not whole)
+        self.confidence.setEnabled(not whole and self.custom_confidence.isChecked())
+        self.sensitivity.setEnabled(not whole and not self.custom_confidence.isChecked())
         self.compile_ltx.setEnabled(ltx and not whole)
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
@@ -1092,6 +1116,7 @@ class MainWindow(QMainWindow):
 
             dialog = MaskReviewDialog(self, job.src, project_path=job.mask_project, weights=self.weights.text(),
                                       model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
+                                      threshold=self.confidence.value() if self.custom_confidence.isChecked() else None,
                                       gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
@@ -1254,7 +1279,9 @@ class MainWindow(QMainWindow):
         if self.previews.isChecked():
             args.append("--previews")
         if not self.full_frame.isChecked():
-            if self.sensitivity.currentData() != "normal":
+            if self.custom_confidence.isChecked():
+                args += ["--threshold", str(self.confidence.value())]
+            elif self.sensitivity.currentData() != "normal":
                 args += ["--sensitivity", self.sensitivity.currentData()]
             for flag, box, default in (("--gap", self.gap, 6), ("--min-track-length", self.min_track_length, 2),
                                         ("--mask-padding", self.mask_padding, 0)):

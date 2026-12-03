@@ -56,6 +56,112 @@ def test_user_can_draw_keyframes_adjust_range_and_save(dialog):
     assert len(saved["regions"][0]["keyframes"]) == 2
 
 
+def finish_tracking(dialog):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    try:
+        for _ in range(200):
+            QApplication.processEvents()
+            if dialog.propagation_worker is None:
+                return
+            QTest.qWait(20)
+        pytest.fail("Synthetic propagation worker did not finish")
+    finally:
+        if dialog.propagation_worker is not None:
+            dialog._cancel_propagation()
+            dialog.propagation_worker.wait(5000)
+            QApplication.processEvents()
+
+
+def test_custom_confidence_is_used_by_frame_and_period_detection(dialog, monkeypatch):
+    starts = []
+    monkeypatch.setattr(editor.QProcess, "start", lambda self, program, args: starts.append(args))
+    dialog.custom_confidence.setChecked(True)
+    dialog.confidence.setValue(.11)
+    assert not dialog.scan_sensitivity.isEnabled()
+    dialog._start_detection(frame_only=True)
+    assert starts[-1][starts[-1].index("--threshold") + 1] == "0.11"
+    assert not dialog.confidence_group.isEnabled() and not dialog.propagation_group.isEnabled()
+    dialog._scan_done(1)
+    dialog._start_detection()
+    assert starts[-1][starts[-1].index("--threshold") + 1] == "0.11"
+    dialog._scan_done(1)
+    dialog.custom_confidence.setChecked(False)
+    dialog.scan_sensitivity.setCurrentIndex(dialog.scan_sensitivity.findData("high"))
+    dialog._start_detection()
+    assert "--threshold" not in starts[-1]
+    assert starts[-1][starts[-1].index("--sensitivity") + 1] == "high"
+    dialog._scan_done(1)
+
+
+def test_tracking_editor_thread_interval_undo_redo_and_save(dialog):
+    import copy
+    dialog.timeline.setValue(2)
+    dialog._edited([[.15,.3], [.30,.3], [.30,.5], [.15,.5]])
+    region_id = dialog.current_id
+    before = copy.deepcopy(dialog.project)
+    dialog.propagation_start.setText("00:00.166666667")
+    dialog.propagation_end.setText("00:00.833333333")
+    dialog.propagate_button.click()
+    finish_tracking(dialog)
+    region = dialog._region()
+    assert region["id"] == region_id
+    assert set(region["brushes"]) == {"1", "3", "4"}
+    assert (dialog.first_frame, dialog.stop_frame) == (0, 6)
+    tracked = copy.deepcopy(dialog.project)
+    dialog._undo()
+    assert dialog.project == before
+    dialog._redo()
+    assert dialog.project == tracked
+    dialog._save()
+    assert masks.load(dialog.project_path, dialog.src) == tracked
+
+
+def test_tracking_cancel_keeps_project_and_undo_history(dialog, monkeypatch):
+    import copy
+    from kukkiri import mask_propagation
+    def cancelled(*args, **kwargs):
+        raise mask_propagation.PropagationCancelled("Propagation cancelled; no masks were changed")
+    monkeypatch.setattr(mask_propagation, "propagate", cancelled)
+    dialog._edited([[.2,.2], [.4,.2], [.4,.4], [.2,.4]])
+    before, count = copy.deepcopy(dialog.project), len(dialog.undo_stack)
+    dialog._propagate()
+    finish_tracking(dialog)
+    assert dialog.project == before and len(dialog.undo_stack) == count
+    assert dialog.status.text() == editor.tr("Propagation cancelled; no masks were changed")
+
+
+def test_cancel_running_thread_does_not_commit_or_leave_editor_locked(dialog, monkeypatch):
+    import time
+    import copy
+    from kukkiri import mask_propagation
+    def wait_for_cancel(*args, progress, **kwargs):
+        for _ in range(1000):
+            if not progress(0, 10):
+                raise mask_propagation.PropagationCancelled("Propagation cancelled; no masks were changed")
+            time.sleep(.001)
+        raise AssertionError("Cancellation was not delivered")
+    monkeypatch.setattr(mask_propagation, "propagate", wait_for_cancel)
+    dialog._edited([[.2,.2], [.4,.2], [.4,.4], [.2,.4]])
+    before, count = copy.deepcopy(dialog.project), len(dialog.undo_stack)
+    dialog._propagate()
+    assert not dialog.editor_body.isEnabled()
+    dialog._cancel_propagation()
+    finish_tracking(dialog)
+    assert dialog.project == before and len(dialog.undo_stack) == count
+    assert dialog.editor_body.isEnabled()
+
+
+@pytest.mark.parametrize("start,end", [("0.5","0.2"), ("0","2"), ("nan","1"), ("","1"), ("0.2","0.21")])
+def test_invalid_tracking_period_does_not_launch_worker(dialog, start, end):
+    dialog._edited([[.2,.2], [.4,.2], [.4,.4], [.2,.4]])
+    dialog.propagation_start.setText(start)
+    dialog.propagation_end.setText(end)
+    count = len(dialog.undo_stack)
+    dialog._propagate()
+    assert dialog.propagation_worker is None and len(dialog.undo_stack) == count
+
+
 def test_excluding_regions_removes_them_from_approved_output(dialog):
     from PySide6.QtCore import Qt
     dialog._edited([[.2, .2], [.4, .2], [.4, .5], [.2, .5]])

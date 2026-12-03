@@ -53,6 +53,30 @@ def test_default_coverage_keeps_worker_defaults(window, tmp_path, monkeypatch):
     assert not {"--gap", "--min-track-length", "--mask-padding"}.intersection(starts[0])
 
 
+def test_custom_confidence_persists_and_overrides_preset_in_worker(window, tmp_path, monkeypatch):
+    window.sensitivity.setCurrentIndex(window.sensitivity.findData("high"))
+    assert not window.confidence.isEnabled()
+    window.custom_confidence.setChecked(True)
+    window.confidence.setValue(.125)
+    assert not window.sensitivity.isEnabled() and window.confidence.isEnabled()
+    assert window.settings.value("custom_confidence") == "true"
+    assert float(window.settings.value("confidence")) == .125
+    args = start_worker(window, tmp_path, monkeypatch)
+    assert args[args.index("--threshold") + 1] == "0.125"
+    assert "--sensitivity" not in args
+
+
+def test_whole_picture_disables_custom_confidence_and_unchecking_restores_it(window):
+    window.model.setCurrentIndex(window.model.findData("kiyo-ltx-v1"))
+    window.custom_confidence.setChecked(True)
+    window.full_frame.setChecked(True)
+    assert not window.custom_confidence.isEnabled() and not window.confidence.isEnabled()
+    window.full_frame.setChecked(False)
+    assert window.confidence.isEnabled() and not window.sensitivity.isEnabled()
+    window.custom_confidence.setChecked(False)
+    assert window.sensitivity.isEnabled() and not window.confidence.isEnabled()
+
+
 def test_readding_source_attaches_saved_masks_after_gui_restart(window, tmp_path, monkeypatch):
     from kukkiri import mask_review as masks
     src = tmp_path / "synthetic.mp4"
@@ -182,5 +206,8 @@ def test_queue_time_period_is_forwarded_to_mask_review(window, tmp_path, monkeyp
     window.add_files([str(src)])
     window.set_section(0, "01:02.5", "00:05")
     window.table.selectRow(0)
+    window.custom_confidence.setChecked(True)
+    window.confidence.setValue(.12)
     window._review_masks()
     assert calls[0]["start_s"] == 62.5 and calls[0]["duration_s"] == 5.
+    assert calls[0]["threshold"] == .12
