@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
-                               QGroupBox, QFormLayout, QDoubleSpinBox)
+                               QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog)
 
 from kukkiri import mask_review as masks
 from kukkiri.i18n import tr
@@ -30,6 +30,7 @@ class MaskCanvas(QWidget):
     interaction = Signal()
     painted = Signal(object)
     moved = Signal(object)
+    context_requested = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,7 +58,7 @@ class MaskCanvas(QWidget):
                     from kukkiri.mask_objects import hidden
                     if hidden(r,fi): continue
                 edit=r.get("brushes",{}).get(str(fi),{})
-                points = None if edit.get("replace_base") or edit.get("replace_shape") else masks.polygon_at(r, fi)
+                points = None if self.mode=="transform" or r.get("motion_keys") or edit.get("replace_base") or edit.get("replace_shape") else masks.polygon_at(r, fi)
                 if points is None:
                     d = masks.region_at(r, fi, frame.shape[:2])
                     if d:
@@ -156,6 +157,9 @@ class MaskCanvas(QWidget):
                 dx,dy=self.move_drag["offset"]
                 gh,gw=self.move_drag["base"].shape
                 x0,y0,x1,y1=self.move_drag["bounds"]
+                if "target" in self.move_drag:
+                    x0,y0,x1,y1=self.move_drag["target"]
+                    dx=dy=0
                 d=replace(d,box=(round((x0+dx)*hw[1]/gw),round((y0+dy)*hw[0]/gh),
                                  round((x1+dx)*hw[1]/gw),round((y1+dy)*hw[0]/gh)))
             else:
@@ -187,14 +191,22 @@ class MaskCanvas(QWidget):
     def _move_preview(self,shape):
         move=self.move_drag
         h,w=move["base"].shape
+        if "target" in move:
+            x0,y0,x1,y1=move["bounds"]; a,b,c,d=move["target"]
+            template=move["base"][y0:y1,x0:x1].astype(np.uint8)
+            out=np.zeros(shape,bool)
+            lx,ly=min(shape[1]-1,round(a*shape[1]/w)),min(shape[0]-1,round(b*shape[0]/h))
+            rx,ry=min(shape[1],max(lx+1,round(c*shape[1]/w))),min(shape[0],max(ly+1,round(d*shape[0]/h)))
+            out[ly:ry,lx:rx]=cv2.resize(template,(rx-lx,ry-ly),interpolation=cv2.INTER_NEAREST).astype(bool)
+            return out
         dx,dy=move["offset"]
         return self._shift_mask(move["preview"],dx*shape[1]/w,dy*shape[0]/h,shape)
 
-    def _begin_move(self,point):
+    def _begin_move(self,point,corner=None):
         region=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
         d=self._display_detection(region,self.frame.shape[:2]) if region is not None else None
         h,w=self.frame.shape[:2]
-        if d is None or not (d.box[0]<=point[0]*w<d.box[2] and d.box[1]<=point[1]*h<d.box[3]):
+        if d is None or (corner is None and not (d.box[0]<=point[0]*w<d.box[2] and d.box[1]<=point[1]*h<d.box[3])):
             return False
         gh,gw=masks.brush_shape((h,w))
         base=cv2.resize(d.mask.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST).astype(bool)
@@ -207,6 +219,8 @@ class MaskCanvas(QWidget):
                         "base":base,"erase":erase,"bounds":bounds,
                         "preview":cv2.resize(base.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST),
                         "object_color":region.get("object_color",[80,170,255]) if region.get("object_track") and region["enabled"] else None}
+        if corner is not None:
+            self.move_drag.update(corner=corner,target=bounds)
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         return True
 
@@ -215,6 +229,14 @@ class MaskCanvas(QWidget):
         if move is None: return
         h,w=move["base"].shape
         x0,y0,x1,y1=move["bounds"]
+        if "corner" in move:
+            opposite=((x1,y1),(x0,y1),(x0,y0),(x1,y0))[move["corner"]]
+            x,y=max(0,min(w,round(point[0]*w))),max(0,min(h,round(point[1]*h)))
+            a,b=min(x,opposite[0]),min(y,opposite[1])
+            c,d=max(x,opposite[0]),max(y,opposite[1])
+            if c>a and d>b: move["target"]=(a,b,c,d)
+            self.update()
+            return
         dx=round((point[0]-move["start"][0])*w)
         dy=round((point[1]-move["start"][1])*h)
         move["offset"]=(max(-x0,min(w-x1,dx)),max(-y0,min(h-y1,dy)))
@@ -229,6 +251,14 @@ class MaskCanvas(QWidget):
         move=self.move_drag
         if move is None: return
         self.cancel_move()
+        if "target" in move:
+            if move["target"]==move["bounds"]: return
+            x0,y0,x1,y1=move["bounds"]; a,b,c,d=move["target"]
+            add=np.zeros_like(move["base"])
+            add[b:d,a:c]=cv2.resize(move["base"][y0:y1,x0:x1].astype(np.uint8),(c-a,d-b),interpolation=cv2.INTER_NEAREST).astype(bool)
+            erase=~add
+            self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase})
+            return
         dx,dy=move["offset"]
         if not (dx or dy): return
         add=self._shift_mask(move["base"],dx,dy)
@@ -279,6 +309,8 @@ class MaskCanvas(QWidget):
 
     def _init_brush(self, region, point, erasing):
         add, erase = masks.brush_layers(region, self.fi, self.frame.shape[:2])
+        if region is not None and region.get("motion_keys"):
+            add[:]=0; erase[:]=0
         d = masks.region_at(region, self.fi, self.frame.shape[:2], apply_brush=False) if region else None
         base = np.zeros_like(add) if d is None else cv2.resize(d.mask.astype(np.uint8),
                    (add.shape[1], add.shape[0]), interpolation=cv2.INTER_NEAREST)
@@ -321,6 +353,20 @@ class MaskCanvas(QWidget):
         self.interaction.emit()
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         point = self._normal(event.position())
+        if event.button()==Qt.MouseButton.RightButton and not event.modifiers()&Qt.KeyboardModifier.AltModifier:
+            if self.mode=="polygon" and self.draft:
+                if len(self.draft)>=3: self.edited.emit(self.draft)
+                self.draft=[]; self.update()
+            else:
+                current=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
+                det=self._display_detection(current,self.frame.shape[:2]) if current is not None else None
+                h,w=self.frame.shape[:2]
+                inside=det is not None and det.box[0]<=point[0]*w<=det.box[2] and det.box[1]<=point[1]*h<=det.box[3]
+                if not inside:
+                    hit=self._selection_hit(point)
+                    if hit is not None: self.selected.emit(hit)
+                self.context_requested.emit(event.globalPosition().toPoint())
+            return
         if event.button() == Qt.MouseButton.LeftButton and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             hit = self._selection_hit(point)
             if hit is not None:
@@ -344,10 +390,14 @@ class MaskCanvas(QWidget):
         if self.mode == "rectangle":
             self.anchor, self.draft = point, []
             return
-        if self.mode=="edit":
+        if self.mode in ("edit","transform"):
             for i, vertex in enumerate(self.points):
                 delta = self._screen(vertex) - event.position()
                 if abs(delta.x()) < 10 and abs(delta.y()) < 10:
+                    region=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
+                    if self.mode=="transform" or (region and region.get("motion_keys")):
+                        self._begin_move(point,corner=i)
+                        return
                     self.drag = i
                     return
         if self._begin_move(point): return
@@ -491,6 +541,8 @@ class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None):
         super().__init__(parent)
+        from kukkiri.ui_controls import install_wheel_guard
+        install_wheel_guard(QApplication.instance())
         self.setWindowTitle(tr("Review and edit masks"))
         self.resize(1150, 730)
         self.src = Path(src)
@@ -522,6 +574,7 @@ class MaskReviewDialog(QDialog):
         self.canvas.edited.connect(self._edited)
         self.canvas.painted.connect(self._painted)
         self.canvas.moved.connect(self._moved)
+        self.canvas.context_requested.connect(self._region_menu)
         self.canvas.selected.connect(self._select_id)
         self.canvas.toggled_selection.connect(self._toggle_region_selection)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
@@ -546,12 +599,12 @@ class MaskReviewDialog(QDialog):
         self.overlay.setChecked(True)
         self.overlay.toggled.connect(lambda on: (setattr(self.canvas, "overlays", on), self.canvas.update()))
         self.tool = QComboBox()
-        for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Draw rectangle (R)", "rectangle"),
+        for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
                             ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
                             ("Erase mask (E)", "erase")):
             self.tool.addItem(tr(text), value)
         self.tool.currentIndexChanged.connect(self._tool_changed)
-        self.tool.setToolTip(tr("S: drag a yellow vertex to reshape, or drag inside the selected region to move its whole mask. M: move only. Changes affect this frame; Esc cancels a move."))
+        self.tool.setToolTip(tr("S edits vertices; M moves the whole mask; T resizes with corner handles. K starts position/size animation. Animated edits add a key; otherwise only this frame changes. Esc cancels a drag."))
         self.brush_size = QSpinBox()
         self.brush_size.setRange(1, 512)
         self.brush_size.setSingleStep(5)
@@ -559,7 +612,7 @@ class MaskReviewDialog(QDialog):
         self.brush_size.setSuffix(" px")
         self.brush_size.setEnabled(False)
         self.brush_size.valueChanged.connect(lambda size: (setattr(self.canvas, "brush_size", size), self.canvas.update()))
-        self.brush_size.setToolTip(tr("Brush diameter in source pixels. Paint/erase changes only the current frame and preserves the detector mask elsewhere. Right-click temporarily erases."))
+        self.brush_size.setToolTip(tr("Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key."))
         self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
         add = QPushButton(tr("Add region"))
         add.clicked.connect(self._new)
@@ -580,12 +633,25 @@ class MaskReviewDialog(QDialog):
         self.regions.setMaximumHeight(150)
         self.regions.currentRowChanged.connect(self._selected)
         self.regions.itemChanged.connect(self._enabled)
+        self.regions.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.regions.customContextMenuRequested.connect(self._list_menu)
         self.start, self.end = QSpinBox(), QSpinBox()
         for box in (self.start, self.end):
             box.setRange(0, self.project["frames"] - 1)
             box.valueChanged.connect(self._range)
         self.keys = QListWidget()
         self.keys.itemDoubleClicked.connect(lambda item: self.timeline.setValue(item.data(Qt.ItemDataRole.UserRole)))
+        self.motion_group=QGroupBox(tr("Position / size keyframes"))
+        motion_form=QVBoxLayout(self.motion_group)
+        self.motion_add=QPushButton(tr("Add / update motion key (K)"))
+        self.motion_add.clicked.connect(self._motion_key)
+        self.motion_clear=QPushButton(tr("Remove animation; restore original masks"))
+        self.motion_clear.clicked.connect(self._clear_motion)
+        self.motion_info=QLabel()
+        self.motion_info.setWordWrap(True)
+        motion_help=QLabel(tr("K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."))
+        motion_help.setWordWrap(True)
+        for widget in (self.motion_add,self.motion_clear,self.motion_info,motion_help): motion_form.addWidget(widget)
         remove_key, delete = QPushButton(tr("Delete keyframe")), QPushButton(tr("Delete region"))
         self.merge_button = QPushButton(tr("Merge selected regions (this period)"))
         self.merge_button.setToolTip(tr("Ctrl-click or Shift-click enabled regions, then merge their mask shapes into one region for this review period. The enclosing rectangle is not filled."))
@@ -600,6 +666,10 @@ class MaskReviewDialog(QDialog):
         self.object_combo.currentIndexChanged.connect(lambda _:self._object_selected(select=True))
         self.object_name=QLineEdit()
         self.object_name.setPlaceholderText(tr("Name, e.g. Object A"))
+        self.object_rename=QLineEdit()
+        self.object_rename_button=QPushButton(tr("Rename object"))
+        self.object_rename_button.clicked.connect(self._rename_object)
+        self.object_rename.returnPressed.connect(self._rename_object)
         self.object_new=QPushButton(tr("New object / copy selected masks"))
         self.object_new.clicked.connect(self._new_object)
         self.object_link=QPushButton(tr("Link selected masks to this object"))
@@ -608,6 +678,7 @@ class MaskReviewDialog(QDialog):
         self.object_edit=QCheckBox(tr("Paint/draw into this object"))
         self.object_edit.toggled.connect(lambda on:self._object_selected(select=on))
         self.object_redraw=QPushButton(tr("Redraw object mask: this frame"))
+        self.object_redraw.setToolTip(tr("For animated masks, use T to resize or paint to edit a key. Remove animation before clearing the whole silhouette."))
         self.object_redraw.clicked.connect(self._redraw_object)
         self.object_gap=QDoubleSpinBox()
         self.object_gap.setRange(0,120)
@@ -622,6 +693,7 @@ class MaskReviewDialog(QDialog):
         self.object_front=QPushButton(tr("Bring this object to front"))
         self.object_front.clicked.connect(self._object_to_front)
         for label,field in ((tr("Selected object"),self.object_combo),(tr("New object name"),self.object_name),
+                            (tr("Object name"),self.object_rename),("",self.object_rename_button),
                             ("",self.object_new),("",self.object_edit),("",self.object_redraw),("",self.object_link),
                             (tr("Retain appearance across hidden gaps"),self.object_gap),
                             (tr("Hidden interval end frame (included)"),self.object_hide_end),
@@ -709,7 +781,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
         help_text.setWordWrap(True)
         sidebar = QVBoxLayout()
-        for widget in (self.detect, self.detect_frame,self.regions,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
+        for widget in (self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -754,12 +826,12 @@ class MaskReviewDialog(QDialog):
         carry_tools.addWidget(self.backward_button)
         carry_tools.addWidget(self.forward_button)
         view.addLayout(carry_tools)
-        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · M: move mask · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play"))
+        keyboard_help = QLabel(tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo"))
         keyboard_help.setWordWrap(True)
         view.addWidget(keyboard_help)
-        brush_help = QLabel(tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
-        brush_help.setWordWrap(True)
-        view.addWidget(brush_help)
+        self.brush_help = QLabel()
+        self.brush_help.setWordWrap(True)
+        view.addWidget(self.brush_help)
         body = QHBoxLayout()
         body.addLayout(view, 3)
         sidebar_widget = QWidget()
@@ -786,6 +858,38 @@ class MaskReviewDialog(QDialog):
 
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
+
+    def _motion_key(self):
+        if self._busy(): return
+        self.canvas.finish_stroke()
+        region=self._carry_region()
+        if region is None: return
+        from kukkiri import mask_motion
+        try:
+            project=self._snapshot()
+            target=next(r for r in project["regions"] if r["id"]==region["id"])
+            if not target.get("motion_keys") and self.navigation_source:
+                source_id,origin=self.navigation_source
+                if source_id==target["id"] and origin!=self.fi:
+                    mask_motion.add(target,origin,self.frame.shape[:2],cuts=project["cuts"])
+            mask_motion.add(target,self.fi,self.frame.shape[:2],cuts=project["cuts"])
+            self._remember()
+            self.project,self.dirty=project,True
+            self.navigation_source=None
+            self._list(); self._refresh()
+            self.tool.setCurrentIndex(self.tool.findData("transform"))
+        except ValueError as error: self.status.setText(tr(str(error)))
+
+    def _clear_motion(self):
+        if self._busy(): return
+        region=self._region()
+        if region is None or not region.get("motion_keys"): return
+        self.canvas.cancel_move()
+        self._remember()
+        from kukkiri.mask_motion import clear
+        clear(region)
+        self.dirty=True
+        self._list(); self._refresh()
 
     def _object_region(self):
         oid=self.object_combo.currentData()
@@ -816,10 +920,50 @@ class MaskReviewDialog(QDialog):
         self.object_gap.blockSignals(True)
         self.object_gap.setValue(r["object_gap_s"] if r else 5.)
         self.object_gap.blockSignals(False)
+        self.object_rename.setText(r["object_name"] if r else "")
+        self.object_rename.setEnabled(r is not None)
+        self.object_rename_button.setEnabled(r is not None)
         for widget in (self.object_edit,self.object_redraw,self.object_link,self.object_gap,self.object_hide,self.object_show,self.object_front,self.object_hide_end):
             widget.setEnabled(r is not None)
+        self.object_redraw.setEnabled(r is not None and not r.get("motion_keys"))
         if r is None: self.object_edit.setChecked(False)
         self._refresh()
+
+    def _rename_object(self):
+        if self._busy(): return
+        region=self._object_region()
+        name=self.object_rename.text().strip()
+        if region is None or not name or name==region["object_name"]: return
+        self._remember()
+        for part in self.project["regions"]:
+            if part.get("object_id")==region["object_id"]: part["object_name"]=name
+        self.dirty=True
+        self._list(); self._refresh()
+
+    def _list_menu(self,position):
+        item=self.regions.itemAt(position)
+        if item is not None: self.regions.setCurrentItem(item)
+        self._region_menu(self.regions.viewport().mapToGlobal(position))
+
+    def _region_menu(self,position):
+        if self._busy() or self._region() is None: return
+        menu=QMenu(self)
+        if self._region().get("object_track"):
+            action=menu.addAction(tr("Rename object"))
+            action.triggered.connect(self._rename_from_menu)
+        action=menu.addAction(tr("Delete object / region (Delete)"))
+        action.triggered.connect(self._delete_region)
+        menu.exec(position)
+        menu.deleteLater()
+
+    def _rename_from_menu(self):
+        region=self._region()
+        if region is None or not region.get("object_track"): return
+        self.object_combo.setCurrentIndex(self.object_combo.findData(region["object_id"]))
+        name,ok=QInputDialog.getText(self,tr("Rename object"),tr("Object name"),text=region["object_name"])
+        if ok:
+            self.object_rename.setText(name)
+            self._rename_object()
 
     def _new_object(self):
         if self._busy(): return
@@ -863,6 +1007,9 @@ class MaskReviewDialog(QDialog):
         if self._busy(): return
         r=self._object_region()
         if r is None: return
+        if r.get("motion_keys"):
+            self.status.setText(tr("For animated masks, use T to resize or paint to edit a key. Remove animation before clearing the whole silhouette."))
+            return
         self._remember()
         add,erase=masks.brush_layers(None,self.fi,self.frame.shape[:2])
         r.get("frame_shapes",{}).pop(str(self.fi),None)
@@ -935,7 +1082,7 @@ class MaskReviewDialog(QDialog):
         if region.get("object_track"):
             project["regions"]=[dict(r,**{k:dict(r.get(k,{})) for k in ("samples","brushes","frame_shapes")})
                                 for r in self.project["regions"] if r.get("object_track")]
-        snapshot=dict(region, **{k:dict(region.get(k,{})) for k in ("samples","brushes","frame_shapes")})
+        snapshot=dict(region, **{k:dict(region.get(k,{})) for k in ("samples","brushes","frame_shapes","motion_keys")})
         cache=self.continuity_cache if region["id"]==self.continuity_cache_id else {}
         worker=ContinuityWorker(project,snapshot,self.first_frame,self.stop_frame,cache,self.continuity_revision,self)
         self.continuity_worker=worker
@@ -996,7 +1143,7 @@ class MaskReviewDialog(QDialog):
         # between undo states instead of copying every frame's mask.
         project = dict(self.project)
         project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key == "keyframes" else dict(r[key])
-                                       for key in ("keyframes", "frame_shapes", "brushes") if key in r})
+                                       for key in ("keyframes", "frame_shapes", "brushes", "motion_keys") if key in r})
                               for r in self.project["regions"]]
         return project
 
@@ -1066,21 +1213,28 @@ class MaskReviewDialog(QDialog):
             box.setValue(region[key] if region else self.fi)
             box.blockSignals(False)
         if region:
+            from kukkiri.mask_motion import active
+            for frame in sorted(map(int,region.get("motion_keys",{}))):
+                if not self.first_frame<=frame<self.stop_frame: continue
+                item=QListWidgetItem(tr("Motion key: {frame}",frame=frame))
+                item.setData(Qt.ItemDataRole.UserRole,frame)
+                item.setData(Qt.ItemDataRole.UserRole+1,"motion")
+                self.keys.addItem(item)
             for f in sorted(map(int, region.get("frame_shapes", {}))):
-                if self.first_frame <= f < self.stop_frame:
+                if self.first_frame <= f < self.stop_frame and not active(region,f):
                     item = QListWidgetItem(f"{tr('Shape frame')}: {f}")
                     item.setData(Qt.ItemDataRole.UserRole, f)
                     item.setData(Qt.ItemDataRole.UserRole + 1, "shape")
                     self.keys.addItem(item)
             for k in region.get("keyframes", []):
-                if not self.first_frame <= k["frame"] < self.stop_frame:
+                if not self.first_frame <= k["frame"] < self.stop_frame or active(region,k["frame"]):
                     continue
                 item = QListWidgetItem(f"{k['frame']}  ({k['frame'] / self.project['fps']:.2f}s)")
                 item.setData(Qt.ItemDataRole.UserRole, k["frame"])
                 item.setData(Qt.ItemDataRole.UserRole + 1, "polygon")
                 self.keys.addItem(item)
             for frame in sorted(map(int, region.get("brushes", {}))):
-                if not self.first_frame <= frame < self.stop_frame:
+                if not self.first_frame <= frame < self.stop_frame or active(region,frame):
                     continue
                 generated = region["brushes"][str(frame)].get("propagated", False)
                 item = QListWidgetItem(f"{tr('Tracked frame') if generated else tr('Painted frame')}: {frame}")
@@ -1189,6 +1343,19 @@ class MaskReviewDialog(QDialog):
         self.continuity_bar.frame=self.fi
         self.continuity_bar.update()
         self._continuity_text()
+        region=self._region()
+        self.motion_add.setEnabled(region is not None and not self._busy())
+        self.motion_clear.setEnabled(bool(region and region.get("motion_keys")) and not self._busy())
+        if region and region.get("motion_keys"):
+            from kukkiri.mask_motion import pose
+            value=pose(region,self.fi)
+            text=(tr("Motion key: {frame}",frame=self.fi) if str(self.fi) in region["motion_keys"] else
+                  tr("Interpolated frames {start}–{end}; edit here to add a key.",start=value[2],end=value[3]) if value else
+                  tr("Outside the animation span. K adds an endpoint here."))
+        else: text=tr("Select a mask and press K to start animation.")
+        self.motion_info.setText(text)
+        self.brush_help.setText(tr("Animation enabled: moving, resizing or painting here updates a motion key; surrounding frames interpolate.") if region and region.get("motion_keys") else
+                                tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
 
     def _next_frame(self):
         if self._busy():
@@ -1223,6 +1390,10 @@ class MaskReviewDialog(QDialog):
             return True
         if isinstance(watched, (QLineEdit, QAbstractSpinBox)):
             return False  # Keep text and numeric-field editing intact.
+        if key==Qt.Key.Key_Delete and modifiers==Qt.KeyboardModifier.NoModifier:
+            if watched is self.keys: self._delete_key()
+            else: self._delete_region()
+            return True
         if control and key in (Qt.Key.Key_Z, Qt.Key.Key_Y):
             if key == Qt.Key.Key_Y or modifiers & Qt.KeyboardModifier.ShiftModifier:
                 self._redo()
@@ -1236,8 +1407,10 @@ class MaskReviewDialog(QDialog):
             return False
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
             self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
-        elif key in (Qt.Key.Key_S, Qt.Key.Key_M, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
-            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_M: "move", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
+        elif key==Qt.Key.Key_K:
+            self._motion_key()
+        elif key in (Qt.Key.Key_S, Qt.Key.Key_M, Qt.Key.Key_T, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
+            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_M: "move", Qt.Key.Key_T: "transform", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
             self.tool.setCurrentIndex(self.tool.findData(mode))
         elif key in (Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
             self.brush_size.setValue(self.brush_size.value() + (-5 if key in (Qt.Key.Key_C, Qt.Key.Key_BracketLeft) else 5))
@@ -1256,6 +1429,7 @@ class MaskReviewDialog(QDialog):
         self.canvas.draft = []
         self.brush_size.setEnabled(self.canvas.mode in ("paint", "erase"))
         self.canvas.update()
+        self._refresh()
 
     def _new(self):
         self.timer.stop()
@@ -1271,6 +1445,16 @@ class MaskReviewDialog(QDialog):
         obj=(self._object_region() if self.object_edit.isChecked() else
              selected if selected and selected.get("object_track") and self.canvas.mode=="edit" else None)
         if obj is not None:
+            if obj.get("motion_keys"):
+                shape=masks.brush_shape(self.frame.shape[:2])
+                mask=np.zeros(shape,np.uint8)
+                vertices=np.rint(np.asarray(points)*(shape[1]-1,shape[0]-1)).astype(np.int32)
+                cv2.fillPoly(mask,[vertices],1)
+                from kukkiri.mask_motion import set_mask
+                set_mask(obj,self.fi,mask,self.frame.shape[:2],cuts=self.project["cuts"])
+                self.current_id,self.dirty=obj["id"],True
+                self._list(); self._refresh()
+                return
             obj.get("brushes",{}).pop(str(self.fi),None)
             masks.set_frame_shape(obj,self.fi,points)
             from kukkiri.mask_objects import set_hidden
@@ -1297,14 +1481,20 @@ class MaskReviewDialog(QDialog):
         region=next((r for r in self.project["regions"] if r["id"]==move["region_id"]),None)
         if region is None: return
         self._remember()
-        region.get("frame_shapes",{}).pop(str(self.fi),None)
-        masks.set_brush(region,self.fi,move["add"],move["erase"])
-        region["brushes"][str(self.fi)]["replace_base"]=True
+        if region.get("motion_keys"):
+            from kukkiri.mask_motion import set_mask
+            set_mask(region,self.fi,move["add"],self.frame.shape[:2],cuts=self.project["cuts"])
+        else:
+            region.get("frame_shapes",{}).pop(str(self.fi),None)
+            masks.set_brush(region,self.fi,move["add"],move["erase"])
+            region["brushes"][str(self.fi)]["replace_base"]=True
         self.current_id,self.last_edit,self.dirty=region["id"],(region["id"],self.fi),True
         self.navigation_source=None
         self._list()
         self._refresh()
-        self.status.setText(tr("Moved the mask on frame {frame}. Other frames and regions are kept. Undo is available; Save keeps the move.",frame=self.fi))
+        message=("Motion key updated at frame {frame}; surrounding frames interpolate. Undo is available; Save keeps the animation."
+                 if region.get("motion_keys") else "Moved the mask on frame {frame}. Other frames and regions are kept. Undo is available; Save keeps the move.")
+        self.status.setText(tr(message,frame=self.fi))
 
     def _painted(self, stroke):
         self._remember()
@@ -1313,7 +1503,16 @@ class MaskReviewDialog(QDialog):
             region = {"id": "manual-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
                       "start": stroke["frame"], "end": stroke["frame"], "samples": {}, "keyframes": []}
             self.project["regions"].append(region)
-        masks.set_brush(region, stroke["frame"], stroke["add"], stroke["erase"])
+        if region.get("motion_keys"):
+            from kukkiri.mask_motion import set_mask
+            desired=(stroke["base"].astype(bool)|stroke["add"].astype(bool))&~stroke["erase"].astype(bool)
+            if not desired.any():
+                self.undo_stack.pop()
+                self.status.setText(tr("A motion key needs a nonempty mask"))
+                return
+            set_mask(region,stroke["frame"],desired,self.frame.shape[:2],cuts=self.project["cuts"])
+        else:
+            masks.set_brush(region, stroke["frame"], stroke["add"], stroke["erase"])
         if region.get("object_track"):
             from kukkiri.mask_objects import set_hidden
             set_hidden(self.project,region["object_id"],stroke["frame"],stroke["frame"]+1,False)
@@ -1351,6 +1550,11 @@ class MaskReviewDialog(QDialog):
         return region,self.fi,detection_at(region,self.fi)
 
     def _copy_carry_mask(self,region,target,detection):
+        if region.get("motion_keys"):
+            from kukkiri.mask_motion import set_mask
+            if detection is None: raise ValueError("A motion key needs a nonempty mask")
+            set_mask(region,target,detection.mask,self.frame.shape[:2],cuts=self.project["cuts"])
+            return
         shape=masks.brush_shape(self.frame.shape[:2])
         add=(np.zeros(shape,np.uint8) if detection is None else
              cv2.resize(detection.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
@@ -1374,7 +1578,11 @@ class MaskReviewDialog(QDialog):
             self.status.setText(tr("Already at the first frame of this review period"))
             return
         self._remember()
-        self._copy_carry_mask(region,target,detection)
+        try: self._copy_carry_mask(region,target,detection)
+        except ValueError as error:
+            self.undo_stack.pop()
+            self.status.setText(tr(str(error)))
+            return
         if region.get("object_track"):
             from kukkiri.mask_objects import set_hidden
             set_hidden(self.project,region["object_id"],target,target+1,False)
@@ -1406,7 +1614,7 @@ class MaskReviewDialog(QDialog):
                 return
             source,origin=region,max(previous)
             detection=masks.region_at(source,origin,self.frame.shape[:2])
-        full_mask=(source.get("object_track") or source.get("brushes",{}).get(str(origin),{}).get("replace_base")
+        full_mask=(source.get("motion_keys") or source.get("object_track") or source.get("brushes",{}).get(str(origin),{}).get("replace_base")
                    or not self._has_carry_edit(source,origin))
         target = self.fi + 1 if self.fi == origin else self.fi
         if target <= origin or target >= self.stop_frame:
@@ -1454,6 +1662,9 @@ class MaskReviewDialog(QDialog):
         region = self._region()
         if region is None:
             self.status.setText(tr("Select a region to propagate"))
+            return
+        if region.get("motion_keys"):
+            self.status.setText(tr("Use motion keys for this animation; remove animation before optical-flow tracking."))
             return
         duration = self.project["frames"] / self.project["fps"]
         try:
@@ -1533,7 +1744,10 @@ class MaskReviewDialog(QDialog):
         if region and item:
             self._remember()
             frame = item.data(Qt.ItemDataRole.UserRole)
-            if item.data(Qt.ItemDataRole.UserRole + 1) == "brush":
+            if item.data(Qt.ItemDataRole.UserRole + 1) == "motion":
+                from kukkiri.mask_motion import remove
+                remove(region,frame)
+            elif item.data(Qt.ItemDataRole.UserRole + 1) == "brush":
                 region.get("brushes", {}).pop(str(frame), None)
             elif item.data(Qt.ItemDataRole.UserRole + 1) == "shape":
                 region.get("frame_shapes", {}).pop(str(frame), None)
@@ -1546,8 +1760,13 @@ class MaskReviewDialog(QDialog):
     def _delete_region(self):
         if self._busy():
             return
+        region=self._region()
+        if region is None: return
+        self.canvas.cancel_move()
         self._remember()
-        self.project["regions"] = [r for r in self.project["regions"] if r["id"] != self.current_id]
+        oid=region.get("object_id")
+        self.project["regions"] = [r for r in self.project["regions"]
+                                   if (r.get("object_id")!=oid if oid else r["id"]!=region["id"])]
         self.current_id, self.dirty = None, True
         self._list()
         self._refresh()

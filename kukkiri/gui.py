@@ -116,6 +116,8 @@ QMessageBox, QDialog {{ background: {bg}; }}
 
 
 def apply_theme(app: QApplication) -> None:
+    from kukkiri.ui_controls import install_wheel_guard
+    install_wheel_guard(app)
     dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
     t = THEMES["dark" if dark else "light"]
     app.setStyle("Fusion")

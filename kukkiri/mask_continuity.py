@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from kukkiri import mask_review as masks
+from kukkiri import mask_review as masks,mask_motion
 
 
 def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False):
@@ -27,7 +27,7 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
             refs=tuple(value for r in object_parts for value in
                        (r["id"],r["start"],r["end"],r["enabled"],r.get("hidden_ranges"),r.get("object_layer"),
                         r.get("samples",{}).get(str(frame)),r.get("brushes",{}).get(str(frame)),
-                        r.get("frame_shapes",{}).get(str(frame)),r.get("keyframes")))
+                        r.get("frame_shapes",{}).get(str(frame)),r.get("keyframes"),r.get("motion_keys")))
             old=cache.get(frame)
             if old is not None and all(a is b for a,b in zip(old[0],refs)) and len(old[0])==len(refs):
                 exists=old[1]
@@ -41,10 +41,13 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
             return None, cache
         key = str(frame)
         refs = (region.get("samples", {}).get(key), region.get("brushes", {}).get(key),
-                region.get("frame_shapes", {}).get(key), region.get("keyframes"))
+                region.get("frame_shapes", {}).get(key), region.get("keyframes"),region.get("motion_keys"))
         old = cache.get(frame)
         if old is not None and all(a is b for a, b in zip(old[0], refs)):
             exists = old[1]
+        elif mask_motion.active(region,frame):
+            exists=True
+            cache[frame]=refs,exists
         elif refs[1] is None:
             # Unpainted samples/polygons are scheduled directly by region_at;
             # no need to decompress every automatic mask on a long timeline.

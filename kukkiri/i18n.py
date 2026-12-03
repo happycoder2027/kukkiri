@@ -3,6 +3,38 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "For animated masks, use T to resize or paint to edit a key. Remove animation before clearing the whole silhouette.": (
+        "애니메이션 마스크는 T로 크기를 바꾸거나 칠해 키를 편집하세요. 전체 윤곽을 지우려면 먼저 애니메이션을 제거하세요.",
+        "动画蒙版可用 T 缩放或用画笔编辑关键帧。若需清空整个轮廓，请先移除动画。", "動畫遮罩可用 T 縮放或用畫筆編輯關鍵影格。若需清空整個輪廓，請先移除動畫。"),
+    "Position / size keyframes": ("위치 / 크기 키프레임", "位置 / 大小关键帧", "位置 / 大小關鍵影格"),
+    "Add / update motion key (K)": ("모션 키 추가 / 갱신 (K)", "添加 / 更新运动关键帧（K）", "新增 / 更新移動關鍵影格（K）"),
+    "Remove animation; restore original masks": ("애니메이션 제거; 원래 마스크 복원", "移除动画，恢复原蒙版", "移除動畫，還原原遮罩"),
+    "Move / resize mask (T)": ("마스크 이동 / 크기 조절 (T)", "移动 / 缩放蒙版（T）", "移動 / 縮放遮罩（T）"),
+    "Motion key: {frame}": ("모션 키: {frame}", "运动关键帧：{frame}", "移動關鍵影格：{frame}"),
+    "Select a mask and press K to start animation.": ("마스크를 선택하고 K로 애니메이션을 시작하세요.", "选择蒙版，按 K 开始动画。", "選取遮罩，按 K 開始動畫。"),
+    "Outside the animation span. K adds an endpoint here.": ("애니메이션 구간 밖입니다. K로 끝점을 추가합니다.", "当前位于动画区间外，按 K 在此添加端点。", "目前位於動畫區間外，按 K 在此新增端點。"),
+    "Interpolated frames {start}–{end}; edit here to add a key.": ("{start}–{end} 보간 구간; 여기서 편집하면 키가 추가됩니다.", "第 {start}–{end} 帧之间正在插值；在此编辑即可新增关键帧。", "第 {start}–{end} 影格之間正在插值；在此編輯即可新增關鍵影格。"),
+    "K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available.": (
+        "K로 위치/크기 키를 설정합니다. 다른 프레임에서 K를 누른 뒤 M으로 이동하거나 T의 모서리로 크기를 조절하세요. 키 사이가 보간됩니다. 중간 프레임 편집은 키를 추가하며 실행 취소할 수 있습니다.",
+        "按 K 设置位置 / 大小关键帧。跳到另一帧按 K，再用 M 移动或 T 拖动角点缩放。关键帧之间自动插值；编辑中间帧会新增关键帧，支持撤销。",
+        "按 K 設定位置 / 大小關鍵影格。跳至另一影格按 K，再用 M 移動或 T 拖曳角點縮放。關鍵影格之間自動插值；編輯中間影格會新增關鍵影格，支援復原。"),
+    "Animation enabled: moving, resizing or painting here updates a motion key; surrounding frames interpolate.": (
+        "애니메이션 사용 중: 이동, 크기 조절, 칠하기는 모션 키를 갱신하며 주변 프레임이 보간됩니다.",
+        "动画已启用：在此移动、缩放或涂抹会更新运动关键帧，周围帧随之插值。", "動畫已啟用：在此移動、縮放或塗抹會更新移動關鍵影格，周圍影格隨之插值。"),
+    "Motion key updated at frame {frame}; surrounding frames interpolate. Undo is available; Save keeps the animation.": (
+        "프레임 {frame}의 모션 키를 갱신했습니다. 주변 프레임이 보간됩니다. 실행 취소 및 저장할 수 있습니다.",
+        "已更新第 {frame} 帧的运动关键帧，周围帧随之插值。可以撤销；保存后保留动画。", "已更新第 {frame} 影格的移動關鍵影格，周圍影格隨之插值。可以復原；儲存後保留動畫。"),
+    "Select a region with a visible mask to start animation": ("보이는 마스크가 있는 영역을 선택하세요", "请选择有可见蒙版的区域以开始动画", "請選取有可見遮罩的區域以開始動畫"),
+    "A motion key needs a nonempty mask": ("모션 키에는 비어 있지 않은 마스크가 필요합니다", "运动关键帧需要非空蒙版", "移動關鍵影格需要非空遮罩"),
+    "Motion keys cannot cross a scene cut; use separate regions": ("모션 키는 장면 전환을 넘을 수 없습니다. 별도 영역을 사용하세요", "运动关键帧不能跨越切镜，请使用独立区域", "移動關鍵影格不能跨越切鏡，請使用獨立區域"),
+    "Use motion keys for this animation; remove animation before optical-flow tracking.": ("이 애니메이션에는 모션 키를 사용하세요. 광학 흐름 추적 전 애니메이션을 제거하세요.", "请用运动关键帧调整动画；如需光流跟踪，请先移除动画。", "請用移動關鍵影格調整動畫；如需光流追蹤，請先移除動畫。"),
+    "Object name": ("물체 이름", "对象名称", "物件名稱"),
+    "Rename object": ("물체 이름 변경", "重命名对象", "重新命名物件"),
+    "Delete object / region (Delete)": ("물체 / 영역 삭제 (Delete)", "删除对象 / 区域（Delete）", "刪除物件 / 區域（Delete）"),
+    "A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo": (
+        "A/D: 프레임 · S/R: 선택/사각형 · M/T: 이동/크기 · K: 모션 키 · B/E: 칠하기/지우기 · C/V: 브러시 · F/Shift+F: 전달 · Delete: 삭제 · Ctrl+Z/Y: 실행 취소/다시 실행",
+        "A/D：逐帧 · S/R：选择/矩形 · M/T：移动/缩放 · K：运动关键帧 · B/E：画笔/橡皮 · C/V：笔刷大小 · F/Shift+F：沿用 · Delete：删除 · Ctrl+Z/Y：撤销/重做",
+        "A/D：逐影格 · S/R：選取/矩形 · M/T：移動/縮放 · K：移動關鍵影格 · B/E：畫筆/橡皮 · C/V：筆刷大小 · F/Shift+F：沿用 · Delete：刪除 · Ctrl+Z/Y：復原/重做"),
     "Moving object identity": ("움직이는 물체 ID", "移动对象身份", "移動物件身分"),
     "Name, e.g. Object A": ("이름 (예: 물체 A)", "名称，例如：对象 A", "名稱，例如：物件 A"),
     "New object / copy selected masks": ("새 물체 / 선택 마스크 복사", "新建对象 / 复制所选蒙版", "新增物件 / 複製所選遮罩"),
@@ -178,10 +210,10 @@ _STRINGS = {
     "Shape frame": ("도형 프레임", "形状帧", "形狀影格"),
     "Select / edit vertices (S)": ("선택 / 꼭짓점 편집 (S)", "选择 / 编辑顶点（S）", "選取 / 編輯頂點（S）"),
     "Move mask (M)": ("마스크 이동 (M)", "移动蒙版（M）", "移動遮罩（M）"),
-    "S: drag a yellow vertex to reshape, or drag inside the selected region to move its whole mask. M: move only. Changes affect this frame; Esc cancels a move.": (
-        "S: 노란 꼭짓점으로 모양을 바꾸거나 선택 영역 안을 드래그해 전체 마스크를 이동합니다. M: 이동 전용. 현재 프레임만 바뀌며 Esc로 이동을 취소합니다.",
-        "S：拖动黄色顶点修改形状，或在所选区域内部拖动整个蒙版。M：仅移动。只影响当前帧；Esc 取消移动。",
-        "S：拖曳黃色頂點修改形狀，或在所選區域內部拖曳整個遮罩。M：僅移動。只影響目前影格；Esc 取消移動。"),
+    "S edits vertices; M moves the whole mask; T resizes with corner handles. K starts position/size animation. Animated edits add a key; otherwise only this frame changes. Esc cancels a drag.": (
+        "S: 꼭짓점 편집, M: 전체 이동, T: 모서리로 크기 조절. K: 위치/크기 애니메이션. 애니메이션 편집은 키를 추가하며 그 외에는 현재 프레임만 바뀝니다. Esc로 드래그를 취소합니다.",
+        "S 编辑顶点；M 移动整个蒙版；T 拖动角点缩放；K 开始位置 / 大小动画。动画编辑会新增关键帧，否则只修改当前帧。Esc 取消拖动。",
+        "S 編輯頂點；M 移動整個遮罩；T 拖曳角點縮放；K 開始位置 / 大小動畫。動畫編輯會新增關鍵影格，否則只修改目前影格。Esc 取消拖曳。"),
     "Moved the mask on frame {frame}. Other frames and regions are kept. Undo is available; Save keeps the move.": (
         "프레임 {frame}의 마스크를 이동했습니다. 다른 프레임과 영역은 유지됩니다. 실행 취소가 가능하며 저장하면 유지됩니다.",
         "已移动第 {frame} 帧的蒙版，保留其他帧和区域。可以撤销，保存后保留移动结果。",
@@ -271,10 +303,10 @@ _STRINGS = {
     "Painted frame": ("칠한 프레임", "涂抹帧", "塗抹影格"),
     "Previous frame: Left or A": ("이전 프레임: 왼쪽 화살표 또는 A", "上一帧：左箭头或 A", "上一影格：左箭頭或 A"),
     "Next frame: Right or D": ("다음 프레임: 오른쪽 화살표 또는 D", "下一帧：右箭头或 D", "下一影格：右箭頭或 D"),
-    "Brush diameter in source pixels. Paint/erase changes only the current frame and preserves the detector mask elsewhere. Right-click temporarily erases.": (
-        "원본 픽셀 단위 지름입니다. 현재 프레임만 칠하거나 지우며 다른 프레임의 감지 마스크는 유지합니다. 우클릭하면 임시로 지웁니다.",
-        "直径以原视频像素为单位。画笔和橡皮只修改当前帧，保留其他帧的检测蒙版。按住右键可临时擦除。",
-        "直徑以原影片像素為單位。畫筆和橡皮只修改目前影格，保留其他影格的偵測遮罩。按住右鍵可暫時擦除。"),
+    "Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key.": (
+        "원본 픽셀 단위 지름입니다. 우클릭은 물체 메뉴를 열고 Alt+우클릭은 임시 지우기입니다. 애니메이션에서 칠하면 모션 키가 추가됩니다.",
+        "直径以原视频像素为单位。右键打开对象菜单；Alt+右键可临时擦除。动画启用时，涂抹会新增运动关键帧。",
+        "直徑以原影片像素為單位。右鍵開啟物件選單；Alt+右鍵可暫時擦除。動畫啟用時，塗抹會新增移動關鍵影格。"),
     "Left/Right or A/D: frame · Space: play/pause · B/E: paint/erase · [/]: brush size · Ctrl+Z/Y: undo/redo": (
         "왼쪽/오른쪽 또는 A/D: 프레임 · 스페이스: 재생/정지 · B/E: 칠하기/지우기 · [/]: 크기 · Ctrl+Z/Y: 실행 취소/다시 실행",
         "←/→ 或 A/D：逐帧 · 空格：播放/暂停 · B/E：画笔/橡皮 · [/]：笔刷大小 · Ctrl+Z/Y：撤销/重做",

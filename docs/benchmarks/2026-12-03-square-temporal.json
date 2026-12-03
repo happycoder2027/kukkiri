@@ -1,0 +1,66 @@
+{
+  "generated_tensors_only": true,
+  "simulated_restoration_only": true,
+  "device": "cuda",
+  "measured_frames_per_repeat": 40,
+  "warmup_frames": 6,
+  "repeats": 3,
+  "results": [
+    {
+      "hw": [
+        1080,
+        1080
+      ],
+      "guide_budget": 409600,
+      "guide_hw": [
+        640,
+        640
+      ],
+      "median_fps": 38.39,
+      "median_seconds": 1.0418,
+      "median_flow_s": 0.8803
+    },
+    {
+      "hw": [
+        1080,
+        1080
+      ],
+      "guide_budget": 230400,
+      "guide_hw": [
+        480,
+        480
+      ],
+      "median_fps": 72.3,
+      "median_seconds": 0.5532,
+      "median_flow_s": 0.4412
+    },
+    {
+      "hw": [
+        1080,
+        1920
+      ],
+      "guide_budget": 409600,
+      "guide_hw": [
+        360,
+        640
+      ],
+      "median_fps": 71.71,
+      "median_seconds": 0.5578,
+      "median_flow_s": 0.4385
+    },
+    {
+      "hw": [
+        1080,
+        1920
+      ],
+      "guide_budget": 230400,
+      "guide_hw": [
+        360,
+        640
+      ],
+      "median_fps": 71.3,
+      "median_seconds": 0.561,
+      "median_flow_s": 0.4413
+    }
+  ]
+}

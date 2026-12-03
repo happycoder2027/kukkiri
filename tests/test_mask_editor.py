@@ -267,6 +267,158 @@ def test_move_preview_escape_and_click_without_drag_do_not_change_masks(dialog):
     assert dialog.project==before and not dialog.undo_stack
 
 
+def test_motion_keys_interpolate_drag_and_resize_and_allow_inbetween_edits(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from kukkiri.mask_motion import pose
+    add_segmented_region(dialog)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_K)
+    assert dialog.tool.currentData()=="transform"
+    assert set(dialog._region()["motion_keys"])=={"0"}
+    dialog.timeline.setValue(4)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_K)
+    r=dialog._region()
+    first=pose(r,0)[0]
+    a=move_point(dialog,(.25,.47)); b=move_point(dialog,(.5,.595))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=a)
+    QTest.mouseMove(dialog.canvas,b); QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=b)
+    end=masks.region_at(r,4,(64,96)).box
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(end[2]/96,end[3]/64)))
+    dest=move_point(dialog,((end[2]+10)/96,(end[3]+8)/64))
+    QTest.mouseMove(dialog.canvas,dest); QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=dest)
+    last=pose(r,4)[0]
+    assert last[0]>first[0] and last[2]-last[0]>first[2]-first[0]
+    mid=pose(r,2)[0]
+    np.testing.assert_allclose(mid,(np.asarray(first)+last)/2)
+    dialog.timeline.setValue(2)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    box=masks.region_at(r,2,(64,96)).box
+    center=((box[0]+box[2])/192,(box[1]+box[3])/128)
+    a=move_point(dialog,center); b=move_point(dialog,(center[0]+.04,center[1]))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=a)
+    QTest.mouseMove(dialog.canvas,b); QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=b)
+    assert set(r["motion_keys"])=={"0","2","4"}
+    dialog._undo(); assert set(dialog._region()["motion_keys"])=={"0","4"}
+    dialog._redo(); dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    assert set(saved["regions"][0]["motion_keys"])=={"0","2","4"}
+
+
+def test_select_jump_then_k_creates_two_keys_even_when_target_was_missing(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    r,_=add_segmented_region(dialog)
+    r["end"]=0; r["samples"]={"0":r["samples"]["0"]}
+    dialog.timeline.setValue(4)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_K)
+    assert set(dialog._region()["motion_keys"])=={"0","4"}
+    assert all(masks.region_at(dialog._region(),fi,(64,96)) is not None for fi in range(5))
+    dialog.motion_clear.click()
+    assert not dialog._region().get("motion_keys") and dialog._region()["end"]==0
+
+
+def test_delete_key_removes_named_object_parts_but_keeps_text_editing(dialog):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    auto,_=add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    obj=dialog._region()
+    part=copy.deepcopy(obj); part.update(id="object-second-part",start=3,end=5)
+    dialog.project["regions"].append(part); dialog._list()
+    dialog.object_rename.setText("AB"); dialog.object_rename.setCursorPosition(1)
+    QTest.keyClick(dialog.object_rename,Qt.Key.Key_Delete)
+    assert dialog.object_rename.text()=="A" and len(dialog.project["regions"])==3
+    before=copy.deepcopy(dialog.project)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_Delete)
+    assert dialog.project["regions"]==[auto]
+    dialog._undo(); assert dialog.project==before
+
+
+def test_rename_updates_all_object_parts_without_changing_masks_and_is_undoable(dialog):
+    import copy
+    add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    r=dialog._region(); before=copy.deepcopy(dialog.project)
+    oid=r["object_id"]; original=masks.region_at(r,0,(64,96)).mask.copy()
+    dialog.object_rename.setText("Moving A"); dialog.object_rename_button.click()
+    assert dialog._region()["object_id"]==oid and dialog._region()["object_name"]=="Moving A"
+    np.testing.assert_array_equal(masks.region_at(dialog._region(),0,(64,96)).mask,original)
+    dialog._undo(); assert dialog.project==before
+
+
+@pytest.mark.parametrize("surface",["canvas","list"])
+def test_rightclick_menu_deletes_selected_object_from_either_surface(dialog,surface):
+    from PySide6.QtCore import Qt,QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    auto,_=add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    errors=[]
+    def choose():
+        menu=QApplication.activePopupWidget()
+        try:
+            assert isinstance(menu,editor.QMenu)
+            texts=[a.text() for a in menu.actions()]
+            assert editor.tr("Rename object") in texts
+            next(a for a in menu.actions() if a.text()==editor.tr("Delete object / region (Delete)")).trigger()
+        except Exception as error: errors.append(error)
+        finally:
+            if menu is not None: menu.close()
+    QTimer.singleShot(0,choose)
+    if surface=="canvas":
+        QTest.mouseClick(dialog.canvas,Qt.MouseButton.RightButton,pos=move_point(dialog,(.25,.47)))
+    else:
+        item=dialog.regions.currentItem()
+        dialog._list_menu(dialog.regions.visualItemRect(item).center())
+    assert dialog.project["regions"]==[auto]
+    assert not errors
+
+
+def test_unfocused_input_wheel_scrolls_panel_without_changing_value(dialog):
+    from PySide6.QtCore import QPoint,QPointF,Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication,QScrollArea
+    add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    field=dialog.object_gap; scroll=dialog.findChild(QScrollArea)
+    dialog.canvas.setFocus(); QApplication.processEvents()
+    bar=scroll.verticalScrollBar(); bar.setValue(0)
+    value=field.value()
+    def wheel():
+        event=QWheelEvent(QPointF(5,5),QPointF(field.mapToGlobal(QPoint(5,5))),QPoint(),QPoint(0,-120),
+                          Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.NoScrollPhase,False)
+        QApplication.sendEvent(field,event)
+    wheel()
+    assert field.value()==value and bar.value()>0
+    field.setFocus(Qt.FocusReason.MouseFocusReason); QApplication.processEvents()
+    assert field.hasFocus()
+    wheel(); assert field.value()!=value
+
+
+def test_alt_rightclick_temporarily_erases_without_opening_object_menu(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    r,_=add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    dialog.brush_size.setValue(6)
+    position=move_point(dialog,(.25,30/64))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.RightButton,Qt.KeyboardModifier.AltModifier,pos=position)
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.RightButton,Qt.KeyboardModifier.AltModifier,pos=position)
+    assert not masks.region_at(r,0,(64,96)).mask[30,24]
+
+
+def test_delete_in_motion_key_list_removes_key_instead_of_object(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    add_segmented_region(dialog)
+    dialog.motion_add.click(); dialog.timeline.setValue(4); dialog.motion_add.click()
+    item=next(dialog.keys.item(i) for i in range(dialog.keys.count()) if dialog.keys.item(i).data(Qt.ItemDataRole.UserRole)==4)
+    dialog.keys.setCurrentItem(item)
+    QTest.keyClick(dialog.keys,Qt.Key.Key_Delete)
+    assert len(dialog.project["regions"])==1 and set(dialog._region()["motion_keys"])=={"0"}
+
+
 def test_named_object_redrawing_stays_on_same_identity_above_detector_mask(dialog):
     auto,_=add_segmented_region(dialog)
     dialog.object_name.setText("Object A")

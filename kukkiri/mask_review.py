@@ -106,6 +106,9 @@ def validate(project: dict, src: Path | None = None) -> None:
                 or not 0 <= r["start"] <= r["end"] < project["frames"]):
             raise ValueError("Invalid region ID or frame range")
         ids.add(r["id"])
+        if "motion_keys" in r:
+            from kukkiri.mask_motion import validate as validate_motion
+            validate_motion(r,project["frames"])
         if r.get("object_track"):
             if (not isinstance(r.get("object_id"),str) or not r["object_id"]
                     or not isinstance(r.get("object_name"),str) or not r["object_name"].strip()
@@ -315,6 +318,10 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
 
     if not region["start"] <= frame <= region["end"]:
         return None
+    if region.get("motion_keys"):
+        from kukkiri import mask_motion
+        if mask_motion.active(region,frame):
+            return mask_motion.detection(region,frame,hw)
     h, w = hw
     erase_mask = None
     edit = region.get("brushes", {}).get(str(frame), {})

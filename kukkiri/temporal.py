@@ -4,17 +4,19 @@ from __future__ import annotations
 from collections import OrderedDict
 import math
 import logging
+import time
 
 import cv2
 import numpy as np
 
 
 class TemporalStabilizer:
-    def __init__(self, strength, *, max_history_bytes=128 * 2**20):
+    def __init__(self, strength, *, max_history_bytes=128 * 2**20, max_guide_pixels=640*360):
         if not math.isfinite(strength) or not 0 <= strength <= .9:
             raise ValueError("temporal smoothing must be between 0 and 0.9")
         self.strength = strength
         self.max_history_bytes = max_history_bytes
+        self.max_guide_pixels=max_guide_pixels
         self.history = OrderedDict()
         self.history_bytes = 0
         self.object_limits,self.object_boxes={},{}
@@ -51,7 +53,7 @@ class TemporalStabilizer:
         import torch
         h, w = frame.shape[:2]
         if self.indices is None or self.hw != (h, w):
-            scale = min(1., 640 / max(h, w))
+            scale = min(1., 640 / max(h, w),math.sqrt(self.max_guide_pixels/(h*w)))
             gh, gw = max(12, round(h * scale)), max(12, round(w * scale))
             self.indices = (np.rint(np.linspace(0, h - 1, gh)).astype(np.int64),
                             np.rint(np.linspace(0, w - 1, gw)).astype(np.int64))
@@ -82,7 +84,10 @@ class TemporalStabilizer:
         if self.fi is None or fi != self.fi + 1 or hw != self.hw:
             self.clear()
         previous = self.gray
+        started=time.perf_counter()
         gray = self._guide(original)
+        self.stats["guide_s"]=round(self.stats.get("guide_s",0.)+time.perf_counter()-started,6)
+        self.stats["guide_hw"]=list(gray.shape)
         if previous is not None:
             a, b = (np.bincount(g.ravel() // 8, minlength=32) for g in (previous, gray))
             if (np.abs(a - b).sum() / (2 * gray.size) > .45
@@ -101,6 +106,7 @@ class TemporalStabilizer:
         import torch
         if str(device) in self.fields:
             return self.fields[str(device)]
+        started=time.perf_counter()
         if self.flow is None:
             self.flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
         a, b = self.previous_gray, self.gray
@@ -120,6 +126,7 @@ class TemporalStabilizer:
         field = np.concatenate((backward, confidence[..., None]), -1)
         result = torch.from_numpy(field).to(device).permute(2, 0, 1)[None]
         self.fields[str(device)] = result
+        self.stats["flow_s"]=round(self.stats.get("flow_s",0.)+time.perf_counter()-started,6)
         return result
 
     def apply(self, key, crop, alpha, rect):

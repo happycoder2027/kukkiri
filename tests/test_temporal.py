@@ -85,6 +85,27 @@ def test_local_disappearance_rejects_old_restoration():
     assert float(result[:,10:30,10:30].max()) < 45
 
 
+@pytest.mark.parametrize("budget",[640*640,640*360])
+def test_square_guide_keeps_motion_alignment_while_bounding_work(budget):
+    import cv2
+    rng=np.random.default_rng(881)
+    texture=cv2.resize(rng.integers(60,190,(8,8,3),dtype=np.uint8),(80,80),interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    t=TemporalStabilizer(.6,max_guide_pixels=budget)
+    errors=[]
+    for fi in range(8):
+        frame=np.full((1080,1080,3),30,np.uint8)
+        x=200+fi*6
+        frame[300:380,x:x+80]=texture.astype(np.uint8)
+        t.begin_frame(fi,frame)
+        current=torch.from_numpy(texture+(20 if fi%2 else -20)).permute(2,0,1)
+        out=t.apply(1,current,torch.ones((1,80,80)),(x,300,x+80,380))
+        if fi>=3: errors.append(float((out.permute(1,2,0)[15:-15,15:-15]-torch.from_numpy(texture)[15:-15,15:-15]).abs().mean()))
+    assert np.mean(errors)<15
+    assert t.gray.size<=budget
+    if budget==640*360: assert t.gray.shape==(480,480)
+    assert t.stats["flow_s"]>0
+
+
 def test_history_memory_is_bounded_and_completed_tracks_can_be_released():
     t = TemporalStabilizer(.6, max_history_bytes=40*40*4*4)
     t.begin_frame(0,guide())

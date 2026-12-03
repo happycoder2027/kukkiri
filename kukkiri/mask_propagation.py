@@ -20,6 +20,7 @@ class PropagationCancelled(ValueError):
 def manual_frames(region):
     """Generated results are never anchors unless the user edits them again."""
     return sorted({k["frame"] for k in region.get("keyframes", [])}
+                  | set(map(int,region.get("motion_keys",{})))
                   | set(map(int, region.get("frame_shapes", {})))
                   | {int(f) for f, b in region.get("brushes", {}).items() if not b.get("propagated")})
 
@@ -111,6 +112,8 @@ def propagate(src, project, region_id, first, stop, *, anchor_frame=None, progre
     original = next((r for r in project["regions"] if r["id"] == region_id), None)
     if original is None:
         raise ValueError("Select a region to propagate")
+    if original.get("motion_keys"):
+        raise ValueError("Use motion keys for this animation; remove animation before optical-flow tracking.")
     protected = set(manual_frames(original))
     if original.get("object_track"):
         from kukkiri.mask_objects import hidden

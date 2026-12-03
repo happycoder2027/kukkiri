@@ -261,6 +261,19 @@ other frames/regions stay intact. The preview follows the cursor and stops at th
 the mask inside. Release to apply, **Esc** to cancel the drag, or **Undo** to reverse it. Save keeps the
 move. Use F, Shift+F or motion tracking afterward to carry the adjusted mask to other frames.
 
+For gradual position/size animation, press **K** on the selected mask, jump to another frame and press
+**K** again. **M** moves the endpoint; **T** resizes it using its corner handles. The intervening frames
+interpolate automatically. Moving, resizing or painting an intermediate frame adds a key there; its
+neighbours update too. The keyframe list supports seeking/deleting keys, Undo/Redo and Save/reopen.
+This works with automatic, merged and named-object masks, including missed detector frames. See
+[motion-key workflow and generated tests](docs/mask-motion.md).
+
+**Delete** removes the active region or named object, with Undo available. Right-click the canvas or
+region list for Delete/Rename. Named objects also have an **Object name / 对象名称** field and
+**Rename object / 重命名对象** button. Right-click in brush mode opens the menu; **Alt+right-click**
+temporarily erases. Unfocused numeric inputs and dropdowns now scroll their parent panel instead of
+changing value on hover. Click/focus the input before adjusting it with the wheel.
+
 **F / Carry edit forward** carries the selected region forward. You can select an **unedited automatic
 detection**, press **D** to step forward, then press **F** to copy its complete mask onto the displayed
 frame. Pressing F while still on the source frame copies to the next frame and moves there. Repeated F
@@ -366,7 +379,7 @@ are not predictions from the mosaic detector. A separate tracked project and num
 are also saved. See [tracking validation](docs/mask-propagation.md).
 
 Paint and erase edit the actual segmentation, preserving its irregular outline instead of replacing it
-with a rectangle. Select a region, choose **Paint mask / 画笔** or **Erase mask / 橡皮**, and drag; right-click
+with a rectangle. Select a region, choose **Paint mask / 画笔** or **Erase mask / 橡皮**, and drag; Alt+right-click
 temporarily erases. Without a selected region, painting can create a new current-frame mask. Diameter is
 in source pixels and defaults to **65 px**. Brush edits affect only the current frame and keep the region's
 enabled/excluded state. Erasing targets current-frame coverage: if the selected track no longer covers the brush after

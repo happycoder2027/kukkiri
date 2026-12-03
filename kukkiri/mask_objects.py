@@ -153,6 +153,14 @@ def link(project, object_id, source_ids, first, stop):
     if not samples: raise ValueError("Selected regions have no masks in this review period")
     new=dict(id="object-region-"+uuid.uuid4().hex[:12],start=min(map(int,samples)),end=max(map(int,samples)),
              samples=samples,keyframes=[],enabled=True,label="manual",**_metadata(targets[0]))
+    motion_keys={}
+    for part in targets:
+        for frame,key in part.get("motion_keys",{}).items():
+            if part["start"]<=int(frame)<=part["end"]: motion_keys[frame]=key
+            else: motion_keys.setdefault(frame,key)
+    if motion_keys:
+        new["motion_keys"]=motion_keys
+        new["motion_original_range"]=[new["start"],new["end"]]
     # Materialization must not turn painted anchors into uneditable detector
     # samples. Keep their anchor status for another propagation after linking.
     for fi in sorted(set().union(*anchors.values())):
