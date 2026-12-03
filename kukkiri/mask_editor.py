@@ -481,6 +481,9 @@ class MaskReviewDialog(QDialog):
         self.forward_button = QPushButton(tr("Carry edit forward (F)"))
         self.forward_button.setToolTip(tr("Carry the last painted/erased patch or drawn shape forward. Automatic detections and other regions are kept. Advances one frame when still on the edited frame."))
         self.forward_button.clicked.connect(self._forward_edit)
+        self.backward_button = QPushButton(tr("Carry mask backward (Shift+F)"))
+        self.backward_button.setToolTip(tr("Copy the selected region's full mask to the previous frame within this review period. Other regions are kept. No motion estimation; Undo is available."))
+        self.backward_button.clicked.connect(self._backward_mask)
         self.regions = QListWidget()
         self.regions.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.regions.setMinimumHeight(110)
@@ -654,9 +657,13 @@ class MaskReviewDialog(QDialog):
         tools.addWidget(self.brush_size)
         tools.addWidget(self.undo_button)
         tools.addWidget(self.redo_button)
-        tools.addWidget(self.forward_button)
         view.addLayout(tools)
-        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Ctrl+Z/Y: undo/redo · Space: play"))
+        carry_tools=QHBoxLayout()
+        carry_tools.addStretch()
+        carry_tools.addWidget(self.backward_button)
+        carry_tools.addWidget(self.forward_button)
+        view.addLayout(carry_tools)
+        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play"))
         keyboard_help.setWordWrap(True)
         view.addWidget(keyboard_help)
         brush_help = QLabel(tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
@@ -1118,6 +1125,9 @@ class MaskReviewDialog(QDialog):
             else:
                 self._undo()
             return True
+        if key==Qt.Key.Key_F and modifiers==Qt.KeyboardModifier.ShiftModifier:
+            self._backward_mask()
+            return True
         if modifiers != Qt.KeyboardModifier.NoModifier:
             return False
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
@@ -1194,6 +1204,37 @@ class MaskReviewDialog(QDialog):
         self._refresh()
         self.status.setText(tr("Edited {region} on frame {frame}. Undo is available; Save keeps the change.",
                                region=region["id"], frame=stroke["frame"]))
+
+    def _backward_mask(self):
+        if self._busy(): return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        if self.fi<=self.first_frame:
+            self.status.setText(tr("Already at the first frame of this review period"))
+            return
+        region=self._object_region() if self.object_edit.isChecked() else self._region()
+        detection=(self.canvas._display_detection(region,self.frame.shape[:2]) if region is not None else None)
+        if detection is None:
+            self.status.setText(tr("Select a region with a mask on this frame before copying backward"))
+            return
+        target=self.fi-1
+        shape=masks.brush_shape(self.frame.shape[:2])
+        add=cv2.resize(detection.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST)
+        erase=(np.zeros_like(add) if detection.erase_mask is None else
+               cv2.resize(detection.erase_mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
+        self._remember()
+        region.get("frame_shapes",{}).pop(str(target),None)
+        masks.set_brush(region,target,add,erase)
+        region["brushes"][str(target)]["replace_base"]=True
+        if region.get("object_track"):
+            from kukkiri.mask_objects import set_hidden
+            set_hidden(self.project,region["object_id"],target,target+1,False)
+        self.current_id,self.last_edit,self.dirty=region["id"],(region["id"],target),True
+        self.timeline.setValue(target)
+        self._list()
+        self._refresh()
+        self.canvas.setFocus()
+        self.status.setText(tr("Selected mask copied to frame {frame}. Adjust for motion; Undo is available.",frame=target))
 
     def _forward_edit(self):
         if self._busy():

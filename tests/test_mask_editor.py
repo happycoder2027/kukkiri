@@ -712,6 +712,72 @@ def test_requested_shortcuts_and_forward_copy_only_manual_edits(dialog):
     assert len(reopened["regions"][0]["samples"]) == 6
 
 
+def test_backward_shortcut_copies_unedited_detection_to_missing_first_frame_and_persists(dialog):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,original=add_segmented_region(dialog)
+    region["start"]=1
+    del region["samples"]["0"]
+    other=masks.add_region(dialog.project,0,[[.8,.1],[.9,.1],[.9,.2],[.8,.2]])
+    other_before=copy.deepcopy(other)
+    dialog._list()
+    dialog._select_id(region["id"])
+    dialog.timeline.setValue(1)
+    before=copy.deepcopy(dialog.project)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F,Qt.KeyboardModifier.ShiftModifier)
+    assert dialog.fi==0 and dialog.current_id==region["id"]
+    np.testing.assert_array_equal(masks.region_at(region,0,(64,96)).mask,original)
+    assert other==other_before
+    assert region["samples"]==before["regions"][0]["samples"]
+    dialog._undo()
+    assert dialog.project==before
+    dialog._redo()
+    assert masks.region_at(dialog._region(),0,(64,96)) is not None
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    np.testing.assert_array_equal(masks.region_at(saved["regions"][0],0,(64,96)).mask,original)
+
+
+def test_backward_copy_keeps_erasures_and_selected_object_identity(dialog):
+    from kukkiri import mask_objects
+    auto,_=add_segmented_region(dialog)
+    obj=mask_objects.create(dialog.project,"A",0,6,[auto["id"]])
+    mask_objects.set_hidden(dialog.project,obj["object_id"],0,1,True)
+    dialog.current_id=obj["id"]
+    dialog._list(); dialog.timeline.setValue(1)
+    dialog.object_edit.setChecked(True)
+    add,erase=masks.brush_layers(obj,1,(64,96))
+    erase[25:30,22:27]=1
+    masks.set_brush(obj,1,add,erase)
+    before=masks.region_at(obj,1,(64,96))
+    dialog.backward_button.click()
+    after=masks.region_at(obj,0,(64,96))
+    assert dialog.fi==0 and dialog._region()["object_id"]==obj["object_id"]
+    assert not mask_objects.hidden(obj,0)
+    np.testing.assert_array_equal(after.mask,before.mask)
+    np.testing.assert_array_equal(after.erase_mask,before.erase_mask)
+
+
+def test_backward_copy_repeats_until_review_start_and_requires_current_mask(section_dialog):
+    d=section_dialog
+    d.timeline.setValue(4)
+    d._edited([[.2,.2],[.4,.2],[.4,.6],[.2,.6]])
+    identity=d.current_id
+    d.backward_button.click()
+    assert d.fi==3 and d.current_id==identity
+    d.backward_button.click()
+    assert d.fi==2
+    count=len(d.undo_stack)
+    d.backward_button.click()
+    assert d.fi==2 and len(d.undo_stack)==count
+    assert masks.region_at(d._region(),1,(64,96)) is None
+    d._new()
+    d.timeline.setValue(3)
+    d.backward_button.click()
+    assert d.fi==3 and len(d.undo_stack)==count
+
+
 def test_forward_after_navigation_targets_current_frame_and_stops_at_period_end(section_dialog):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest

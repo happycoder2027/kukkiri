@@ -260,6 +260,13 @@ Press F repeatedly to extend a correction, adjusting it with the brush as the ob
 estimate motion. Each carry is undoable. Brush corrections are copied without the previous frame's
 automatic masks.
 
+**Shift+F / Carry mask backward / 复制蒙版到上一帧** copies the selected region's **complete mask** onto
+the preceding frame and moves there. It also works on an unedited detector mask: select a good detection
+on frame 1, then press Shift+F to cover a missed frame 0. Repeat to carry it farther backward within the
+review period. Other regions are preserved, named objects retain their identity, and each copy is undoable.
+This is a static copy; adjust for movement with the brush. Save to keep it. For motion-aware backward
+tracking over a longer interval, use **Track corrections forward / backward** with a manually edited anchor.
+
 For motion-aware propagation, use **Track manual corrections / 跟踪手动修正**:
 
 1. Select a region and paint/erase its mask on a few frames. Keep the same region selected when making
