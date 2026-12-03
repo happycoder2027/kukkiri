@@ -262,7 +262,9 @@ automatic masks.
 
 **Shift+F / Carry mask backward / 复制蒙版到上一帧** copies the selected region's **complete mask** onto
 the preceding frame and moves there. It also works on an unedited detector mask: select a good detection
-on frame 1, then press Shift+F to cover a missed frame 0. Repeat to carry it farther backward within the
+on frame 1, then press Shift+F to cover a missed frame 0. If you first step or seek to an earlier frame,
+Shift+F applies the selected region's last visible mask to **the displayed frame**, including frame 0,
+without stepping past it. The status names both source and destination frames. Repeat to carry it farther backward within the
 review period. Other regions are preserved, named objects retain their identity, and each copy is undoable.
 This is a static copy; adjust for movement with the brush. Save to keep it. For motion-aware backward
 tracking over a longer interval, use **Track corrections forward / backward** with a manually edited anchor.

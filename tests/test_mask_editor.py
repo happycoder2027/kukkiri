@@ -739,6 +739,64 @@ def test_backward_shortcut_copies_unedited_detection_to_missing_first_frame_and_
     np.testing.assert_array_equal(masks.region_at(saved["regions"][0],0,(64,96)).mask,original)
 
 
+@pytest.mark.parametrize("target_has_detection",[False,True])
+def test_backward_copy_after_stepping_targets_displayed_first_frame(dialog,target_has_detection):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,_=add_segmented_region(dialog)
+    source=np.zeros((64,96),bool); source[8:18,55:70]=True
+    region["samples"]["1"]={"box":[55/96,8/64,70/96,18/64],"mask":masks.pack_mask(source)}
+    if not target_has_detection:
+        region["start"]=1
+        del region["samples"]["0"]
+    dialog.timeline.setValue(1)
+    dialog._select_id(region["id"])
+    before=copy.deepcopy(dialog.project)
+    dialog._step_frame(-1)
+    assert dialog.fi==0
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F,Qt.KeyboardModifier.ShiftModifier)
+    assert dialog.fi==0 and len(dialog.undo_stack)==1
+    np.testing.assert_array_equal(masks.region_at(region,0,(64,96)).mask,source)
+    assert region["samples"]==before["regions"][0]["samples"]
+    assert "1" in dialog.status.text() and "0" in dialog.status.text()
+    dialog._undo()
+    assert dialog.project==before
+    dialog._redo()
+    np.testing.assert_array_equal(masks.region_at(dialog._region(),0,(64,96)).mask,source)
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    np.testing.assert_array_equal(masks.region_at(saved["regions"][0],0,(64,96)).mask,source)
+
+
+def test_backward_copy_after_seeking_multiple_missing_frames_then_repeats(dialog):
+    region,original=add_segmented_region(dialog)
+    region["start"]=3
+    for fi in range(3): del region["samples"][str(fi)]
+    dialog.timeline.setValue(3)
+    dialog._select_id(region["id"])
+    dialog.timeline.setValue(1)
+    dialog.backward_button.click()
+    assert dialog.fi==1 and masks.region_at(region,2,(64,96)) is None
+    np.testing.assert_array_equal(masks.region_at(region,1,(64,96)).mask,original)
+    dialog.backward_button.click()
+    assert dialog.fi==0 and len(dialog.undo_stack)==2
+    np.testing.assert_array_equal(masks.region_at(region,0,(64,96)).mask,original)
+
+
+def test_backward_copy_never_uses_another_selected_regions_navigation_source(dialog):
+    import copy
+    region,_=add_segmented_region(dialog)
+    dialog.timeline.setValue(2)
+    dialog._select_id(region["id"])
+    dialog._step_frame(-1)
+    other=masks.add_region(dialog.project,4,[[.7,.2],[.8,.2],[.8,.4],[.7,.4]])
+    dialog._list(); dialog._select_id(other["id"])
+    before=copy.deepcopy(dialog.project)
+    dialog.backward_button.click()
+    assert dialog.fi==1 and dialog.project==before and not dialog.undo_stack
+
+
 def test_backward_copy_keeps_erasures_and_selected_object_identity(dialog):
     from kukkiri import mask_objects
     auto,_=add_segmented_region(dialog)
@@ -751,6 +809,8 @@ def test_backward_copy_keeps_erasures_and_selected_object_identity(dialog):
     erase[25:30,22:27]=1
     masks.set_brush(obj,1,add,erase)
     before=masks.region_at(obj,1,(64,96))
+    dialog._step_frame(-1)
+    assert dialog.fi==0
     dialog.backward_button.click()
     after=masks.region_at(obj,0,(64,96))
     assert dialog.fi==0 and dialog._region()["object_id"]==obj["object_id"]

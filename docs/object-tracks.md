@@ -28,6 +28,8 @@ Per-frame foreground-order changes and automatic semantic segmentation are not i
 **F** carries the current object mask forward without motion estimation. **Shift+F / Carry mask backward**
 copies the selected object's mask to the preceding frame and moves there, retaining its identity. It also
 works on an unedited ordinary detection, so you can fill a missed first frame from the next good frame.
+If you select a mask and then navigate to an earlier frame, Shift+F applies its last visible mask to that
+displayed frame instead. This works at the first review frame too; it does not skip the displayed target.
 Repeat to continue backward within the review period; Undo reverses each copy. **Track corrections forward / backward**
 propagates the whole named-object mask with existing CPU optical flow, replacing inherited detector blobs.
 Explicit manual anchors are protected; unreliable motion, known cuts and hidden intervals stop propagation.

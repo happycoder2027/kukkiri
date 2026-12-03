@@ -188,16 +188,16 @@ _STRINGS = {
         "A/D 或方向键：逐帧 · S/R：选择/矩形 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Shift+F：复制蒙版到上一帧 · Ctrl+Z/Y：撤销/重做 · 空格：播放",
         "A/D 或方向鍵：逐影格 · S/R：選取/矩形 · B/E：畫筆/橡皮 · C/V 或 [/]：筆刷大小 · F：沿用編輯 · Shift+F：複製遮罩至上一影格 · Ctrl+Z/Y：復原/重做 · 空白鍵：播放"),
     "Carry mask backward (Shift+F)": ("이전 프레임에 마스크 복사 (Shift+F)", "复制蒙版到上一帧（Shift+F）", "複製遮罩至上一影格（Shift+F）"),
-    "Copy the selected region's full mask to the previous frame within this review period. Other regions are kept. No motion estimation; Undo is available.": (
-        "검토 구간 내 이전 프레임에 선택 영역의 전체 마스크를 복사합니다. 다른 영역은 유지됩니다. 움직임을 추정하지 않으며 실행 취소할 수 있습니다.",
-        "将所选区域的完整蒙版复制到检查时段内的上一帧，保留其他区域。不估计运动，支持撤销。",
-        "將所選區域的完整遮罩複製至檢查時段內的上一影格，保留其他區域。不估計移動，支援復原。"),
+    "Copy the selected mask backward. After navigating to an earlier frame, apply the last visible selected mask here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available.": (
+        "선택 마스크를 이전으로 복사합니다. 앞 프레임으로 이동한 뒤에는 마지막으로 보인 선택 마스크를 현재 프레임에 적용하고, 아니면 한 프레임 뒤로 이동합니다. 다른 영역은 유지됩니다. 움직임을 추정하지 않으며 실행 취소할 수 있습니다.",
+        "向前一帧复制所选蒙版。若已切换到更早的帧，则将上次可见的所选蒙版应用到当前帧；否则后退一帧。保留其他区域。不估计运动，支持撤销。",
+        "向前一影格複製所選遮罩。若已切換至較早的影格，則將上次可見的所選遮罩套用至目前影格；否則後退一影格。保留其他區域。不估計移動，支援復原。"),
     "Already at the first frame of this review period": ("이미 검토 구간의 첫 프레임입니다", "已到达当前检查时段的第一帧", "已到達目前檢查時段的第一影格"),
     "Select a region with a mask on this frame before copying backward": ("이 프레임에 마스크가 있는 영역을 먼저 선택하세요", "请先选择在当前帧有蒙版的区域，再向前一帧复制", "請先選取目前影格有遮罩的區域，再複製至前一影格"),
-    "Selected mask copied to frame {frame}. Adjust for motion; Undo is available.": (
-        "선택 마스크를 프레임 {frame}에 복사했습니다. 움직임에 맞춰 조정하세요. 실행 취소할 수 있습니다.",
-        "已将所选蒙版复制到第 {frame} 帧。请按运动调整，支持撤销。",
-        "已將所選遮罩複製至第 {frame} 影格。請依移動調整，支援復原。"),
+    "Mask from frame {source} copied to frame {frame}. Adjust for motion; Undo is available.": (
+        "프레임 {source}의 마스크를 프레임 {frame}에 복사했습니다. 움직임에 맞춰 조정하세요. 실행 취소할 수 있습니다.",
+        "已将第 {source} 帧的蒙版复制到第 {frame} 帧。请按运动调整，支持撤销。",
+        "已將第 {source} 影格的遮罩複製至第 {frame} 影格。請依移動調整，支援復原。"),
     "Paint, erase or draw a component before carrying it forward": (
         "먼저 칠하거나 지우거나 도형을 그리세요", "请先涂抹、擦除或绘制一个组件，再沿用编辑", "請先塗抹、擦除或繪製一個元件，再沿用編輯"),
     "Manual edit carried to frame {frame}; automatic detections kept.": (
