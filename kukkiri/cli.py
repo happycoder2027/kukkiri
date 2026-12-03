@@ -59,6 +59,17 @@ def _confidence(text: str) -> float:
     raise argparse.ArgumentTypeError("confidence must be greater than 0 and at most 1")
 
 
+def _temporal_strength(text: str) -> float:
+    import math
+    try:
+        value = float(text)
+        if math.isfinite(value) and 0 <= value <= .9:
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("temporal smoothing must be between 0 and 0.9")
+
+
 def _seconds(text: str) -> float:
     total = 0.0
     for part in text.split(":"):
@@ -466,6 +477,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          gap=getattr(args, "gap", 6), min_length=getattr(args, "min_track_length", 2),
                          mask_padding=getattr(args, "mask_padding", 0),
+                         temporal_smoothing=getattr(args, "temporal_smoothing", 0.),
                          ltx_compile=not getattr(args, "no_ltx_compile", False),
                          mask_review=getattr(args, "_mask_review", None),
                          review_offset_s=section[0] if section else 0.,
@@ -755,6 +767,9 @@ def main(argv: list[str] | None = None) -> None:
                    help="extra mask expansion at processing resolution (0-256, default: 0); "
                    "covers mosaic edges but may redraw surrounding detail")
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
+    r.add_argument("--temporal-smoothing", type=_temporal_strength, default=0., metavar="WEIGHT",
+                   help="motion-aligned influence of the previous restoration (0-0.9, default: off); "
+                   "try 0.4 to reduce texture flicker; higher values may soften detail and add processing time")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)

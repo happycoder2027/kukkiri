@@ -151,6 +151,8 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
     ident = {"source": str(Path(src).resolve()), "size": st.st_size, "mtime": int(st.st_mtime), "config": asdict(cfg),
              "threshold": threshold, "weights": str(Path(weights_dir).resolve()), "section": section,
              "kukkiri": __version__}
+    if not ident["config"].get("temporal_smoothing"):
+        ident["config"].pop("temporal_smoothing", None)  # Keep pre-feature, smoothing-off jobs resumable.
     return json.loads(json.dumps(ident))
 
 

@@ -1,0 +1,172 @@
+"""Optional motion-compensated blending of consecutive restored region frames."""
+from __future__ import annotations
+
+from collections import OrderedDict
+import math
+import logging
+
+import cv2
+import numpy as np
+
+
+class TemporalStabilizer:
+    def __init__(self, strength, *, max_history_bytes=128 * 2**20):
+        if not math.isfinite(strength) or not 0 <= strength <= .9:
+            raise ValueError("temporal smoothing must be between 0 and 0.9")
+        self.strength = strength
+        self.max_history_bytes = max_history_bytes
+        self.history = OrderedDict()
+        self.history_bytes = 0
+        self.fi = self.hw = self.gray = self.previous_gray = None
+        self.indices = self.flow = None
+        self.fields = {}
+        self.stats = {"blended_region_frames": 0, "scene_resets": 0, "history_drops": 0}
+
+    def _disable(self, error):
+        self.clear()
+        self.strength = 0.
+        self.stats["disabled_after_error"] = True
+        logging.getLogger(__name__).warning("Temporal smoothing disabled; continuing with current restorations: %s", error)
+
+    def clear(self):
+        self.history.clear()
+        self.history_bytes = 0
+        self.fi = self.gray = self.previous_gray = None
+        self.fields.clear()
+
+    def forget(self, key):
+        old = self.history.pop(key, None)
+        if old is not None:
+            self.history_bytes -= old[2].numel() * old[2].element_size()
+
+    def _guide(self, frame):
+        import torch
+        h, w = frame.shape[:2]
+        if self.indices is None or self.hw != (h, w):
+            scale = min(1., 640 / max(h, w))
+            gh, gw = max(12, round(h * scale)), max(12, round(w * scale))
+            self.indices = (np.rint(np.linspace(0, h - 1, gh)).astype(np.int64),
+                            np.rint(np.linspace(0, w - 1, gw)).astype(np.int64))
+        iy, ix = self.indices
+        if isinstance(frame, torch.Tensor):
+            if frame.device.type == "cpu":
+                frame = frame.detach().numpy()
+            else:
+                # Download only a small source guide, never a restored/full-size
+                # frame. Gather before converting to float to bound GPU scratch.
+                ty, tx = (torch.as_tensor(i, device=frame.device) for i in (iy, ix))
+                small = frame[ty[:, None], tx[None, :]].float()
+                gray = (small * small.new_tensor([.114, .587, .299])).sum(-1)
+                return gray.round().clamp(0, 255).to(torch.uint8).cpu().numpy()
+        return cv2.cvtColor(np.ascontiguousarray(frame[iy[:, None], ix[None, :]]), cv2.COLOR_BGR2GRAY)
+
+    def begin_frame(self, fi, original):
+        import torch
+        try:
+            self._begin_frame(fi, original)
+        except (torch.OutOfMemoryError, cv2.error) as error:
+            self._disable(error)
+
+    def _begin_frame(self, fi, original):
+        if not self.strength:
+            return
+        hw = tuple(original.shape[:2])
+        if self.fi is None or fi != self.fi + 1 or hw != self.hw:
+            self.clear()
+        previous = self.gray
+        gray = self._guide(original)
+        if previous is not None:
+            a, b = (np.bincount(g.ravel() // 8, minlength=32) for g in (previous, gray))
+            if (np.abs(a - b).sum() / (2 * gray.size) > .45
+                    and np.abs(previous.astype(np.float32) - gray).mean() > 51):
+                self.clear()
+                previous = None
+                self.stats["scene_resets"] += 1
+        self.previous_gray, self.gray, self.fi, self.hw = previous, gray, fi, hw
+        self.fields.clear()
+        for key in list(self.history):
+            if self.history[key][0] != fi - 1:
+                self.forget(key)
+
+    def _field(self, device):
+        import torch
+        if str(device) in self.fields:
+            return self.fields[str(device)]
+        if self.flow is None:
+            self.flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+        a, b = self.previous_gray, self.gray
+        forward = self.flow.calc(a, b, None)
+        backward = self.flow.calc(b, a, None)
+        gh, gw = b.shape
+        yy, xx = np.mgrid[:gh, :gw].astype(np.float32)
+        mx, my = xx + backward[..., 0], yy + backward[..., 1]
+        followed = cv2.remap(forward, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        error = np.linalg.norm(backward + followed, axis=-1)
+        old = cv2.remap(a, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        appearance = np.abs(old.astype(np.float32) - b)
+        confidence = np.exp(-.5 * (error / 1.5)**2 - .5 * (appearance / 20.)**2)
+        confidence[(error > 2.5) | (appearance > 45) | (mx < 0) | (mx > gw - 1) | (my < 0) | (my > gh - 1)] = 0
+        backward[..., 0] *= (self.hw[1] - 1) / (gw - 1)
+        backward[..., 1] *= (self.hw[0] - 1) / (gh - 1)
+        field = np.concatenate((backward, confidence[..., None]), -1)
+        result = torch.from_numpy(field).to(device).permute(2, 0, 1)[None]
+        self.fields[str(device)] = result
+        return result
+
+    def apply(self, key, crop, alpha, rect):
+        """Blend before source compositing; histories never span track IDs/gaps."""
+        import torch
+        try:
+            return self._apply(key, crop, alpha, rect)
+        except (torch.OutOfMemoryError, cv2.error) as error:
+            self._disable(error)
+            return crop
+
+    def _apply(self, key, crop, alpha, rect):
+        import torch
+        import torch.nn.functional as F
+
+        if not self.strength:
+            return crop
+        previous = self.history.get(key)
+        result = crop
+        if previous is not None and previous[0] == self.fi - 1 and self.previous_gray is not None:
+            _, old_rect, data, event = previous
+            if data.device == crop.device:
+                if event is not None:
+                    torch.cuda.current_stream(crop.device).wait_event(event)
+                    data.record_stream(torch.cuda.current_stream(crop.device))
+                x0, y0, x1, y1 = rect
+                ph, pw = crop.shape[-2:]
+                ys, xs = torch.meshgrid(torch.linspace(y0, y1 - 1, ph, device=crop.device),
+                                        torch.linspace(x0, x1 - 1, pw, device=crop.device), indexing="ij")
+                global_grid = torch.stack((xs * (2 / max(1, self.hw[1] - 1)) - 1,
+                                           ys * (2 / max(1, self.hw[0] - 1)) - 1), -1)[None]
+                field = F.grid_sample(self._field(crop.device), global_grid, align_corners=True, padding_mode="zeros")[0]
+                ox0, oy0, ox1, oy1 = old_rect
+                px, py = xs + field[0], ys + field[1]
+                grid = torch.stack(((px - ox0) * (2 / max(1, ox1 - ox0 - 1)) - 1,
+                                     (py - oy0) * (2 / max(1, oy1 - oy0 - 1)) - 1), -1)[None]
+                warped = F.grid_sample(data[None], grid, align_corners=True, padding_mode="zeros")[0]
+                inside = ((px >= ox0) & (px <= ox1 - 1) & (py >= oy0) & (py <= oy1 - 1))
+                weight = self.strength * field[2:3] * inside * warped[3:4] * alpha[:1]
+                result = crop * (1 - weight) + warped[:3] * weight
+                self.stats["blended_region_frames"] += 1
+        # One frame per active region, with an aggregate bound. Oversized
+        # regions safely use the current output rather than retaining history.
+        self.forget(key)
+        needed = (crop.numel() + alpha[:1].numel()) * 4
+        if needed <= self.max_history_bytes:
+            while self.history and self.history_bytes + needed > self.max_history_bytes:
+                self.forget(next(iter(self.history)))
+                self.stats["history_drops"] += 1
+            data = torch.cat((result.detach().clamp(0, 255), alpha[:1].detach()), 0).contiguous()
+            event = None
+            if data.is_cuda:
+                event = torch.cuda.Event()
+                event.record(torch.cuda.current_stream(data.device))
+            self.history[key] = (self.fi, tuple(rect), data, event)
+            self.history_bytes += data.numel() * data.element_size()
+        else:
+            self.stats["history_drops"] += 1
+        return result

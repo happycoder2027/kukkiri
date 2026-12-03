@@ -3,6 +3,12 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Off": ("끄기", "关闭", "關閉"),
+    "Temporal smoothing": ("시간적 안정화", "时序平滑", "時序平滑"),
+    "Maximum influence of the previous restored frame after motion alignment. Try 40% to reduce texture flicker. Higher values may soften detail and add processing time. Cuts, gaps and unreliable motion reduce or reset history.": (
+        "움직임 정렬 후 이전 복원 프레임의 최대 반영 비율입니다. 질감 깜빡임을 줄이려면 40%부터 시도하세요. 높으면 디테일이 부드러워지고 처리 시간이 늘 수 있습니다. 장면 전환, 누락, 불확실한 움직임에서는 이전 결과의 반영을 줄이거나 초기화합니다.",
+        "运动对齐后上一帧修复结果的最大权重。建议先用 40% 减少纹理闪烁。过高可能使细节变软并增加耗时。遇到切镜、间断或不可靠运动时，会降低或重置历史权重。",
+        "運動對齊後上一影格修復結果的最大權重。建議先用 40% 減少紋理閃爍。過高可能使細節變軟並增加耗時。遇到切鏡、間斷或不可靠運動時，會降低或重設歷史權重。"),
     "If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask.": (
         "선택한 영역이 브러시 아래에 없으면 지우개가 현재 프레임의 마스크를 선택합니다. 마스크 바깥에서 드래그를 시작할 수 있습니다.",
         "若所选区域未覆盖笔刷，橡皮会选择当前帧笔刷下的蒙版。可以从蒙版外开始拖动擦除。",

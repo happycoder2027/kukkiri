@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import math
 import os
 import queue
 import shutil
@@ -46,11 +47,15 @@ class RemasterConfig:
     full_frame: bool = False
     codec: str = "h264"
     mask_padding: int = 0
+    temporal_smoothing: float = 0.
     ltx_compile: bool = True
     mask_review: dict | None = None
     review_offset_s: float = 0.
 
     def __post_init__(self):
+        if (not isinstance(self.temporal_smoothing, (int, float)) or isinstance(self.temporal_smoothing, bool)
+                or not math.isfinite(self.temporal_smoothing) or not 0 <= self.temporal_smoothing <= .9):
+            raise ValueError("temporal_smoothing must be between 0 and 0.9")
         if self.mask_review is not None and (self.full_frame or self.vr):
             raise ValueError("Reviewed masks cannot be combined with whole-picture mode or VR")
         for name, low, high in (("gap", 0, 120), ("min_length", 1, 30), ("mask_padding", 0, 256)):
@@ -707,7 +712,7 @@ def _remaster_once(
 
             ltx.on_stage = full_stage
             preparing("Reading frames for whole-picture restoration")
-            pstats["n_frames"] = full_frame.restore(frames, ltx, sink, on_clip=full_clip)
+            pstats["n_frames"] = full_frame.restore(frames, ltx, sink, on_clip=full_clip, temporal_smoothing=cfg.temporal_smoothing)
             touched, source, producer = range(pstats["n_frames"]), None, None
         elif getattr(restorer, "make_ltx", None) is not None:
             from kukkiri import staged
@@ -786,7 +791,7 @@ def _remaster_once(
             producer = threading.Thread(target=produce, args=(frames, source), daemon=True)
         if producer:
             producer.start()
-            touched = restore_stream(source, frames, restorer, sink, min_ahead=window)
+            touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]

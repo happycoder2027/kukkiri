@@ -148,6 +148,24 @@ detail. Gap filling requires matching detections on both sides: it does not inve
 detection or after the last, cross scene cuts, or cover regions the detector never finds. Review the result;
 these controls improve coverage but cannot guarantee that every mosaic is removed.
 
+**Temporal smoothing / 时序平滑** in Advanced controls how much the preceding restored output influences
+the current frame. It defaults to **Off**; start at **40%**, and try **60%** if texture still flickers.
+The previous patch is aligned to the current source motion before blending, with less influence at
+uncertain motion, changed appearances, new mask coverage and erased areas. This works with saved masks,
+ordinary cropped restoration and whole-picture mode; no detection rerun or extra model download is needed.
+Higher values can soften fine detail or retain incorrect texture longer, and add processing time.
+
+```powershell
+.\run-local.ps1 -Cli restore "input.mp4" --temporal-smoothing 0.4
+```
+
+The CLI weight ranges from `0` (off) to `0.9`. Known track boundaries, frame gaps and detected scene changes
+reset history. Full-image blending without motion alignment would leave trails behind moving objects;
+this option uses source-guided optical flow and blends inside each restoration mask after overlapping
+clips have been combined. Very fast motion, textureless mosaics and occlusions can still cause errors.
+See [temporal smoothing validation](docs/temporal-smoothing.md) for generated test clips, measured cost
+and limitations.
+
 For synthetic test clips such as a mosaic over a coffee cup, automatic detection can mistake the mosaic for
 a face and leave the track untouched. In **Advanced**, choose **kiyo-ltx-v1**, set **VR video** to **No** and
 enable **Restore whole picture**. This is the GUI equivalent of `--full-frame`: it redraws the entire picture,

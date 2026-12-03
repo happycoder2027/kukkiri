@@ -1,0 +1,16 @@
+{
+  "device": "cuda",
+  "strength": 0.6,
+  "generated_frames": 72,
+  "raw_error": 20.0,
+  "smoothed_error": 6.2647,
+  "error_reduction_percent": 68.68,
+  "mean_postprocess_ms": 14.32,
+  "p95_postprocess_ms": 14.177,
+  "stats": {
+    "blended_region_frames": 71,
+    "scene_resets": 0,
+    "history_drops": 0
+  },
+  "simulated_restoration_only": true
+}

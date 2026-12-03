@@ -235,7 +235,8 @@ def test_staged_planning_retains_masks_for_earlier_jobs(project):
 
 
 @pytest.mark.parametrize("omitted_frame", [None, 3])
-def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path, monkeypatch, caplog, capsys, omitted_frame):
+@pytest.mark.parametrize("temporal_smoothing", [0., .6])
+def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path, monkeypatch, caplog, capsys, omitted_frame, temporal_smoothing):
     """Exercise statistics JSON and the real encoder/muxer on generated media."""
     import json
     import logging
@@ -276,7 +277,8 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
         monkeypatch.setattr(streaming, "restore_stream", omit)
     progress = []
     caplog.set_level(logging.INFO, logger="kukkiri.remaster")
-    config = remaster.RemasterConfig(mask_review=masks.project_without_original(masks.load(mask_path)))
+    config = remaster.RemasterConfig(mask_review=masks.project_without_original(masks.load(mask_path)),
+                                     temporal_smoothing=temporal_smoothing)
     if omitted_frame is not None:
         with pytest.raises(RuntimeError, match="Saved masks were scheduled but not restored on 1 frames"):
             remaster._remaster_once(src, dst, tmp_path, config=config, progress=progress.append)
@@ -295,6 +297,8 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
         timing = json.loads(timing_line.removeprefix("performance: "))
         assert timing["primary_clips"] >= 1 and timing["primary_s"] >= 0
         assert timing["ltx_clips"] == 0 and timing["ltx_s"] == 0
+        if temporal_smoothing:
+            assert timing["temporal"]["blended_region_frames"] > 0
     assert mask_path.read_bytes() == before
 
 

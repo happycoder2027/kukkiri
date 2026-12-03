@@ -92,3 +92,20 @@ def test_full_picture_notifies_before_an_inference_failure():
     with pytest.raises(MemoryError):
         full_frame.restore(_Frames(3, (10, 14)), Full(), lambda *a: None,
                             on_clip=lambda start, count: calls.append((start, count)))
+
+
+def test_whole_picture_temporal_smoothing_uses_same_ordered_output_path():
+    import numpy as np
+    class Flicker:
+        def restore_canvas(self,x,lead=None):
+            output=np.empty(x.shape,np.uint8)
+            for i in range(len(output)):
+                output[i]=80 if i%2==0 else 120
+            return output
+    frames = _Frames(20,(64,96))
+    frames.f = [torch.full((64,96,3),30,dtype=torch.uint8) for _ in range(20)]
+    output=[]
+    assert full_frame.restore(frames,Flicker(),lambda fi,f: output.append((fi,f.clone())),temporal_smoothing=.6) == 20
+    assert [fi for fi,_ in output] == list(range(20)) == frames.released
+    values=[float(f[30,40,0]) for _,f in output]
+    assert np.abs(np.diff(values[5:])).mean() < 15

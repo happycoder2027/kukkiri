@@ -176,13 +176,14 @@ def test_cli_passes_coverage_into_the_restoration_config(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_split_gpus", lambda *a: None)
     args = SimpleNamespace(model="kiyo-v4", max_1080p=False, sensitivity="high", keep_fps=False,
                            full_frame=False, codec="h264", gap=18, min_track_length=1, mask_padding=24,
-                           threshold=None, ffmpeg="ffmpeg", previews=False)
+                           threshold=None, ffmpeg="ffmpeg", previews=False, temporal_smoothing=.6)
     seen = []
     def restore(*a, config, **kw):
         seen.append(config)
         return SimpleNamespace(output="output.mp4", frames_touched=1, frames=1, total_s=1)
     assert cli._run_remaster(restore, tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path, args) == 0
     assert (seen[0].gap, seen[0].min_length, seen[0].mask_padding) == (18, 1, 24)
+    assert seen[0].temporal_smoothing == .6
 
 
 def test_face_only_result_explains_why_no_frames_were_restored(monkeypatch, tmp_path, capsys):

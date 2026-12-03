@@ -53,6 +53,23 @@ def test_default_coverage_keeps_worker_defaults(window, tmp_path, monkeypatch):
     assert not {"--gap", "--min-track-length", "--mask-padding"}.intersection(starts[0])
 
 
+def test_temporal_smoothing_persists_and_reaches_restore_worker(window, tmp_path, monkeypatch):
+    assert window.temporal_smoothing.value() == 0
+    window.temporal_smoothing.setValue(60)
+    assert int(window.settings.value("temporal_smoothing")) == 60
+    args = start_worker(window,tmp_path,monkeypatch)
+    assert args[args.index("--temporal-smoothing")+1] == "0.6"
+
+
+def test_temporal_smoothing_remains_available_in_whole_picture_mode(window, tmp_path, monkeypatch):
+    window.model.setCurrentIndex(window.model.findData("kiyo-ltx-v1"))
+    window.full_frame.setChecked(True)
+    window.temporal_smoothing.setValue(40)
+    assert window.temporal_smoothing.isEnabled()
+    args=start_worker(window,tmp_path,monkeypatch)
+    assert args[args.index("--temporal-smoothing")+1] == "0.4"
+
+
 def test_custom_confidence_persists_and_overrides_preset_in_worker(window, tmp_path, monkeypatch):
     window.sensitivity.setCurrentIndex(window.sensitivity.findData("high"))
     assert not window.confidence.isEnabled()

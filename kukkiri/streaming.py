@@ -141,10 +141,12 @@ def _match_mean_blocks() -> float:
         return MATCH_MEAN_BLOCKS
 
 
-def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw) -> bool:
+def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw, temporal=None) -> bool:
     import torch
 
     touched = False
+    if temporal is not None:
+        temporal.begin_frame(fi, frame)  # Snapshot source guidance before any mask is composited.
     block = mosaic_block(frame_hw[0])
     sigma = _match_mean_blocks() * block
     cover = None
@@ -177,12 +179,20 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
             region = frame[y0:y1, x0:x1].permute(2, 0, 1).float()
             if fix and sigma > 0:
                 crop = _match_local_mean(crop, region, valid, sigma)
+            if temporal is not None:
+                crop = temporal.apply(tr.track_id, crop, m, rect)
+                if tr.boxes and fi >= tr.end:
+                    temporal.forget(tr.track_id)
             frame[y0:y1, x0:x1] = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0)
             touched = True
             continue
         region = torch.from_numpy(np.ascontiguousarray(frame[y0:y1, x0:x1])).to(crop.device).permute(2, 0, 1).float()
         if fix and sigma > 0:
             crop = _match_local_mean(crop, region, valid, sigma)
+        if temporal is not None:
+            crop = temporal.apply(tr.track_id, crop, m, rect)
+            if tr.boxes and fi >= tr.end:
+                temporal.forget(tr.track_id)
         out = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0).contiguous()
         frame[y0:y1, x0:x1] = out.cpu().numpy()
         touched = True
@@ -297,12 +307,16 @@ def _hand_back_idle() -> None:
     _idle_last[0] = now
     torch.cuda.empty_cache()
 
-def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP) -> set[int]:
+def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
     touched: set[int] = set()
     nxt = 0
+    temporal = None
+    if temporal_smoothing:
+        from kukkiri.temporal import TemporalStabilizer
+        temporal = TemporalStabilizer(temporal_smoothing)
 
     import time as _time
 
@@ -332,8 +346,10 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             t0 = _time.time()
             with source.lock:
                 trs = by_frame.pop(nxt, ())
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw):
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw, temporal):
                 touched.add(nxt)
+            elif temporal is not None:
+                temporal.clear()
             t1 = _time.time()
             sink(nxt, f)
             tstats["blend"] += t1 - t0
@@ -589,6 +605,9 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     if err:
         raise err[0]
     flush()
+    if temporal is not None:
+        tstats["temporal"] = dict(temporal.stats)
+        temporal.clear()
     source.timing = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in tstats.items()}
     if os.environ.get("KUKKIRI_TIMING"):
         print("tail timing", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in tstats.items()}, flush=True)

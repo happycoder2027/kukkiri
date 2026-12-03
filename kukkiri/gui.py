@@ -484,6 +484,14 @@ class MainWindow(QMainWindow):
         self._t(self.gap.setToolTip, "Fill missed frames between matching detections. Larger values can connect unrelated areas. Scene cuts are never bridged. Default: 6 frames.")
         self._t(self.min_track_length.setToolTip, "Minimum track span, including filled gaps. Set to 1 to keep single-frame finds; this can restore false detections. Default: 2 frames.")
         self._t(self.mask_padding.setToolTip, "Expand masks by this many extra pixels at processing resolution, including VR eye resolution. Covers mosaic edges but may redraw surrounding detail. Default: 0 pixels.")
+        self.temporal_smoothing = QSpinBox()
+        self.temporal_smoothing.setRange(0, 90)
+        self.temporal_smoothing.setSingleStep(5)
+        self.temporal_smoothing.setSuffix(" %")
+        self._t(self.temporal_smoothing.setSpecialValueText, "Off")
+        self.temporal_smoothing.setValue(int(self.settings.value("temporal_smoothing", 0)))
+        self.temporal_smoothing.valueChanged.connect(lambda value: self.settings.setValue("temporal_smoothing", value))
+        self._t(self.temporal_smoothing.setToolTip, "Maximum influence of the previous restored frame after motion alignment. Try 40% to reduce texture flicker. Higher values may soften detail and add processing time. Cuts, gaps and unreliable motion reduce or reset history.")
         self.vr = QComboBox()
         for key, value in (("No (flat video)", ""), ("Side-by-side 180°", "sbs"),
                            ("Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)", "sbs-fisheye")):
@@ -578,6 +586,7 @@ class MainWindow(QMainWindow):
                            ("Fill detection gaps (frames)", self.gap),
                            ("Minimum track length (frames)", self.min_track_length),
                            ("Extra mask expansion (pixels)", self.mask_padding),
+                           ("Temporal smoothing", self.temporal_smoothing),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -1278,6 +1287,8 @@ class MainWindow(QMainWindow):
             args.append("--no-ltx-compile")
         if self.previews.isChecked():
             args.append("--previews")
+        if self.temporal_smoothing.value():
+            args += ["--temporal-smoothing", str(self.temporal_smoothing.value() / 100)]
         if not self.full_frame.isChecked():
             if self.custom_confidence.isChecked():
                 args += ["--threshold", str(self.confidence.value())]

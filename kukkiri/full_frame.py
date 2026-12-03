@@ -35,11 +35,15 @@ def _restore_clip(ltx, clip, lead=None):
     return torch.from_numpy(out[:, :h, :w]).to(clip.device).float()
 
 
-def restore(frames, ltx, sink, on_clip=None) -> int:
+def restore(frames, ltx, sink, on_clip=None, temporal_smoothing=0.) -> int:
     import torch
 
     held, tail, tail_weights, lead = [], None, None, None
     start, clip_size = 0, None
+    temporal = None
+    if temporal_smoothing:
+        from kukkiri.temporal import TemporalStabilizer
+        temporal = TemporalStabilizer(temporal_smoothing)
 
     def emit(clip, last: bool):
         nonlocal tail, tail_weights, lead, start
@@ -61,7 +65,13 @@ def restore(frames, ltx, sink, on_clip=None) -> int:
         # accumulated weights instead of assuming each seam sums to one.
         done = (y[:n] / total[:n].clamp_min(1e-6).view(-1, 1, 1, 1) + 0.5).clamp(0, 255).to(torch.uint8)
         for i in range(n):
-            sink(start + i, done[i])
+            value = done[i]
+            if temporal is not None:
+                temporal.begin_frame(start + i, clip[i])
+                crop = value.permute(2, 0, 1).float()
+                h, w = value.shape[:2]
+                value = temporal.apply(0, crop, crop.new_ones((1,h,w)), (0,0,w,h)).round().clamp(0,255).to(torch.uint8).permute(1,2,0).contiguous()
+            sink(start + i, value)
             frames.release(start + i)
         start += n
         return clip[n:]
@@ -78,4 +88,6 @@ def restore(frames, ltx, sink, on_clip=None) -> int:
             held = emit(held[:clip_size], False) + rest
     if held:
         emit(held, True)
+    if temporal is not None:
+        temporal.clear()
     return start
