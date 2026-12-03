@@ -420,7 +420,7 @@ class MaskReviewDialog(QDialog):
         self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
         self.undo_stack, self.redo_stack = [], []
         self.last_edit = None
-        self.backward_source = None  # Region/frame reference, not a cached video frame.
+        self.navigation_source = None  # Region/frame reference, not a cached video frame.
         self.worker = self.scan_temp = None
         self.propagation_worker = self.propagation_progress = None
         self.continuity_worker = None
@@ -480,7 +480,7 @@ class MaskReviewDialog(QDialog):
         self.undo_button.setEnabled(False)
         self.redo_button.setEnabled(False)
         self.forward_button = QPushButton(tr("Carry edit forward (F)"))
-        self.forward_button.setToolTip(tr("Carry the last painted/erased patch or drawn shape forward. Automatic detections and other regions are kept. Advances one frame when still on the edited frame."))
+        self.forward_button.setToolTip(tr("Carry the selected region forward. Unedited detections copy the full mask; ordinary brush edits carry only corrections. After navigating forward, apply here; otherwise advance one frame. Other regions are kept. No motion estimation."))
         self.forward_button.clicked.connect(self._forward_edit)
         self.backward_button = QPushButton(tr("Carry mask backward (Shift+F)"))
         self.backward_button.setToolTip(tr("Copy the selected mask backward. After navigating to an earlier frame, apply the last visible selected mask here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available."))
@@ -514,6 +514,7 @@ class MaskReviewDialog(QDialog):
         self.object_new=QPushButton(tr("New object / copy selected masks"))
         self.object_new.clicked.connect(self._new_object)
         self.object_link=QPushButton(tr("Link selected masks to this object"))
+        self.object_link.setToolTip(tr("Choose the target in Selected object first, then Ctrl-click the later detector regions and click Link. Link only masks of the same physical object; missing frames remain empty."))
         self.object_link.clicked.connect(self._link_object)
         self.object_edit=QCheckBox(tr("Paint/draw into this object"))
         self.object_edit.toggled.connect(lambda on:self._object_selected(select=on))
@@ -920,7 +921,7 @@ class MaskReviewDialog(QDialog):
     def _restore_snapshot(self, project):
         self.project, self.dirty = project, True
         self.last_edit = None
-        self.backward_source = None
+        self.navigation_source = None
         if not any(r["id"] == self.current_id for r in project["regions"]):
             self.current_id = None
         self.undo_button.setEnabled(bool(self.undo_stack))
@@ -1000,7 +1001,7 @@ class MaskReviewDialog(QDialog):
 
     def _selected(self, row):
         self.timer.stop()
-        self.backward_source=None
+        self.navigation_source=None
         item = self.regions.item(row)
         self.current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
         self._follow_selected_object()
@@ -1040,7 +1041,7 @@ class MaskReviewDialog(QDialog):
             current=selected[-1] if selected else None
             self.regions.setCurrentItem(current,QItemSelectionModel.SelectionFlag.NoUpdate)
         self.current_id=current.data(Qt.ItemDataRole.UserRole) if current else None
-        self.backward_source=None
+        self.navigation_source=None
         self.regions.blockSignals(False)
         self._follow_selected_object()
         self._details()
@@ -1049,7 +1050,7 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _select_id(self, region_id):
-        self.backward_source=None
+        self.navigation_source=None
         for row in range(self.regions.count()):
             if self.regions.item(row).data(Qt.ItemDataRole.UserRole) == region_id:
                 self.regions.setCurrentRow(row,QItemSelectionModel.SelectionFlag.ClearAndSelect)
@@ -1067,9 +1068,11 @@ class MaskReviewDialog(QDialog):
         frame = max(self.first_frame, min(self.stop_frame - 1, frame))
         self.canvas.finish_stroke()
         if self.frame is not None and frame!=self.fi:
-            region=self._object_region() if self.object_edit.isChecked() else self._region()
-            if region is not None and self.canvas._display_detection(region,self.frame.shape[:2]) is not None:
-                self.backward_source=(region["id"],self.fi)
+            region=self._carry_region()
+            if region is not None:
+                from kukkiri.mask_objects import hidden
+                if not hidden(region,self.fi) and (self.canvas._display_detection(region,self.frame.shape[:2]) is not None or self._has_carry_edit(region,self.fi)):
+                    self.navigation_source=(region["id"],self.fi)
         if int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame:
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
         ok, value = self.cap.read()
@@ -1214,25 +1217,48 @@ class MaskReviewDialog(QDialog):
         self.status.setText(tr("Edited {region} on frame {frame}. Undo is available; Save keeps the change.",
                                region=region["id"], frame=stroke["frame"]))
 
+    def _carry_region(self):
+        selected=self._region()
+        if selected is not None and selected.get("object_track"):
+            return self._object_region()
+        return selected
+
+    def _has_carry_edit(self,region,frame):
+        return (region["start"]<=frame<=region["end"] and
+                (str(frame) in region.get("brushes",{}) or masks.polygon_at(region,frame) is not None))
+
+    def _carry_source(self,region,direction):
+        """Resolve the selected region's departure frame in either direction."""
+        from kukkiri.mask_objects import hidden
+        def detection_at(source,frame):
+            return None if source is None or hidden(source,frame) else masks.region_at(source,frame,self.frame.shape[:2])
+        if region is not None and self.navigation_source is not None:
+            source_id,source_frame=self.navigation_source
+            source=next((r for r in self.project["regions"] if r["id"]==source_id),None)
+            same_identity=(source is not None and (source_id==region["id"] or
+                           (source.get("object_track") and region.get("object_track") and source["object_id"]==region["object_id"])))
+            if same_identity and self.first_frame<=source_frame<self.stop_frame and direction*(self.fi-source_frame)>0:
+                detection=detection_at(source,source_frame)
+                if not hidden(source,source_frame) and (detection is not None or self._has_carry_edit(source,source_frame)):
+                    return source,source_frame,detection
+        return region,self.fi,detection_at(region,self.fi)
+
+    def _copy_carry_mask(self,region,target,detection):
+        shape=masks.brush_shape(self.frame.shape[:2])
+        add=(np.zeros(shape,np.uint8) if detection is None else
+             cv2.resize(detection.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
+        erase=(np.zeros_like(add) if detection is None or detection.erase_mask is None else
+               cv2.resize(detection.erase_mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
+        region.get("frame_shapes",{}).pop(str(target),None)
+        masks.set_brush(region,target,add,erase)
+        region["brushes"][str(target)]["replace_base"]=True
+
     def _backward_mask(self):
         if self._busy(): return
         self.timer.stop()
         self.canvas.finish_stroke()
-        region=self._object_region() if self.object_edit.isChecked() else self._region()
-        origin=self.fi
-        detection=None
-        if region is not None and self.backward_source is not None:
-            source_id,source_frame=self.backward_source
-            source=next((r for r in self.project["regions"] if r["id"]==source_id),None)
-            same_identity=(source is not None and (source_id==region["id"] or
-                           (source.get("object_track") and region.get("object_track") and source["object_id"]==region["object_id"])))
-            if same_identity and self.first_frame<=self.fi<source_frame<self.stop_frame:
-                from kukkiri.mask_objects import hidden
-                if not hidden(source,source_frame):
-                    detection=masks.region_at(source,source_frame,self.frame.shape[:2])
-                    if detection is not None: origin=source_frame
-        if detection is None and region is not None:
-            detection=self.canvas._display_detection(region,self.frame.shape[:2])
+        region=self._carry_region()
+        _,origin,detection=self._carry_source(region,-1)
         if detection is None:
             self.status.setText(tr("Select a region with a mask on this frame before copying backward"))
             return
@@ -1240,14 +1266,8 @@ class MaskReviewDialog(QDialog):
         if target<self.first_frame:
             self.status.setText(tr("Already at the first frame of this review period"))
             return
-        shape=masks.brush_shape(self.frame.shape[:2])
-        add=cv2.resize(detection.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST)
-        erase=(np.zeros_like(add) if detection.erase_mask is None else
-               cv2.resize(detection.erase_mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST))
         self._remember()
-        region.get("frame_shapes",{}).pop(str(target),None)
-        masks.set_brush(region,target,add,erase)
-        region["brushes"][str(target)]["replace_base"]=True
+        self._copy_carry_mask(region,target,detection)
         if region.get("object_track"):
             from kukkiri.mask_objects import set_hidden
             set_hidden(self.project,region["object_id"],target,target+1,False)
@@ -1255,7 +1275,7 @@ class MaskReviewDialog(QDialog):
         self.timeline.setValue(target)
         self._list()
         self._refresh()
-        self.backward_source=(region["id"],target)
+        self.navigation_source=(region["id"],target)
         self.canvas.setFocus()
         self.status.setText(tr("Mask from frame {source} copied to frame {frame}. Adjust for motion; Undo is available.",source=origin,frame=target))
 
@@ -1264,26 +1284,30 @@ class MaskReviewDialog(QDialog):
             return
         self.timer.stop()
         self.canvas.finish_stroke()
-        edit = self.last_edit
-        if edit is None:
-            region = self._region()
-            frames = ([] if region is None else list(map(int, region.get("brushes", {})))
-                      + list(map(int, region.get("frame_shapes", {})))
-                      + [k["frame"] for k in region.get("keyframes", [])])
-            previous = [f for f in frames if self.first_frame <= f <= self.fi]
-            if previous:
-                edit = (region["id"], max(previous))
-        region = next((r for r in self.project["regions"] if edit and r["id"] == edit[0]), None)
+        region=self._carry_region()
         if region is None:
-            self.status.setText(tr("Paint, erase or draw a component before carrying it forward"))
+            self.status.setText(tr("Select a region with a mask or correction before carrying forward"))
             return
-        origin = edit[1]
+        source,origin,detection=self._carry_source(region,1)
+        if detection is None and (origin==self.fi and not self._has_carry_edit(source,origin)):
+            # A completely erased mask still has a correction worth carrying.
+            from kukkiri.mask_propagation import manual_frames
+            from kukkiri.mask_objects import hidden
+            previous=[f for f in manual_frames(region) if max(self.first_frame,region["start"])<=f<=min(self.fi,region["end"]) and not hidden(region,f)]
+            if not previous:
+                self.status.setText(tr("Select a region with a mask or correction before carrying forward"))
+                return
+            source,origin=region,max(previous)
+            detection=masks.region_at(source,origin,self.frame.shape[:2])
+        full_mask=(source.get("object_track") or source.get("brushes",{}).get(str(origin),{}).get("replace_base")
+                   or not self._has_carry_edit(source,origin))
         target = self.fi + 1 if self.fi == origin else self.fi
         if target <= origin or target >= self.stop_frame:
             return
         self._remember()
         try:
-            masks.carry_edit(region, origin, target, (self.project["height"], self.project["width"]))
+            if full_mask: self._copy_carry_mask(region,target,detection)
+            else: masks.carry_edit(source, origin, target, (self.project["height"], self.project["width"]))
         except ValueError as e:
             self.undo_stack.pop()
             self.status.setText(tr(str(e)))
@@ -1295,8 +1319,11 @@ class MaskReviewDialog(QDialog):
         self.timeline.setValue(target)
         self._list()
         self._refresh()
+        self.navigation_source=(region["id"],target)
         self.canvas.setFocus()
-        self.status.setText(tr("Manual edit carried to frame {frame}; automatic detections kept.", frame=target))
+        message=("Mask from frame {source} copied to frame {frame}. Adjust for motion; Undo is available." if full_mask else
+                 "Correction from frame {source} applied to frame {frame}; automatic detections and other regions kept.")
+        self.status.setText(tr(message,source=origin,frame=target))
 
     def _range(self):
         region = self._region()
@@ -1381,7 +1408,7 @@ class MaskReviewDialog(QDialog):
                 self.project = dict(self.project, regions=[region if r["id"] == region["id"] else r for r in self.project["regions"]])
                 self.dirty = True
                 self.last_edit = None
-                self.backward_source = None
+                self.navigation_source = None
                 self._list()
                 self._refresh()
             self.status.setText(tr("Tracked corrections on {frames} frames. Stopped at {stops} boundaries (cuts, manual anchors or uncertain motion). Review before saving; Undo is available.", frames=report["frames"], stops=len(report["stops"])))
@@ -1460,7 +1487,7 @@ class MaskReviewDialog(QDialog):
                 return
             self.project, self.project_path, self.current_id = project, Path(path), None
             self.last_edit = None
-            self.backward_source = None
+            self.navigation_source = None
             if "original_masks" not in self.project:
                 self.project["original_masks"] = masks.original_snapshot(self.project)
             self.dirty = False
@@ -1558,7 +1585,7 @@ class MaskReviewDialog(QDialog):
                     project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop)
                 self.project, self.current_id, self.dirty = project, None, True
                 self.last_edit = None
-                self.backward_source = None
+                self.navigation_source = None
                 self._list()
                 self._refresh()
                 self.status.setText(tr("Detection complete. Review checked regions before saving."))
@@ -1620,7 +1647,7 @@ class MaskReviewDialog(QDialog):
         self._remember()
         self.project, self.current_id, self.dirty = project, None, True
         self.last_edit = None
-        self.backward_source = None
+        self.navigation_source = None
         self._list()
         self._refresh()
         self.status.setText(tr("Original masks restored from {start:.3f}s to {end:.3f}s (end excluded). Undo is available; Save keeps the reset.",

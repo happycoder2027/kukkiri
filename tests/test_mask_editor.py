@@ -248,6 +248,32 @@ def test_object_dropdown_selects_its_mask_and_still_allows_selecting_link_source
     assert any(r.get("object_id")==b["object_id"] for r in dialog.project["regions"])
 
 
+def test_linking_later_auto_fragment_keeps_named_identity_and_hidden_gap_after_save(dialog):
+    first,_=add_segmented_region(dialog)
+    first["end"]=1
+    first["samples"]={f:s for f,s in first["samples"].items() if int(f)<=1}
+    later_mask=np.zeros((64,96),bool); later_mask[20:40,60:80]=True
+    later={"id":"auto-later","label":"mosaic","enabled":True,"start":4,"end":5,"keyframes":[],
+           "samples":{str(f):{"box":[60/96,20/64,80/96,40/64],"mask":masks.pack_mask(later_mask)} for f in (4,5)}}
+    dialog.project["regions"].append(later)
+    dialog._list(); dialog._select_id(first["id"])
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    oid=dialog._region()["object_id"]
+    dialog.timeline.setValue(4)
+    ctrl_box(dialog,(.7,.5))
+    assert dialog.object_combo.currentData()==oid
+    dialog.object_link.click()
+    assert dialog._region()["object_id"]==oid
+    finish_continuity(dialog)
+    assert dialog.continuity_profile["runs"]==[(0,1),(4,5)]
+    assert dialog.continuity_profile["memory_links"]==[(1,4)]
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    obj=next(r for r in saved["regions"] if r.get("object_id")==oid)
+    assert masks.region_at(obj,2,(64,96)) is None
+    np.testing.assert_array_equal(masks.region_at(obj,4,(64,96)).mask,later_mask)
+
+
 def test_ctrl_multiselect_of_named_objects_keeps_both_selected_and_does_not_merge_identities(dialog):
     from kukkiri import mask_objects
     a=mask_objects.create(dialog.project,"A",0,6)
@@ -710,6 +736,107 @@ def test_requested_shortcuts_and_forward_copy_only_manual_edits(dialog):
     reopened = masks.load(dialog.project_path, dialog.src)
     assert masks.fingerprint(reopened) == masks.fingerprint(dialog.project)
     assert len(reopened["regions"][0]["samples"]) == 6
+
+
+@pytest.mark.parametrize("target_has_detection",[False,True])
+def test_forward_carries_selected_auto_mask_after_jumping_back_then_d(dialog,target_has_detection):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,original=add_segmented_region(dialog)
+    if not target_has_detection: del region["samples"]["2"]
+    other=masks.add_region(dialog.project,0,[[.8,.1],[.9,.1],[.9,.2],[.8,.2]],0,5)
+    untouched=copy.deepcopy(other)
+    dialog._list()
+    dialog.timeline.setValue(4)
+    dialog.timeline.setValue(1)
+    dialog._select_id(region["id"])
+    source=np.zeros_like(original); source[8:18,55:70]=True
+    region["samples"]["1"]={"box":[55/96,8/64,70/96,18/64],"mask":masks.pack_mask(source)}
+    before=copy.deepcopy(dialog.project)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.fi==2 and dialog.current_id==region["id"]
+    np.testing.assert_array_equal(masks.region_at(region,2,(64,96)).mask,source)
+    assert other==untouched and region["samples"]==before["regions"][0]["samples"]
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.fi==3
+    np.testing.assert_array_equal(masks.region_at(region,3,(64,96)).mask,source)
+    dialog._undo(); dialog._undo()
+    assert dialog.project==before
+    dialog._redo(); dialog._redo()
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    np.testing.assert_array_equal(masks.region_at(saved["regions"][0],3,(64,96)).mask,source)
+
+
+def test_forward_uses_selected_auto_region_instead_of_stale_edit_in_another_region(dialog):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    edited,_=add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog,(.8,.8))
+    old=copy.deepcopy(edited)
+    selected=copy.deepcopy(edited)
+    selected.update(id="other-auto",label="mosaic",brushes={})
+    dialog.project["regions"].append(selected)
+    dialog._list(); dialog._select_id(selected["id"])
+    expected=masks.region_at(selected,0,(64,96)).mask.copy()
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.current_id==selected["id"] and dialog.fi==1
+    np.testing.assert_array_equal(masks.region_at(selected,1,(64,96)).mask,expected)
+    assert edited==old
+
+
+def test_forward_respects_selected_detector_even_with_named_object_paint_mode_enabled(dialog):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    auto,original=add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    obj=dialog._region()
+    before=copy.deepcopy(obj)
+    assert dialog.object_edit.isChecked()
+    dialog._select_id(auto["id"])
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.current_id==auto["id"] and dialog.fi==1
+    np.testing.assert_array_equal(masks.region_at(auto,1,(64,96)).mask,original)
+    assert obj==before
+
+
+def test_forward_carries_complete_erasure_after_navigation_without_copying_detector_base(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,original=add_segmented_region(dialog)
+    moved=np.zeros_like(original); moved[5:12,60:70]=True
+    region["samples"]["1"]={"box":[0.,0.,1.,1.],"mask":masks.pack_mask(original|moved)}
+    masks.set_brush(region,0,np.zeros_like(original),original)
+    assert masks.region_at(region,0,(64,96)) is None
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.fi==1
+    np.testing.assert_array_equal(masks.region_at(region,1,(64,96)).mask,moved)
+
+
+def test_forward_finds_existing_manual_shape_when_reselected_outside_its_range(dialog):
+    region=masks.add_region(dialog.project,0,[[.2,.2],[.4,.2],[.4,.5],[.2,.5]])
+    expected=masks.region_at(region,0,(64,96)).mask
+    dialog._list(); dialog.timeline.setValue(2); dialog._select_id(region["id"])
+    dialog.forward_button.click()
+    assert dialog.fi==2
+    actual=masks.region_at(region,2,(64,96)).mask
+    np.testing.assert_array_equal(actual,cv2.resize(expected.astype(np.uint8),(96,64),interpolation=cv2.INTER_NEAREST))
+
+
+def test_unedited_auto_mask_can_carry_forward_directly(dialog):
+    region,original=add_segmented_region(dialog)
+    dialog.forward_button.click()
+    assert dialog.fi==1
+    np.testing.assert_array_equal(masks.region_at(region,1,(64,96)).mask,original)
 
 
 def test_backward_shortcut_copies_unedited_detection_to_missing_first_frame_and_persists(dialog):

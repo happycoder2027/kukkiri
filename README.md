@@ -253,12 +253,18 @@ paint/erase, **C/V** (or **[/]**) decreases/increases brush diameter by **5 px**
 use S to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,
 listed as **Shape frame** entries. Deleting one restores that frame's original outline.
 
-**F / Carry edit forward** copies the last manual paint/erase correction or drawn shape onto the next
-frame's segmentation. It keeps that frame's detections and other regions. It advances one frame if you
-are still on the edited frame; if you already stepped forward, it applies to the current frame.
-Press F repeatedly to extend a correction, adjusting it with the brush as the object moves. It does not
-estimate motion. Each carry is undoable. Brush corrections are copied without the previous frame's
-automatic masks.
+**F / Carry edit forward** carries the selected region forward. You can select an **unedited automatic
+detection**, press **D** to step forward, then press **F** to copy its complete mask onto the displayed
+frame. Pressing F while still on the source frame copies to the next frame and moves there. Repeated F
+continues forward. A complete mask copy replaces only that region's mask on the destination frame;
+other regions are preserved. It keeps the same region/object ID and does not link a different region
+that happens to overlap it. Status text names the source and destination frames.
+
+For ordinary painted/erased corrections or drawn shapes, F retains the existing correction-only behavior:
+it applies the selected source's correction to the destination segmentation without copying its automatic
+baseline. Named-object masks and complete mask copies retain their full-mask behavior on subsequent carries.
+Selecting a different region takes priority over an older edit on another region. F does not estimate
+motion; adjust with the brush. Each carry is undoable and Save keeps the changes.
 
 **Shift+F / Carry mask backward / 复制蒙版到上一帧** copies the selected region's **complete mask** onto
 the preceding frame and moves there. It also works on an unedited detector mask: select a good detection
@@ -307,7 +313,8 @@ For two objects that overlap, split apart or disappear temporarily, use **Moving
    shrinking to small visible fragments. Different object identities cannot be merged together.
 4. For full occlusion, seek its first hidden frame, set **Hidden interval end frame (included)** and click
    **Hidden from current frame through end**. At reappearance, select the same object and redraw its mask,
-   or select the later detector fragments and use **Link selected masks to this object**.
+   or choose the target in **Selected object / 所选对象** first, Ctrl-click the later detector fragments,
+   then click **Link selected masks to this object / 将所选蒙版关联到此对象**.
    Linking preserves explicit object edits and missing frames. It does not guess the object's hidden path.
 5. Enable **Temporal smoothing** for export. **Retain appearance across hidden gaps** defaults to 5 seconds
    and accepts 0–120 seconds. A cyan dashed bridge in the continuity strip shows an eligible reconnection;
@@ -321,6 +328,13 @@ hidden frames, or carry LTX's internal model state across separate visible episo
 incorrect masks or changing foreground order can still cause artifacts; correct masks or reduce smoothing.
 The strip shows eligibility, not the measured weight. Runtime logs include `object_mean_weight` and
 `object_gap_reuses`. See [object-mask workflow and generated validation](docs/object-tracks.md).
+
+If you already merged masks for one physical object, select that merged region and create a named object
+from it; you do not need to redraw everything. **Merge** unions shapes into an ordinary region throughout
+the review period, with missing masks and scene cuts still interrupting its history. **Link** assigns later
+fragments to a chosen named object, enabling appearance reuse across eligible gaps. Keep different moving
+objects as separate named identities even when their masks overlap. Neither action fills missing frames
+automatically; use carry or motion tracking for coverage.
 
 To try crossing objects with a hidden interval using only generated geometric footage:
 

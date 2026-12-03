@@ -179,10 +179,20 @@ _STRINGS = {
     "Select / edit vertices (S)": ("선택 / 꼭짓점 편집 (S)", "选择 / 编辑顶点（S）", "選取 / 編輯頂點（S）"),
     "Draw rectangle (R)": ("사각형 그리기 (R)", "绘制矩形（R）", "繪製矩形（R）"),
     "Carry edit forward (F)": ("편집을 다음 프레임에 적용 (F)", "将编辑沿用到下一帧（F）", "將編輯沿用至下一影格（F）"),
-    "Carry the last painted/erased patch or drawn shape forward. Automatic detections and other regions are kept. Advances one frame when still on the edited frame.": (
-        "마지막 칠하기/지우기 또는 그린 도형을 다음 프레임에 적용합니다. 자동 감지와 다른 영역은 유지됩니다. 편집한 프레임에 있으면 한 프레임 이동합니다.",
-        "沿用上次涂抹、擦除或绘制的形状，保留目标帧的自动检测和其他区域。若仍在编辑帧，会前进一帧。",
-        "沿用上次塗抹、擦除或繪製的形狀，保留目標影格的自動偵測及其他區域。若仍在編輯影格，會前進一格。"),
+    "Carry the selected region forward. Unedited detections copy the full mask; ordinary brush edits carry only corrections. After navigating forward, apply here; otherwise advance one frame. Other regions are kept. No motion estimation.": (
+        "선택 영역을 앞으로 전달합니다. 편집하지 않은 감지는 전체 마스크를, 일반 브러시 편집은 수정 부분만 복사합니다. 앞으로 이동한 뒤에는 현재 프레임에 적용하고, 아니면 한 프레임 진행합니다. 다른 영역은 유지되며 움직임은 추정하지 않습니다.",
+        "向后续帧沿用所选区域。未编辑的检测复制完整蒙版；普通画笔编辑只沿用修正部分。若已前进则应用到当前帧，否则前进一帧。保留其他区域，不估计运动。",
+        "向後續影格沿用所選區域。未編輯的偵測複製完整遮罩；一般畫筆編輯只沿用修正部分。若已前進則套用至目前影格，否則前進一影格。保留其他區域，不估計移動。"),
+    "Select a region with a mask or correction before carrying forward": (
+        "전달할 마스크나 수정이 있는 영역을 선택하세요", "请先选择有蒙版或修正的区域，再沿用到后续帧", "請先選取有遮罩或修正的區域，再沿用至後續影格"),
+    "Correction from frame {source} applied to frame {frame}; automatic detections and other regions kept.": (
+        "프레임 {source}의 수정을 프레임 {frame}에 적용했습니다. 자동 감지와 다른 영역은 유지됩니다.",
+        "已将第 {source} 帧的修正应用到第 {frame} 帧，保留自动检测和其他区域。",
+        "已將第 {source} 影格的修正套用至第 {frame} 影格，保留自動偵測及其他區域。"),
+    "Choose the target in Selected object first, then Ctrl-click the later detector regions and click Link. Link only masks of the same physical object; missing frames remain empty.": (
+        "먼저 선택 객체에서 대상을 선택하고, 나중의 감지 영역을 Ctrl-클릭한 뒤 연결하세요. 같은 실제 객체의 마스크만 연결하세요. 누락 프레임은 비어 있습니다.",
+        "先在“所选对象”中选择目标对象，再按住 Ctrl 点击后续检测区域并点击关联。只关联同一个实际对象的蒙版，缺失帧保持空白。",
+        "先在「所選物件」中選擇目標物件，再按住 Ctrl 點選後續偵測區域並點選關聯。只關聯同一個實際物件的遮罩，缺失影格保持空白。"),
     "A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play": (
         "A/D 또는 화살표: 프레임 · S/R: 선택/사각형 · B/E: 칠하기/지우기 · C/V 또는 [/]: 크기 · F: 편집 전달 · Shift+F: 이전 프레임에 마스크 복사 · Ctrl+Z/Y: 실행 취소/다시 실행 · 스페이스: 재생",
         "A/D 或方向键：逐帧 · S/R：选择/矩形 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Shift+F：复制蒙版到上一帧 · Ctrl+Z/Y：撤销/重做 · 空格：播放",

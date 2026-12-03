@@ -25,7 +25,14 @@ The bounding box of the object's full defined extent controls the model crop; it
 controls compositing. Define estimated whole extents during partial occlusion to avoid shrinking crops.
 Per-frame foreground-order changes and automatic semantic segmentation are not implemented.
 
-**F** carries the current object mask forward without motion estimation. **Shift+F / Carry mask backward**
+**F** carries the selected object mask forward without motion estimation. It now works on an untouched
+automatic detection too: select it on a previous frame, press D, then F to apply it to the displayed frame.
+Without navigation, F advances one frame. It retains the selected identity and preserves other regions;
+an older edit on another region is not used. Ordinary brush corrections still carry only their additions
+and erasures, preserving the destination detector mask. Whole-mask copies and named objects continue to
+copy their full masks on repeated carries.
+
+**Shift+F / Carry mask backward**
 copies the selected object's mask to the preceding frame and moves there, retaining its identity. It also
 works on an unedited ordinary detection, so you can fill a missed first frame from the next good frame.
 If you select a mask and then navigate to an earlier frame, Shift+F applies its last visible mask to that
@@ -39,10 +46,16 @@ At a fully hidden interval, seek the first hidden frame and set the inclusive hi
 **Hidden from current frame through end**. No object restoration jobs are scheduled for those frames.
 To undo a visibility marking, use **Visible again: clear hidden interval** for the desired interval.
 At reappearance, choose the same object and draw its new mask, or select ordinary detector fragments and
-choose **Link selected masks to this object**. Linking copies their coverage, preserves explicit manual
+choose **Link selected masks to this object**. In the UI, first choose the existing named identity under
+**Selected object**, then Ctrl-click the later detector mask(s), and click **Link**. Linking copies their coverage, preserves explicit manual
 object edits and missing/hidden frames, and retains the same ID. It does not interpolate across missing masks.
 Different named objects cannot be merged or linked together. Ordinary **Merge** unions mask geometry;
 object **Link** explicitly assigns later fragments to an existing identity.
+
+An existing ordinary merged region can be the source for **New object / copy selected masks**, so prior
+mask work can be reused. Merge is appropriate for fragments of the same physical object. Overlap alone
+does not establish shared identity: keep separate moving objects in separate named tracks. Ordinary
+merged regions have adjacent-frame continuity but do not have the named-object hidden-gap memory.
 
 ## Appearance reuse
 
