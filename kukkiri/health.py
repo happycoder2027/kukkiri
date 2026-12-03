@@ -125,8 +125,8 @@ def set_progress(stage: str, done: int = 0, total: int = 0) -> None:
         _progress.update(stage=stage, done=done, total=total, since=time.time())
 
 
-def start_heartbeat() -> None:
-    every = float(os.environ.get("KUKKIRI_HEALTH_S", "300"))
+def start_heartbeat(every_s: float = 300) -> None:
+    every = float(os.environ.get("KUKKIRI_HEALTH_S", str(every_s)))
     if _beat or every <= 0:
         return
 

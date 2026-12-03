@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from kukkiri.detector import Detection
@@ -17,6 +18,30 @@ ABSORB_COVER = 0.5
 SPLIT_COVER = 0.5
 FILL_AGREE = 0.7
 FILL_LOSS = 0.2
+
+
+def _interpolate_mask(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
+    """Move both endpoint silhouettes into the intermediate position.
+
+    Union them after warping so a changing silhouette does not lose coverage.
+    Masks use the detector's grid, which can differ from the video resolution.
+    """
+    bounds = []
+    for m in (a, b):
+        ys, xs = np.nonzero(m)
+        if not len(xs):
+            return a if t < 0.5 else b
+        bounds.append(np.array([xs.min(), ys.min(), xs.max() + 1, ys.max() + 1], float))
+    target = bounds[0] * (1 - t) + bounds[1] * t
+    out = np.zeros_like(a, dtype=bool)
+    for m, box in zip((a, b), bounds):
+        sx, sy = (target[2:] - target[:2]) / (box[2:] - box[:2])
+        # Grid coordinates describe cell edges; OpenCV transforms cell centres.
+        dx, dy = target[:2] - box[:2] * (sx, sy) + (np.array([sx, sy]) - 1) / 2
+        matrix = np.array([[sx, 0, dx], [0, sy, dy]], np.float32)
+        out |= cv2.warpAffine(m.astype(np.uint8), matrix, (a.shape[1], a.shape[0]),
+                              flags=cv2.INTER_NEAREST).astype(bool)
+    return out
 
 
 def is_face_track(tr: "Track") -> bool:
@@ -143,6 +168,8 @@ class Track:
     fade: dict[int, float] = field(default_factory=dict)
     split_from: "Track | None" = field(default=None, repr=False)
     raw_boxes: dict[int, Box] = field(default_factory=dict, repr=False)
+    mask_padding: int = 0
+    erase_masks: dict[int, np.ndarray] = field(default_factory=dict, repr=False)
 
     @property
     def start(self) -> int:
@@ -164,10 +191,13 @@ class Track:
         if self.seen:
             a = self.seen[-1]
             ba, bb = np.array(self.boxes[a], float), np.array(det.box, float)
+            prev_mask = self.masks.get(a)
             for f in range(a + 1, fi):
                 t = (f - a) / (fi - a)
                 self.boxes[f] = tuple(int(round(x)) for x in ba + t * (bb - ba))
-                m = self.masks.get(a) if t < 0.5 else det.mask
+                m = prev_mask if t < 0.5 else det.mask
+                if prev_mask is not None and det.mask is not None and prev_mask.shape == det.mask.shape:
+                    m = _interpolate_mask(prev_mask, det.mask, t)
                 if m is not None:
                     self.masks[f] = m
         self.boxes[fi] = det.box

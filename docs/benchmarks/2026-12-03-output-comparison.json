@@ -1,0 +1,14 @@
+{
+  "generated-restoration-final.mp4": {
+    "frames": 240,
+    "max_pixel_difference": 0,
+    "changed_values": 0,
+    "total_values": 1492992000
+  },
+  "generated-warm-optimized.mp4": {
+    "frames": 240,
+    "max_pixel_difference": 0,
+    "changed_values": 0,
+    "total_values": 1492992000
+  }
+}

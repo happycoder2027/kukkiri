@@ -31,8 +31,13 @@ def test_the_live_playlist_follows_the_growing_restore_and_plays(tmp_path):
     assert index.write(playlist, finished=True)
     text = playlist.read_text()
     assert text.count("#EXTINF") > first > 0 and text.rstrip().endswith("#EXT-X-ENDLIST")
-    got = subprocess.run(["ffprobe", "-v", "error", "-allowed_extensions", "ALL", "-show_entries", "format=duration",
+    help_text = subprocess.run(["ffprobe", "-v", "error", "-h", "demuxer=hls"], capture_output=True, text=True).stdout
+    # Recent ffmpeg builds separately restrict the intentionally nonstandard
+    # .mp4.part fragment URI used by this growing-file test.
+    extra = ["-allowed_segment_extensions", "ALL", "-extension_picky", "0"] if "-extension_picky" in help_text else []
+    got = subprocess.run(["ffprobe", "-v", "error", "-allowed_extensions", "ALL", *extra, "-show_entries", "format=duration",
                           "-of", "csv=p=0", str(playlist)], capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr
     assert 10 < float(got.stdout.strip()) < 21, got.stderr[-300:]
     m.stdin.write(data[2 * len(data) // 3 :])
     m.close()

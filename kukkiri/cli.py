@@ -24,6 +24,16 @@ LTX_VR_MIN_VRAM_GB = 30
 OUTPUT_TAG = ".kukkiri"
 
 
+def _bounded_int(text: str, low: int, high: int) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be an integer from {low} to {high}") from None
+    if not low <= value <= high:
+        raise argparse.ArgumentTypeError(f"must be an integer from {low} to {high}")
+    return value
+
+
 def collect_videos(paths) -> list[Path]:
     out = []
     for p in map(Path, paths):
@@ -213,6 +223,9 @@ def _restore(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     args.model = f"kiyo-{version}"
+    if getattr(args, "mask_project", None) and (args.full_frame or getattr(args, "vr", None)):
+        print("error: --mask-project uses region restoration and cannot be combined with --full-frame or --vr", file=sys.stderr)
+        return 1
     from kukkiri.weights import is_ltx
 
     if pick() is not Device.CUDA and (is_ltx(version) or getattr(args, "vr", None)):
@@ -273,6 +286,9 @@ def _restore(args) -> int:
                 print(f"error: could not download the VR detector: {e}", file=sys.stderr)
                 return 1
     videos = collect_videos(args.input)
+    if getattr(args, "mask_project", None) and (len(videos) != 1 or len(args.input) != 1 or Path(args.input[0]).is_dir()):
+        print("error: --mask-project requires one video file", file=sys.stderr)
+        return 1
     if not videos:
         print("error: no videos found", file=sys.stderr)
         return 1
@@ -357,6 +373,22 @@ def _restore_one(src: Path, dst: Path, args) -> int:
     from kukkiri.weights import detector_checkpoint
 
     weights = Path(args.weights)
+    if getattr(args, "mask_project", None):
+        from kukkiri.mask_review import load
+
+        from kukkiri.mask_review import project_without_original, fingerprint
+
+        args._mask_review = project_without_original(load(Path(args.mask_project), src))
+        project = args._mask_review
+        print(f"reviewed masks loaded: {fingerprint(project)}; "
+              f"{sum(r['enabled'] for r in project['regions'])} enabled regions, "
+              f"{sum(len(r.get('brushes', {})) for r in project['regions'])} painted frames; automatic detection disabled",
+              file=sys.stderr)
+        first = _seconds(args.start or "0") * project["fps"]
+        last = (first + _seconds(args.duration) * project["fps"]) if args.duration else project["frames"]
+        if not any(r["enabled"] and r["end"] >= first and r["start"] < last for r in project["regions"]):
+            print("skipped: no enabled reviewed regions overlap this section", file=sys.stderr)
+            return 2
     if args.start or args.duration:
         with tempfile.TemporaryDirectory(prefix="kukkiri_cut_", ignore_cleanup_errors=True) as tmp:
             start, duration = _seconds(args.start or "0"), _seconds(args.duration) if args.duration else None
@@ -364,7 +396,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             print(f"cutting {args.start or '0'} {until}", file=sys.stderr)
             section = cut_section(src, Path(tmp) / "section.mp4", start, duration, ffmpeg=args.ffmpeg)
             return _run_remaster(remaster, section, dst, weights, args, original=src, section=(start, duration))
-    if not args.skip_check and not args.full_frame:
+    if not args.skip_check and not args.full_frame and not getattr(args, "mask_project", None):
         from kukkiri.weights import detector_size, version_of
 
         scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
@@ -391,6 +423,9 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     def progress(ev):
         from kukkiri.split import ETA_WINDOW_S
 
+        if ev.detail:
+            print(f"\n{ev.stage}: {ev.detail}", file=sys.stderr, flush=True)
+            return
         this_pass = " in this pass" if ev.stage in ("detect", "ltx") else ""
         eta = f", {ev.eta_s / 60:.1f} min left{this_pass}" if ev.eta_s else ""
         now, seen = time.monotonic(), recent.setdefault(ev.stage, [])
@@ -416,6 +451,11 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
+                         gap=getattr(args, "gap", 6), min_length=getattr(args, "min_track_length", 2),
+                         mask_padding=getattr(args, "mask_padding", 0),
+                         ltx_compile=not getattr(args, "no_ltx_compile", False),
+                         mask_review=getattr(args, "_mask_review", None),
+                         review_offset_s=section[0] if section else 0.,
                          bitrate_factor=QUALITY[getattr(args, "quality", "same")])
     if cfg.ltx and not cfg.full_frame and pick() is Device.CUDA:
         print(_ltx_mode_line(Path(src), cfg), file=sys.stderr)
@@ -452,8 +492,17 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
         raise
     print(f"\ndone: {r.output} ({r.frames_touched} of {r.frames} frames restored, {r.total_s:.0f} s)", file=sys.stderr)
     if not r.frames_touched:
-        print("no mosaics found, so the video is unchanged. If it has one, try --sensitivity high, or --full-frame "
-              "(kiyo-ltx only; redraws the whole picture, needs a high-VRAM GPU)", file=sys.stderr)
+        if cfg.mask_review is not None:
+            print("no frames restored: no enabled reviewed masks overlap this section. "
+                  "Check the region checkboxes and start/end frame ranges in Review masks.", file=sys.stderr)
+        elif getattr(r, "n_face_tracks", 0) and not r.n_tracks:
+            print(f"no frames restored: the detector classified the detected regions as faces "
+                  f"({r.n_face_tracks} tracks), which are left unchanged. A synthetic mosaic on another object "
+                  "can also be misclassified this way; gap filling and mask expansion cannot correct its class.",
+                  file=sys.stderr)
+        else:
+            print("no mosaics found, so the video is unchanged. If it has one, try --sensitivity high, or --full-frame "
+                  "(kiyo-ltx only; redraws the whole picture, needs a high-VRAM GPU)", file=sys.stderr)
     if args.previews:
         from kukkiri.preview import make_previews
 
@@ -664,6 +713,7 @@ _RAN = [False]
 
 
 def main(argv: list[str] | None = None) -> None:
+    from functools import partial
     p = argparse.ArgumentParser(prog="kukkiri", description="Restore mosaic-censored video, or add mosaics.")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("restore", help="restore videos")
@@ -681,6 +731,16 @@ def main(argv: list[str] | None = None) -> None:
                    help="how readily mosaics are detected: high also finds faint or small ones, low makes fewer "
                    "false detections (ignored with --threshold)")
     r.add_argument("--start", help="restore only from this time (seconds, mm:ss or hh:mm:ss)")
+    r.add_argument("--mask-project", help="restore only enabled regions from a reviewed mask project; "
+                   "skips detection and input screening, supports --start/--duration, not --full-frame or --vr")
+    r.add_argument("--gap", type=partial(_bounded_int, low=0, high=120), default=6, metavar="FRAMES",
+                   help="bridge up to this many missed frames between detections (0-120, default: 6); "
+                   "larger values can connect unrelated areas; never bridges scene cuts")
+    r.add_argument("--min-track-length", type=partial(_bounded_int, low=1, high=30), default=2, metavar="FRAMES",
+                   help="minimum track span, including filled gaps (1-30, default: 2); use 1 to keep single-frame finds")
+    r.add_argument("--mask-padding", type=partial(_bounded_int, low=0, high=256), default=0, metavar="PIXELS",
+                   help="extra mask expansion at processing resolution (0-256, default: 0); "
+                   "covers mosaic edges but may redraw surrounding detail")
     r.add_argument("--duration", help="restore only this long (seconds, mm:ss or hh:mm:ss)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
@@ -696,6 +756,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--full-frame", action="store_true", help="kiyo-ltx: redraw the whole picture instead of finding the "
                    "mosaics, for mosaics that are not found otherwise. Slow, needs a high-VRAM GPU, and "
                    "also redraws faces and areas without a mosaic; leave it off for ordinary censored video")
+    r.add_argument("--no-ltx-compile", action="store_true", help="kiyo-ltx: skip compilation and its warmup for faster "
+                   "preparation; processing can be slower. Whole-picture mode already skips compilation")
     r.add_argument("--vr", choices=["sbs"], help="VR180 video layout: sbs = side-by-side eyes; the VR detector is "
                    "downloaded on first use")
     r.add_argument("--vr-lens", choices=["equirect", "fisheye"], default="equirect",
@@ -729,6 +791,17 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
     m.add_argument("-v", "--verbose", action="store_true")
     m.set_defaults(model=None, start=None, duration=None, vr=None)
+    review = sub.add_parser("detect", help="detect regions and save an editable mask project; no restoration")
+    review.add_argument("input")
+    review.add_argument("-o", "--output", required=True, help="mask project JSON")
+    review.add_argument("--weights", help="installed model weights folder (only the detector is loaded)")
+    review.add_argument("--model", default="kiyo-v4")
+    review.add_argument("--device", choices=["cpu", "cuda", "mps"], default=None)
+    review.add_argument("--sensitivity", choices=list(SENSITIVITY), default="normal")
+    review.add_argument("--gap", type=partial(_bounded_int, low=0, high=120), default=6)
+    review.add_argument("--start", type=_seconds, default=0., help="detect only from this source time")
+    review.add_argument("--duration", type=_seconds, help="detect only this long; masks keep original frame numbers")
+    review.add_argument("--gpu", type=int)
     w = sub.add_parser("_parts")
     w.add_argument("job")
     w.add_argument("parts")
@@ -758,6 +831,36 @@ def main(argv: list[str] | None = None) -> None:
     if problem:
         print(f"error: {problem}", file=sys.stderr)
         sys.exit(1)
+    if args.cmd == "detect":
+        from kukkiri import health
+        from kukkiri.detector import CensorDetector
+        from kukkiri.mask_review import inspect_source, scan, save
+        from kukkiri.weights import default_dir, detector_checkpoint, detector_size, restore_detector_dir, version_of
+
+        health.start_log_file("detect")
+        logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
+        logging.getLogger("kukkiri.mask_review").setLevel(logging.INFO)
+        try:
+            version = version_of(args.model)
+            weights = Path(args.weights) if args.weights else default_dir(version)
+            info = inspect_source(Path(args.input))
+            from kukkiri.mask_review import frame_range
+
+            frame_range(info, args.start, args.duration)
+            threshold = (.2 if info["height"] < 720 else .35) * RESTORE_SENSITIVITY[args.sensitivity]
+            detector = CensorDetector(detector_checkpoint(restore_detector_dir(weights)), size=detector_size(version),
+                                      threshold=threshold, device=args.device or pick().value)
+            detector.trt = (args.device or pick().value) == "cuda"
+            project = scan(Path(args.input), detector, gap=args.gap, threshold=threshold,
+                           start_s=args.start, duration_s=args.duration,
+                           progress=lambda done, total: print(f"detect: {done / total * 100:.1f}% ({done}/{total})", flush=True))
+            save(project, Path(args.output))
+            print(f"saved mask project: {args.output} ({len(project['regions'])} regions)", flush=True)
+        except Exception as e:
+            traceback.print_exc()
+            print(f"detection failed: {e}", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if args.cmd == "check":
         sys.exit(_check(args))
     import faulthandler

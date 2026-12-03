@@ -10,7 +10,7 @@ from kukkiri import limits
 def test_gpu_memory_limit_sets_a_frame_budget(monkeypatch, gb, want):
     monkeypatch.setattr(limits, "_APPLIED", [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(os, "nice", lambda n: 0)
+    monkeypatch.setattr(os, "nice", lambda n: 0, raising=False)
     for k in ("KUKKIRI_FRAME_BUDGET_GB", "KUKKIRI_PRIMARY_BATCH"):
         monkeypatch.setenv(k, "x")
         monkeypatch.delenv(k)
@@ -22,7 +22,7 @@ def test_gpu_memory_limit_sets_a_frame_budget(monkeypatch, gb, want):
 def test_a_set_frame_budget_wins(monkeypatch):
     monkeypatch.setattr(limits, "_APPLIED", [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(os, "nice", lambda n: 0)
+    monkeypatch.setattr(os, "nice", lambda n: 0, raising=False)
     monkeypatch.setenv(limits.GPU_MEMORY_ENV, "8")
     monkeypatch.setenv("KUKKIRI_PRIMARY_BATCH", "x")
     monkeypatch.delenv("KUKKIRI_PRIMARY_BATCH")

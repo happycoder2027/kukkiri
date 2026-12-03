@@ -1,0 +1,533 @@
+import cv2
+import numpy as np
+import pytest
+
+from kukkiri import mask_review as masks
+
+editor = pytest.importorskip("kukkiri.mask_editor")
+
+
+@pytest.fixture
+def dialog(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from kukkiri import health
+    monkeypatch.setattr(health, "log_dir", lambda: tmp_path / "logs")
+    path = tmp_path / "generated-shapes.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 6, (96, 64))
+    assert writer.isOpened()
+    for fi in range(6):
+        frame = np.full((64, 96, 3), 40 + fi * 10, np.uint8)
+        cv2.rectangle(frame, (10 + fi, 15), (30 + fi, 40), (200, 100, 20), -1)
+        writer.write(frame)
+    writer.release()
+    d = editor.MaskReviewDialog(None, path, can_detect=False)
+    d.show()
+    app.processEvents()
+    yield d
+    d.dirty = False
+    d.reject()
+    d.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_user_can_draw_keyframes_adjust_range_and_save(dialog):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    rect = dialog.canvas.image_rect
+    dialog._new()
+    a = QPoint(int(rect.x() + rect.width() * .2), int(rect.y() + rect.height() * .2))
+    b = QPoint(int(rect.x() + rect.width() * .4), int(rect.y() + rect.height() * .6))
+    QTest.mousePress(dialog.canvas, Qt.MouseButton.LeftButton, pos=a)
+    QTest.mouseMove(dialog.canvas, b)
+    QTest.mouseRelease(dialog.canvas, Qt.MouseButton.LeftButton, pos=b)
+    assert len(dialog.project["regions"]) == 1
+    dialog.end.setValue(5)
+    dialog.timeline.setValue(5)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("edit"))
+    dialog._edited([[.4, .2], [.6, .2], [.6, .6], [.4, .6]])
+    region = dialog.project["regions"][0]
+    assert region["start"] == 0 and region["end"] == 5
+    assert [k["frame"] for k in region["keyframes"]] == [0, 5]
+    dialog._save()
+    saved = masks.load(dialog.project_path, dialog.src)
+    assert len(saved["regions"][0]["keyframes"]) == 2
+
+
+def test_excluding_regions_removes_them_from_approved_output(dialog):
+    from PySide6.QtCore import Qt
+    dialog._edited([[.2, .2], [.4, .2], [.4, .5], [.2, .5]])
+    dialog.regions.item(0).setCheckState(Qt.CheckState.Unchecked)
+    assert dialog.project["regions"][0]["enabled"] is False
+
+
+def test_deleting_a_keyframe_or_region_is_editable(dialog):
+    dialog._edited([[.2, .2], [.4, .2], [.4, .5], [.2, .5]])
+    dialog.keys.setCurrentRow(0)
+    dialog._delete_key()
+    assert dialog.project["regions"][0]["keyframes"] == []
+    dialog._delete_region()
+    assert not dialog.project["regions"]
+
+
+def test_undo_and_redo_restore_deleted_regions_and_keyframe_edits(dialog):
+    points = [[.2, .2], [.4, .2], [.4, .5], [.2, .5]]
+    dialog._edited(points)
+    region_id = dialog.current_id
+    dialog._delete_region()
+    dialog._undo()
+    assert dialog.project["regions"][0]["id"] == region_id
+    dialog._redo()
+    assert dialog.project["regions"] == []
+
+
+def test_editing_pauses_playback_before_committing_a_keyframe(dialog):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    rect = dialog.canvas.image_rect
+    dialog._new()
+    dialog.timer.start()
+    QTest.mousePress(dialog.canvas, Qt.MouseButton.LeftButton,
+                     pos=QPoint(int(rect.center().x()), int(rect.center().y())))
+    assert not dialog.timer.isActive()
+    QTest.mouseRelease(dialog.canvas, Qt.MouseButton.LeftButton,
+                       pos=QPoint(int(rect.center().x()), int(rect.center().y())))
+
+
+def test_keyboard_steps_frames_pauses_playback_and_respects_bounds(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog.canvas.setFocus()
+    dialog.timer.start()
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_Right)
+    assert dialog.fi == 1 and not dialog.timer.isActive()
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_D)
+    assert dialog.fi == 2
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_Left)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_A)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_A)
+    assert dialog.fi == 0
+    dialog.timeline.setValue(5)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_Right)
+    assert dialog.fi == 5
+
+
+def test_numeric_fields_keep_arrow_editing_and_ctrl_right_can_still_step(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog._edited([[.2, .2], [.4, .2], [.4, .5], [.2, .5]])
+    dialog.end.setFocus()
+    QTest.keyClick(dialog.end, Qt.Key.Key_Up)
+    assert dialog.fi == 0 and dialog.end.value() == 1
+    QTest.keyClick(dialog.end, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    assert dialog.fi == 1
+
+
+def add_segmented_region(dialog):
+    original = np.zeros((64, 96), bool)
+    yy, xx = np.ogrid[:64, :96]
+    original[(xx - 24)**2 + (yy - 30)**2 < 12**2] = True
+    region = {"id": "auto-0", "label": "mosaic", "enabled": True, "start": 0, "end": 5,
+              "samples": {str(fi): {"box": [.1, .2, .4, .7], "mask": masks.pack_mask(original), "score": .8}
+                          for fi in range(6)}, "keyframes": []}
+    dialog.project["regions"].append(region)
+    dialog.current_id = region["id"]
+    dialog._list()
+    dialog._refresh()
+    return region, original
+
+
+def stroke(dialog, start, end=None, button=None):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    button = button or Qt.MouseButton.LeftButton
+    rect = dialog.canvas.image_rect
+    def point(p):
+        return QPoint(round(rect.x() + rect.width() * p[0]), round(rect.y() + rect.height() * p[1]))
+    QTest.mousePress(dialog.canvas, button, pos=point(start))
+    QTest.mouseMove(dialog.canvas, point(end or start))
+    QTest.mouseRelease(dialog.canvas, button, pos=point(end or start))
+
+
+def test_paint_preserves_segmentation_grows_box_and_only_changes_current_frame(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region, original = add_segmented_region(dialog)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_B)
+    dialog.brush_size.setValue(8)
+    stroke(dialog, (.65, .5), (.8, .5))
+    assert dialog.tool.currentData() == "paint"
+    edited = masks.region_at(region, 0, (64, 96))
+    assert edited.mask[30, 24] and edited.mask[32, 70]
+    assert not edited.mask[15, 10]  # The rectangle's empty corner stays empty.
+    assert edited.box[2] >= 77
+    assert region["keyframes"] == []
+    np.testing.assert_array_equal(masks.region_at(region, 1, (64, 96)).mask, original)
+    np.testing.assert_array_equal(masks.unpack_mask(region["samples"]["0"]["mask"]), original)
+    dialog._save()
+    saved = masks.load(dialog.project_path, dialog.src)
+    assert "0" in saved["regions"][0]["brushes"]
+    np.testing.assert_array_equal(masks.region_at(saved["regions"][0], 0, (64, 96)).mask, edited.mask)
+
+
+def test_eraser_and_undo_redo_restore_the_original_pixel_mask(dialog):
+    region, original = add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (24/96, 30/64))
+    assert not masks.region_at(region, 0, (64, 96)).mask[30, 24]
+    dialog._undo()
+    region = dialog.project["regions"][0]
+    np.testing.assert_array_equal(masks.region_at(region, 0, (64, 96)).mask, original)
+    dialog._redo()
+    region = dialog.project["regions"][0]
+    assert not masks.region_at(region, 0, (64, 96)).mask[30, 24]
+
+
+def test_brush_can_create_a_mask_without_a_rectangle_or_detection(dialog):
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    stroke(dialog, (.3, .4), (.6, .4))
+    region = dialog.project["regions"][0]
+    assert region["start"] == region["end"] == 0 and not region["keyframes"]
+    assert masks.region_at(region, 0, (64, 96)).mask.any()
+    assert masks.region_at(region, 1, (64, 96)) is None
+
+
+def test_requested_shortcuts_and_forward_copy_only_manual_edits(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region, original = add_segmented_region(dialog)
+    # The next frame's detector mask is elsewhere; it must stay there, and
+    # the previous frame's automatic component must not be copied with paint.
+    moved = np.zeros_like(original)
+    moved[5:12, 5:12] = True
+    region["samples"]["1"] = {"box": [5/96, 5/64, 12/96, 12/64], "mask": masks.pack_mask(moved)}
+    untouched = masks.add_region(dialog.project, 0, [[.85,.1],[.95,.1],[.95,.2],[.85,.2]], 0, 5)
+    unrelated = masks.region_at(untouched, 1, (64,96)).mask.copy()
+    for key, mode in [(Qt.Key.Key_R, "rectangle"), (Qt.Key.Key_S, "edit"), (Qt.Key.Key_B, "paint")]:
+        QTest.keyClick(dialog.canvas, key)
+        assert dialog.tool.currentData() == mode
+    size = dialog.brush_size.value()
+    assert size == dialog.canvas.brush_size == 65
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    assert dialog.brush_size.value() == size - 5
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    assert dialog.brush_size.value() == size
+    dialog.brush_size.setValue(6)
+    stroke(dialog, (.7,.7), (.8,.7))
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_F)
+    assert dialog.fi == 1
+    copied = masks.region_at(region, 1, (64,96)).mask
+    assert copied[8,8] and copied[44,70]
+    assert not copied[30,24]  # Original detected component stayed on frame 0.
+    np.testing.assert_array_equal(masks.region_at(untouched, 1, (64,96)).mask, unrelated)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_F)
+    assert dialog.fi == 2 and "2" in region["brushes"]
+    dialog._undo()
+    assert "2" not in dialog._region()["brushes"]
+    dialog._redo()
+    assert "2" in dialog._region()["brushes"]
+    dialog._save()
+    reopened = masks.load(dialog.project_path, dialog.src)
+    assert masks.fingerprint(reopened) == masks.fingerprint(dialog.project)
+    assert len(reopened["regions"][0]["samples"]) == 6
+
+
+def test_forward_after_navigation_targets_current_frame_and_stops_at_period_end(section_dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    d = section_dialog
+    d.tool.setCurrentIndex(d.tool.findData("paint"))
+    stroke(d, (.6,.6))
+    d._step_frame(1)
+    QTest.keyClick(d.canvas, Qt.Key.Key_F)
+    assert d.fi == 3 and "3" in d._region()["brushes"]
+    QTest.keyClick(d.canvas, Qt.Key.Key_F)
+    assert d.fi == 4
+    count = len(d.undo_stack)
+    QTest.keyClick(d.canvas, Qt.Key.Key_F)
+    assert d.fi == 4 and len(d.undo_stack) == count
+
+
+def test_corrupt_existing_project_is_never_replaced_by_an_empty_editor(dialog):
+    dialog.project_path.write_text('{"version": 1}', encoding="utf-8")
+    before = dialog.project_path.read_bytes()
+    with pytest.raises((ValueError, KeyError)):
+        editor.MaskReviewDialog(None, dialog.src, can_detect=False)
+    assert dialog.project_path.read_bytes() == before
+
+
+def test_outline_edit_on_detected_region_only_changes_current_frame(dialog):
+    region, original = add_segmented_region(dialog)
+    dialog._edited([[.6,.6],[.8,.6],[.8,.8],[.6,.8]])
+    assert not region["keyframes"] and "0" in region["frame_shapes"]
+    np.testing.assert_array_equal(masks.region_at(region, 1, (64,96)).mask, original)
+    assert masks.region_at(region, 0, (64,96)).mask[180,180]
+    dialog.keys.setCurrentRow(0)
+    dialog._delete_key()
+    np.testing.assert_array_equal(masks.region_at(region, 0, (64,96)).mask, original)
+    dialog._undo()
+    dialog._save()
+    reopened = masks.load(dialog.project_path)
+    np.testing.assert_array_equal(masks.region_at(reopened["regions"][0], 1, (64,96)).mask, original)
+
+
+def test_drawing_rectangles_never_replaces_selected_auto_region(dialog):
+    region, original = add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("rectangle"))
+    for start, end in [((.6,.6),(.7,.7)), ((.8,.7),(.9,.8))]:
+        stroke(dialog, start, end)
+    assert len(dialog.project["regions"]) == 3
+    assert not region["keyframes"]
+    for f in range(6):
+        np.testing.assert_array_equal(masks.region_at(region, f, (64,96)).mask, original)
+
+
+def test_edit_merge_save_and_reopen_preserves_original_samples(dialog):
+    import copy
+    region, original = add_segmented_region(dialog)
+    dialog.project["original_masks"] = masks.original_snapshot(dialog.project)
+    before = copy.deepcopy(region["samples"])
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    stroke(dialog, (.6,.6))
+    other = masks.add_region(dialog.project, 0, [[.5,.2],[.7,.2],[.7,.4],[.5,.4]], 0, 5)
+    dialog.project, dialog.current_id = masks.merge_selected(dialog.project, [region["id"], other["id"]], 0, 6)
+    dialog._list()
+    dialog._refresh()
+    stroke(dialog, (.8,.6))
+    expected = [masks.region_at(dialog._region(), f, (64,96)).mask.copy() for f in range(6)]
+    dialog._save()
+    reopened = editor.MaskReviewDialog(None, dialog.src, can_detect=False)
+    try:
+        assert reopened.project["original_masks"]["regions"][0]["samples"] == before
+        for f in range(6):
+            np.testing.assert_array_equal(masks.region_at(reopened.project["regions"][0], f, (64,96)).mask, expected[f])
+    finally:
+        reopened.reject()
+        reopened.deleteLater()
+
+
+@pytest.fixture
+def section_dialog(dialog):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    d = editor.MaskReviewDialog(dialog, dialog.src, can_detect=False, start_s=2/6, duration_s=3/6)
+    d.show()
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance().processEvents()
+    yield d
+    d.dirty = False
+    d.reject()
+    d.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_review_starts_at_selected_period_and_navigation_stays_inside(section_dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    d = section_dialog
+    assert d.fi == d.timeline.minimum() == d.frame_box.minimum() == 2
+    assert d.timeline.maximum() == d.frame_box.maximum() == 4
+    QTest.keyClick(d.canvas, Qt.Key.Key_Left)
+    assert d.fi == 2
+    QTest.keyClick(d.canvas, Qt.Key.Key_D)
+    QTest.keyClick(d.canvas, Qt.Key.Key_D)
+    QTest.keyClick(d.canvas, Qt.Key.Key_D)
+    assert d.fi == 4
+    d.timer.start()
+    d._next_frame()
+    assert not d.timer.isActive() and d.fi == 4
+
+
+def test_section_brush_saves_absolute_source_frame_numbers(section_dialog):
+    d = section_dialog
+    d.tool.setCurrentIndex(d.tool.findData("paint"))
+    stroke(d, (.3, .4), (.6, .4))
+    region = d.project["regions"][0]
+    assert region["start"] == region["end"] == 2
+    assert list(region["brushes"]) == ["2"]
+    d._save()
+    saved = masks.load(d.project_path, d.src)
+    assert saved["frames"] == 6 and "2" in saved["regions"][0]["brushes"]
+
+
+def test_scoped_detection_command_contains_the_selected_period(section_dialog, monkeypatch):
+    calls = []
+    monkeypatch.setattr(editor.QProcess, "start", lambda self, program, args: calls.append(args))
+    section_dialog._detect()
+    args = calls[0]
+    assert float(args[args.index("--start") + 1]) == 2/6
+    assert float(args[args.index("--duration") + 1]) == 3/6
+    section_dialog._scan_done(1)
+
+
+def test_regions_outside_review_period_are_hidden_but_preserved(section_dialog):
+    d = section_dialog
+    points = [[.2, .2], [.4, .2], [.4, .5], [.2, .5]]
+    masks.add_region(d.project, 0, points, 0, 1)
+    masks.add_region(d.project, 2, points, 2, 4)
+    d._list()
+    assert d.regions.count() == 1
+    assert len(d.project["regions"]) == 2
+
+
+def test_merge_selection_is_undoable_and_preserves_a_single_uniform_overlay(dialog):
+    points = [[.2, .2], [.5, .2], [.5, .6], [.2, .6]]
+    masks.add_region(dialog.project, 0, points, 0, 5)
+    masks.add_region(dialog.project, 0, points, 0, 5)
+    dialog._list()
+    dialog._refresh()
+    before, _, overlap, _ = dialog.canvas.overlay_layers(dialog.frame.shape[:2])
+    assert before.dtype == bool and overlap
+    h, w = dialog.frame.shape[:2]
+    expected = np.zeros((h, w), bool)
+    for r in dialog.project["regions"]:
+        d = masks.region_at(r, dialog.fi, (h, w))
+        expected |= cv2.resize(d.mask.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
+    dialog.regions.selectAll()
+    dialog._merge_regions()
+    assert len(dialog.project["regions"]) == 1
+    after, _, overlap, _ = dialog.canvas.overlay_layers(dialog.frame.shape[:2])
+    np.testing.assert_array_equal(masks.region_at(dialog.project["regions"][0], dialog.fi, (h, w)).mask, expected)
+    assert after.dtype == bool
+    assert not overlap
+    dialog._undo()
+    assert len(dialog.project["regions"]) == 2
+
+
+def test_reset_period_can_restart_editing_and_is_itself_undoable(dialog):
+    dialog._edited([[.2, .2], [.4, .2], [.4, .5], [.2, .5]])
+    assert len(dialog.project["regions"]) == 1
+    dialog._reset_masks()
+    assert not dialog.project["regions"]
+    dialog._undo()
+    assert len(dialog.project["regions"]) == 1
+
+
+def test_independent_reset_interval_keeps_other_frames_and_survives_save(dialog):
+    import copy
+    region, original = add_segmented_region(dialog)
+    dialog.project["original_masks"] = masks.original_snapshot(dialog.project)
+    changed = [[.6,.6],[.8,.6],[.8,.8],[.6,.8]]
+    for frame in range(6):
+        masks.set_frame_shape(region, frame, changed)
+    before = copy.deepcopy(dialog.project)
+    dialog.reset_start.setText("00:00.333333333")
+    dialog.reset_end.setText("00:00.666666667")
+    dialog.reset_masks.click()
+    def at(project, frame):
+        return next(d.mask for r in project["regions"] if (d := masks.region_at(r, frame, (64,96))) is not None)
+    for frame in range(6):
+        expected = original if frame in (2,3) else at(before, frame)
+        np.testing.assert_array_equal(at(dialog.project, frame), expected)
+    assert dialog.first_frame == 0 and dialog.stop_frame == 6
+    assert dialog.start_s == 0. and dialog.duration_s is None
+    reset = copy.deepcopy(dialog.project)
+    dialog._undo()
+    for frame in range(6):
+        np.testing.assert_array_equal(at(dialog.project, frame), at(before, frame))
+    dialog._redo()
+    assert dialog.project == reset
+    dialog._save()
+    assert masks.load(dialog.project_path) == reset
+
+
+def test_reset_can_target_source_frames_outside_review_without_changing_review(section_dialog):
+    d = section_dialog
+    region, original = add_segmented_region(d)
+    d.project["original_masks"] = masks.original_snapshot(d.project)
+    masks.set_frame_shape(region, 0, [[.6,.6],[.8,.6],[.8,.8],[.6,.8]])
+    d.reset_start.setText("00:00:00")
+    d.reset_end.setText("0.166666667")
+    d.reset_masks.click()
+    restored = next(r for r in d.project["regions"] if r["start"] == 0)
+    np.testing.assert_array_equal(masks.region_at(restored, 0, (64,96)).mask, original)
+    assert (d.first_frame, d.stop_frame, d.fi) == (2,5,2)
+    assert (d.timeline.minimum(), d.timeline.maximum()) == (2,4)
+    assert d.start_s == 2/6 and d.duration_s == 3/6
+
+
+@pytest.mark.parametrize("start,end", [("0.5","0.2"),("0","2"),("nan","1"),("","1"),
+                                      ("wat","1"),("0","0"),("-1","1"),("0.2","0.21")])
+def test_invalid_reset_interval_cannot_change_masks_or_undo_history(dialog, start, end):
+    import copy
+    add_segmented_region(dialog)
+    before = copy.deepcopy(dialog.project)
+    count = len(dialog.undo_stack)
+    dialog.reset_start.setText(start)
+    dialog.reset_end.setText(end)
+    dialog.reset_masks.click()
+    assert dialog.project == before and len(dialog.undo_stack) == count
+    assert dialog.status.text()
+
+
+def test_brush_steps_by_five_and_clamps_to_valid_range(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    assert dialog.brush_size.singleStep() == 5
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    dialog.brush_size.setValue(65)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    assert dialog.brush_size.value() == dialog.canvas.brush_size == 70
+    dialog.brush_size.setValue(1)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    assert dialog.brush_size.value() == 1
+    dialog.brush_size.setValue(510)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    assert dialog.brush_size.value() == 512
+
+
+def test_rerun_this_frame_sends_a_single_frame_detection_period(section_dialog, monkeypatch):
+    calls = []
+    monkeypatch.setattr(editor.QProcess, "start", lambda self, program, args: calls.append(args))
+    section_dialog.timeline.setValue(3)
+    section_dialog._start_detection(frame_only=True)
+    args = calls[0]
+    assert float(args[args.index("--start") + 1]) == .5
+    assert float(args[args.index("--duration") + 1]) == 1/6
+    assert not section_dialog.reset_masks.isEnabled()
+    assert not section_dialog.reset_start.isEnabled() and not section_dialog.reset_end.isEnabled()
+    section_dialog._scan_done(1)
+    assert section_dialog.reset_masks.isEnabled()
+    assert section_dialog.reset_start.isEnabled() and section_dialog.reset_end.isEnabled()
+
+
+def test_detection_failure_log_survives_editor_closing(dialog, monkeypatch):
+    monkeypatch.setattr(editor.QProcess, "start", lambda *a: None)
+    dialog._start_detection()
+    path = dialog.scan_log_path
+    monkeypatch.setattr(editor.QProcess, "readAllStandardOutput", lambda self: b"detection failed: synthetic error\n")
+    dialog._scan_done(1)
+    assert path.exists() and "synthetic error" in path.read_text(encoding="utf-8")
+    assert "Worker exit code: 1" in path.read_text(encoding="utf-8")
+    assert str(path) in dialog.status.text()
+    dialog.reject()
+    assert path.exists()
+
+
+def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):
+    region, _ = add_segmented_region(dialog)
+    dialog.project["original_masks"] = masks.original_snapshot(dialog.project)
+    dialog._edited([[.6, .2], [.8, .2], [.8, .5], [.6, .5]])
+    dialog.timeline.setValue(3)
+    monkeypatch.setattr(editor.QProcess, "start", lambda *a: None)
+    dialog._start_detection(frame_only=True)
+    fresh = masks.inspect_source(dialog.src)
+    mask = np.zeros((64, 96), bool)
+    mask[20:40, 40:60] = True
+    fresh["regions"] = [{"id": "fresh", "label": "mosaic", "enabled": True, "start": 3, "end": 3,
+                          "samples": {"3": {"box": [40/96, 20/64, 60/96, 40/64], "mask": masks.pack_mask(mask)}},
+                          "keyframes": []}]
+    fresh["original_masks"] = masks.original_snapshot(fresh)
+    masks.save(fresh, dialog.scan_output)
+    dialog._scan_done(0)
+    current = [masks.region_at(r, 3, (64, 96)) for r in dialog.project["regions"]]
+    current = [d for d in current if d is not None]
+    assert len(current) == 1
+    np.testing.assert_array_equal(current[0].mask, mask)
+    dialog._undo()
+    assert len(dialog.project["regions"]) == 1
+    np.testing.assert_array_equal(masks.region_at(dialog.project["regions"][0], 3, (64, 96)).mask,
+                                  masks.unpack_mask(region["samples"]["3"]["mask"]))
+    assert masks.region_at(dialog.project["regions"][0], 0, (64, 96)).box[0] >= 57

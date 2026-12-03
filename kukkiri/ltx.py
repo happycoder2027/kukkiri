@@ -19,6 +19,59 @@ SEED = 42
 LEAD_STRENGTH = 0.85
 
 
+def _quantize_rows_eager(rows):
+    scale = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
+    return (rows.float() / scale).round().clamp(-127,127).to(torch.int8), scale
+
+
+_ROW_QUANTIZER = None
+_ROW_QUANTIZER_FAILED = False
+_ROW_DEQUANTIZER = None
+_ROW_DEQUANTIZER_FAILED = False
+
+
+def _quantize_rows(rows):
+    global _ROW_QUANTIZER, _ROW_QUANTIZER_FAILED
+    if (not rows.is_cuda or _ROW_QUANTIZER_FAILED or torch.compiler.is_compiling()
+            or os.environ.get("KUKKIRI_FUSED_INT8", "1") == "0"):
+        return _quantize_rows_eager(rows)
+    try:
+        if _ROW_QUANTIZER is None:
+            # Eager division rounding preserves int8 half-integer boundaries.
+            _ROW_QUANTIZER = torch.compile(_quantize_rows_eager, fullgraph=True, dynamic=True,
+                                          options={"eager_numerics.division_rounding": True})
+        return _ROW_QUANTIZER(rows)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as error:
+        _ROW_QUANTIZER_FAILED = True
+        logger.warning("Fused int8 row quantization unavailable; using eager operations: %s", error)
+        return _quantize_rows_eager(rows)
+
+
+def _dequantize_rows_eager(product, scale, weight_scale, bias, dtype):
+    y = (product.float() * scale * weight_scale).to(dtype)
+    return y if bias is None else y + bias
+
+
+def _dequantize_rows(product, scale, weight_scale, bias, dtype):
+    global _ROW_DEQUANTIZER, _ROW_DEQUANTIZER_FAILED
+    if (not product.is_cuda or _ROW_DEQUANTIZER_FAILED or torch.compiler.is_compiling()
+            or os.environ.get("KUKKIRI_FUSED_INT8", "1") == "0"):
+        return _dequantize_rows_eager(product, scale, weight_scale, bias, dtype)
+    try:
+        if _ROW_DEQUANTIZER is None:
+            _ROW_DEQUANTIZER = torch.compile(_dequantize_rows_eager, fullgraph=True, dynamic=True,
+                                            options={"emulate_precision_casts": True})
+        return _ROW_DEQUANTIZER(product, scale, weight_scale, bias, dtype)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception as error:
+        _ROW_DEQUANTIZER_FAILED = True
+        logger.warning("Fused int8 rescaling unavailable; using eager operations: %s", error)
+        return _dequantize_rows_eager(product, scale, weight_scale, bias, dtype)
+
+
 class Int8Linear(torch.nn.Module):
 
     def __init__(self, in_features: int, out_features: int, bias: bool) -> None:
@@ -33,9 +86,9 @@ class Int8Linear(torch.nn.Module):
         if rows.shape[0] <= 16:
             y = rows.float() @ (self.weight.float() * self.weight_scale[:, None]).t()
         else:
-            s = rows.abs().amax(-1, keepdim=True).float().clamp_min(1e-8) / 127.0
-            q = (rows.float() / s).round().clamp(-127, 127).to(torch.int8)
-            y = torch._int_mm(q, self.weight.t()).float() * s * self.weight_scale
+            q, s = _quantize_rows(rows)
+            y = _dequantize_rows(torch._int_mm(q, self.weight.t()), s, self.weight_scale, self.bias, x.dtype)
+            return y.reshape(*x.shape[:-1], self.out_features)
         y = y.to(x.dtype)
         if self.bias is not None:
             y = y + self.bias
@@ -282,7 +335,7 @@ class LtxRestorer:
         except Exception as e:
             if not self.compiled:
                 raise
-            failed = str(e).strip().splitlines()[-1][:300]
+            failed = f"{type(e).__name__}: {str(e).strip()[:1500]}"
         if failed is not None:
             import logging
 
@@ -308,6 +361,29 @@ class LtxRestorer:
 
     def restore_clip(self, tr, sp, cc, lead=None) -> np.ndarray:
         return self.restore_canvas(cc.crops, lead)
+
+    def _stage(self, name: str) -> None:
+        callback = getattr(self, "on_stage", None)
+        if callback is not None:
+            callback(name)
+
+    def _vae_tiling(self, height: int, width: int):
+        if not getattr(self, "tiled_vae", False) or max(height, width) <= 1024:
+            return None
+        from ltx_core.tiling import DimensionSizeConfig, TileSizeConfig
+
+        # Bound VAE activations spatially; the full latent still goes through
+        # the transformer, so resolution and global attention are preserved.
+        spatial = DimensionSizeConfig(tile_size=512, overlap=128)
+        # LTX 1.6.2's decoder requires a finite temporal output slice, even
+        # when only spatial tiling is needed. An explicit 128-frame window
+        # enables its temporal mapper and covers our <=97 padded frames
+        # without splitting time. Overlap also satisfies the encoder API.
+        temporal = DimensionSizeConfig(tile_size=128, overlap=16)
+        return TileSizeConfig(frames=temporal, height=spatial, width=spatial)
+
+    def _encode_video(self, video, tiling):
+        return self.encoder(video) if tiling is None else self.encoder.tiled_encode(video, tiling)
 
     @torch.inference_mode()
     def restore_canvas(self, crops, lead=None) -> np.ndarray:
@@ -341,16 +417,18 @@ class LtxRestorer:
         x = crops if isinstance(crops, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(crops))
         x = x.to(self.device).flip(-1)
         n, h, w = x.shape[:3]
+        tiling = self._vae_tiling(h, w)
         m = pad_len(n)
         if m > n:
             x = torch.cat([x, x[-1:].expand(m - n, -1, -1, -1)])
         video = (x.permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
-        ref = self.encoder(video).to(self.dtype)
+        self._stage("Encoding whole-picture frames")
+        ref = self._encode_video(video, tiling).to(self.dtype)
         conds = [VideoConditionByReferenceLatent(ref)]
         if lead is not None:
             y = lead if isinstance(lead, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(lead))
             y = (y.to(self.device).flip(-1).permute(3, 0, 1, 2)[None].float() / 127.5 - 1.0).to(self.vae_dtype)
-            conds.insert(0, VideoConditionByLatentIndex(self.encoder(y).to(self.dtype), LEAD_STRENGTH, 0))
+            conds.insert(0, VideoConditionByLatentIndex(self._encode_video(y, tiling).to(self.dtype), LEAD_STRENGTH, 0))
         if self.resident_blocks is not None:
             del video, x
             torch.cuda.empty_cache()
@@ -371,13 +449,15 @@ class LtxRestorer:
         state = _build_state(spec, tools, GaussianNoiser(generator=g), self.dtype, self.device)
         sigmas = torch.tensor(SIGMAS)
         for i in range(len(SIGMAS) - 1):
+            self._stage(f"LTX denoising step {i + 1} of {len(SIGMAS) - 1}")
             res, _ = SimpleDenoiser()(self.model, state, None, sigmas.to(self.device), i, self.context, None)
             state = _step_state(state, res.denoised, EulerDiffusionStep(), sigmas, i)
         out = tools.unpatchify(tools.clear_conditioning(state)).latent
         if self.resident_blocks is not None:
             del state, res, spec
             torch.cuda.empty_cache()
-        frames = torch.cat(list(self.decoder.decode_video(out.to(self.vae_dtype), None, g)))
+        self._stage("Decoding restored whole-picture frames")
+        frames = torch.cat(list(self.decoder.decode_video(out.to(self.vae_dtype), tiling, g)))
         out = (frames[:n].float().clamp(0, 1) * 255 + 0.5).to(torch.uint8).flip(-1).cpu().numpy()
         if self.resident_blocks is not None:
             del frames

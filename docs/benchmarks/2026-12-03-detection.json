@@ -1,0 +1,27 @@
+{
+  "four_frame_baseline": {
+    "batch_size": 4,
+    "batches": 180,
+    "decode_s": 1.262741000027745,
+    "cuts_s": 1.4371399000228848,
+    "inference_s": 3.1423174000665313,
+    "first_batch_s": 0.018139799998607486,
+    "tracking_s": 0.051757199988060165,
+    "wall_s": 5.936462400000892,
+    "peak_vram_mb": 181.5263671875
+  },
+  "full_batch_optimized": {
+    "batch_size": 32,
+    "batches": 23,
+    "decode_s": 1.0747647999887704,
+    "cuts_s": 0.6820489000238013,
+    "inference_s": 0.3912606999729178,
+    "first_batch_s": 0.018980000000738073,
+    "tracking_s": 0.03306030000385363,
+    "wall_s": 2.294624099995417,
+    "peak_vram_mb": 492.5048828125
+  },
+  "identical_projects": true,
+  "speedup": 2.5871176024050073,
+  "gpu": "NVIDIA GeForce RTX 5090"
+}

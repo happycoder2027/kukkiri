@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QStyle,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -134,6 +135,7 @@ class Job:
     status: str = "Waiting"
     status_args: dict | None = None
     output: Path | None = None
+    mask_project: Path | None = None
 
 
 def _clock(seconds: float) -> str:
@@ -451,6 +453,16 @@ class MainWindow(QMainWindow):
         self.sensitivity.setCurrentIndex(max(0, self.sensitivity.findData(self.settings.value("sensitivity", "normal"))))
         self.sensitivity.currentIndexChanged.connect(
             lambda: self.settings.setValue("sensitivity", self.sensitivity.currentData()))
+        self.gap, self.min_track_length, self.mask_padding = QSpinBox(), QSpinBox(), QSpinBox()
+        for box, key, low, high, default in ((self.gap, "gap", 0, 120, 6),
+                                            (self.min_track_length, "min_track_length", 1, 30, 2),
+                                            (self.mask_padding, "mask_padding", 0, 256, 0)):
+            box.setRange(low, high)
+            box.setValue(int(self.settings.value(key, default)))
+            box.valueChanged.connect(lambda value, k=key: self.settings.setValue(k, value))
+        self._t(self.gap.setToolTip, "Fill missed frames between matching detections. Larger values can connect unrelated areas. Scene cuts are never bridged. Default: 6 frames.")
+        self._t(self.min_track_length.setToolTip, "Minimum track span, including filled gaps. Set to 1 to keep single-frame finds; this can restore false detections. Default: 2 frames.")
+        self._t(self.mask_padding.setToolTip, "Expand masks by this many extra pixels at processing resolution, including VR eye resolution. Covers mosaic edges but may redraw surrounding detail. Default: 0 pixels.")
         self.vr = QComboBox()
         for key, value in (("No (flat video)", ""), ("Side-by-side 180°", "sbs"),
                            ("Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)", "sbs-fisheye")):
@@ -478,8 +490,25 @@ class MainWindow(QMainWindow):
             box.setChecked(self.settings.value(key, "false") == "true")
             box.toggled.connect(lambda on, k=key: self.settings.setValue(k, "true" if on else "false"))
         self._t(self.max_1080p.setText, "Limit to 1080p (faster for 4K videos)")
-        self._t(self.skip_check.setText, "Restore even if a video looks uncensored")
+        self._t(self.skip_check.setText, "Skip initial mosaic check (still uses automatic detection)")
+        self._t(self.skip_check.setToolTip, "Only bypasses the initial input check. Does not force restoration or enable whole-picture mode; automatic detection and face exclusion still apply.")
         self._t(self.keep_fps.setText, "Keep 60 fps videos at their full frame rate (kiyo-ltx, about twice as slow)")
+        self.full_frame = QCheckBox()
+        self._t(self.full_frame.setText, "Restore whole picture (kiyo-ltx; redraws everything)")
+        self._t(self.full_frame.setToolTip, "Use for synthetic test mosaics or when automatic detection misses the mosaic. Redraws the entire picture, including faces and areas without a mosaic. Requires kiyo-ltx and flat video. Detection settings do not apply.")
+        self.mode_note = QLabel(self)
+        self.mode_note.setWordWrap(True)
+        self._t(self.mode_note.setText, "Whole-picture mode: the initial check and LTX compilation are off; detection settings do not apply.")
+        self.full_frame.setChecked(self.settings.value("full_frame", "false") == "true")
+        self.full_frame.toggled.connect(lambda on: self.settings.setValue("full_frame", "true" if on else "false"))
+        self.full_frame.toggled.connect(self._restore_mode_changed)
+        self.compile_ltx = QCheckBox()
+        self._t(self.compile_ltx.setText, "Compile LTX (longer preparation, faster processing)")
+        self._t(self.compile_ltx.setToolTip, "Leave off for short tests: skips compilation and blank-clip warmup. Enable for longer automatic restores to improve processing speed. Model weights still need to load on every run. Whole-picture mode skips compilation.")
+        self.compile_ltx.setChecked(self.settings.value("compile_ltx", "false") == "true")
+        self.compile_ltx.toggled.connect(lambda on: self.settings.setValue("compile_ltx", "true" if on else "false"))
+        self.vr.currentIndexChanged.connect(self._restore_mode_changed)
+        self._restore_mode_changed()
         from kukkiri.health import ram_bytes
 
         card_gb = max((gb for _, _, gb in self.gpus), default=0.0)
@@ -515,9 +544,18 @@ class MainWindow(QMainWindow):
         for widget in (self.resource_heading, info):
             self._t(widget.setToolTip, "Still being tested. If kukkiri runs out of memory, set these back to their defaults.")
         form = QFormLayout()
+        whole_row = QWidget()
+        whole_layout = QVBoxLayout(whole_row)
+        whole_layout.setContentsMargins(0, 0, 0, 0)
+        whole_layout.addWidget(self.full_frame)
+        whole_layout.addWidget(self.mode_note)
         for key, field in (("Model", self.model), ("Weights folder", self._with_browse(self.weights, "weights")),
+                           ("", whole_row), ("", self.compile_ltx),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           ("Fill detection gaps (frames)", self.gap),
+                           ("Minimum track length (frames)", self.min_track_length),
+                           ("Extra mask expansion (pixels)", self.mask_padding),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -545,6 +583,8 @@ class MainWindow(QMainWindow):
         self.folder_btn.clicked.connect(self._pick_folder)
         self.remove_btn = QPushButton()
         self.remove_btn.clicked.connect(self._remove_selected)
+        self.review_btn = QPushButton()
+        self.review_btn.clicked.connect(self._review_masks)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
@@ -572,7 +612,7 @@ class MainWindow(QMainWindow):
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
         buttons = QHBoxLayout()
-        for b in (self.add_btn, self.folder_btn, self.remove_btn, self.up_btn, self.down_btn, self.advanced_btn):
+        for b in (self.add_btn, self.folder_btn, self.remove_btn, self.review_btn, self.up_btn, self.down_btn, self.advanced_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
         for b in (self.previews, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
@@ -601,6 +641,7 @@ class MainWindow(QMainWindow):
 
         for setter, key in ((self.check_btn.setText, "System check"), (self.add_btn.setText, "Add videos"),
                             (self.folder_btn.setText, "Add folder"), (self.remove_btn.setText, "Remove"),
+                            (self.review_btn.setText, "Review masks"),
                             (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
                             (self.advanced_btn.setText, "Advanced"),
                             (self.previews.setText, "Before/after previews"),
@@ -957,6 +998,24 @@ class MainWindow(QMainWindow):
         self.settings.setValue("model", self.model.currentData())
         if not self.settings.value("weights", ""):
             self.weights.setText(str(default_dir(self._version())))
+        if hasattr(self, "compile_ltx"):
+            self._restore_mode_changed()
+
+    def _restore_mode_changed(self) -> None:
+        ltx = is_ltx(self._version())
+        available = ltx and not self.vr.currentData() and not MAC
+        if not available:
+            self.full_frame.setChecked(False)
+        self.full_frame.setEnabled(available)
+        whole = self.full_frame.isChecked()
+        self.mode_note.setVisible(whole)
+        if whole:
+            self.skip_check.setChecked(False)
+        if whole or not ltx:
+            self.compile_ltx.setChecked(False)
+        for widget in (self.sensitivity, self.gap, self.min_track_length, self.mask_padding, self.skip_check):
+            widget.setEnabled(not whole)
+        self.compile_ltx.setEnabled(ltx and not whole)
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -982,11 +1041,18 @@ class MainWindow(QMainWindow):
             if path.suffix.lower() not in VIDEO_EXTS:
                 continue
             job = Job(path, "", "")
+            saved_masks = path.with_suffix(".kukkiri-masks.json")
+            if saved_masks.exists():
+                job.mask_project = saved_masks
+                self.full_frame.setChecked(False)
             self.jobs.append(job)
             r = self.table.rowCount()
             self.table.insertRow(r)
             for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", ""]):
                 self.table.setItem(r, c, QTableWidgetItem(text))
+            if job.mask_project:
+                self.table.item(r, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
+                self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
             self._trim_button(r, job)
             bar = QProgressBar()
             bar.setRange(0, 1000)
@@ -1008,6 +1074,41 @@ class MainWindow(QMainWindow):
     def _last_folder(self) -> str:
         last = self.settings.value("last_folder", "") or ""
         return last if last and Path(last).is_dir() else str(Path.home())
+
+    def _review_masks(self) -> None:
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        if len(rows) != 1:
+            QMessageBox.information(self, "kukkiri", tr("Select one video to review its masks"))
+            return
+        row, job = rows[0], self.jobs[rows[0]]
+        if row == self.current and self.proc is not None:
+            QMessageBox.information(self, "kukkiri", tr("The current restoration keeps running. Review this video after it finishes."))
+            return
+        if self.vr.currentData():
+            QMessageBox.information(self, "kukkiri", tr("Mask projects currently support flat video; set VR video to No."))
+            return
+        try:
+            from kukkiri.mask_editor import MaskReviewDialog
+
+            dialog = MaskReviewDialog(self, job.src, project_path=job.mask_project, weights=self.weights.text(),
+                                      model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
+                                      gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
+                                      start_s=_seconds(job.start or "0"),
+                                      duration_s=_seconds(job.duration) if job.duration else None)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                job.mask_project = dialog.project_path
+                self.full_frame.setChecked(False)
+                self.table.item(row, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
+                if job.status != "Waiting":
+                    self._set(row, "Waiting", 0, "", "")
+                self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
+                if hasattr(dialog, "project"):
+                    from kukkiri.mask_review import fingerprint
+                    self._log_full(f"reviewed masks saved: {fingerprint(dialog.project)}; "
+                                   f"{len(dialog.project['regions'])} regions")
+            dialog.deleteLater()
+        except Exception as e:
+            QMessageBox.warning(self, tr("Review masks"), str(e))
 
     def _pick_files(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS))
@@ -1108,6 +1209,9 @@ class MainWindow(QMainWindow):
 
 
     def _start_queue(self) -> None:
+        if (self.full_frame.isChecked() or self.vr.currentData()) and any(j.mask_project and j.status != "Done" for j in self.jobs):
+            QMessageBox.warning(self, "kukkiri", tr("Reviewed masks use region restoration. Turn off whole-picture mode and VR."))
+            return
         weights = Path(self.weights.text())
         if missing(weights, self._version()):
             msg = tr("kukkiri needs the {model} model weights (about {size}). Download them now into\n{weights}?",
@@ -1141,13 +1245,24 @@ class MainWindow(QMainWindow):
             n += 1
         args = ["-m", "kukkiri", "restore", str(job.src), "-o", str(job.output), "--weights", self.weights.text(),
                 "--model", model]
+        if job.mask_project:
+            args += ["--mask-project", str(job.mask_project)]
+        if self.full_frame.isChecked():
+            args.append("--full-frame")
+        elif is_ltx(version_of(model)) and not self.compile_ltx.isChecked():
+            args.append("--no-ltx-compile")
         if self.previews.isChecked():
             args.append("--previews")
-        if self.sensitivity.currentData() != "normal":
-            args += ["--sensitivity", self.sensitivity.currentData()]
+        if not self.full_frame.isChecked():
+            if self.sensitivity.currentData() != "normal":
+                args += ["--sensitivity", self.sensitivity.currentData()]
+            for flag, box, default in (("--gap", self.gap, 6), ("--min-track-length", self.min_track_length, 2),
+                                        ("--mask-padding", self.mask_padding, 0)):
+                if box.value() != default:
+                    args += [flag, str(box.value())]
         if self.max_1080p.isChecked():
             args.append("--max-1080p")
-        if self.skip_check.isChecked():
+        if self.skip_check.isChecked() and not self.full_frame.isChecked():
             args.append("--skip-check")
         if self.keep_fps.isChecked():
             args.append("--keep-fps")
@@ -1221,6 +1336,8 @@ class MainWindow(QMainWindow):
                 self._set(self.current, "Checking")
             elif line.startswith("cutting"):
                 self._set(self.current, "Cutting section")
+            elif line.startswith(("preparing: ", "ltx: ")):
+                self._set(self.current, line.split(": ", 1)[1])
             if not _NOISE_RE.search(line) and not _LOG_NOISE_RE.search(line):
                 self.log.appendPlainText(line)
 

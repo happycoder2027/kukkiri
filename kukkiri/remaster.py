@@ -45,6 +45,18 @@ class RemasterConfig:
     vr_lens: str = "equirect"
     full_frame: bool = False
     codec: str = "h264"
+    mask_padding: int = 0
+    ltx_compile: bool = True
+    mask_review: dict | None = None
+    review_offset_s: float = 0.
+
+    def __post_init__(self):
+        if self.mask_review is not None and (self.full_frame or self.vr):
+            raise ValueError("Reviewed masks cannot be combined with whole-picture mode or VR")
+        for name, low, high in (("gap", 0, 120), ("min_length", 1, 30), ("mask_padding", 0, 256)):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer from {low} to {high}")
 
 
 VR_MAX_BITRATE = 80_000_000
@@ -59,6 +71,7 @@ class ProgressEvent:
     frames_done: int = 0
     frames_total: int = 0
     eta_s: float | None = None
+    detail: str | None = None
 
 
 ProgressCallback = Callable[[ProgressEvent], None]
@@ -83,6 +96,7 @@ class RemasterResult:
     output_bitrate: int = 0
     output_bytes: int = 0
     tracks: list[tuple[int, int, float]] = field(default_factory=list)
+    n_face_tracks: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -164,7 +178,9 @@ def _ltx_resident_blocks() -> int | None:
 def _load_full_frame(weights_dir: Path):
     from kukkiri.ltx import LtxRestorer
 
-    return LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks())
+    restorer = LtxRestorer(weights_dir, compile=False, resident_blocks=_ltx_resident_blocks())
+    restorer.tiled_vae = True
+    return restorer
 
 
 _MODEL_CACHE: dict = {}
@@ -182,7 +198,8 @@ def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
     if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
         return _build_models(weights_dir, cfg, threshold, batch, big)
-    key = (str(weights_dir), cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, threshold, batch)
+    key = (str(weights_dir), cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_compile,
+           cfg.mask_review is not None, threshold, batch)
     if key not in _MODEL_CACHE:
         _MODEL_CACHE.clear()
         _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch)
@@ -194,7 +211,8 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     from kukkiri.restorer import VideoRestorer
     from kukkiri.weights import detector_checkpoint, restore_detector_dir, restorer_weights
 
-    compile_ok = cfg.ltx and importlib.util.find_spec("triton") is not None and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0"
+    compile_ok = (cfg.ltx and cfg.ltx_compile and importlib.util.find_spec("triton") is not None
+                  and os.environ.get("KUKKIRI_LTX_COMPILE", "1") != "0")
     if compile_ok:
         from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
@@ -202,10 +220,12 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
         if cur is None or os.path.abspath(cur) == os.path.abspath(default_cache_dir()):
             os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(Path(weights_dir) / "inductor")
     det_dir = Path(weights_dir) / "vr" if cfg.vr else restore_detector_dir(weights_dir)
-    detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
-                              device=device.pick().value)
-    detector.fast = True
-    detector.trt = device.pick() is Device.CUDA
+    detector = None
+    if cfg.mask_review is None:
+        detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
+                                  device=device.pick().value)
+        detector.fast = True
+        detector.trt = device.pick() is Device.CUDA
     small = _small_card()
     if small:
         os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1")
@@ -257,7 +277,7 @@ def _cut_flags(batch, prev, cut_tv: float):
 
 
 def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: dict, cut_tv: float, vr=None,
-                  fisheye: bool = False) -> None:
+                  fisheye: bool = False, mask_padding: int = 0) -> None:
     from kukkiri.tracker import GappedTracker
     from kukkiri.streaming import SpanEmitter
 
@@ -277,7 +297,8 @@ def _produce_jobs(detector, frames, source, gap: int, min_length: int, stats: di
     try:
         with device.cuda_stream():
             tk = GappedTracker(max_gap=gap, min_length=min_length)
-            _detect_loop(detector, bq, tk, SpanEmitter(min_length=min_length), source, stats, cut_tv, vr, fisheye)
+            _detect_loop(detector, bq, tk, SpanEmitter(min_length=min_length), source, stats, cut_tv, vr, fisheye,
+                         mask_padding)
     except BaseException as e:
         stats.setdefault("error", e)
         frames.stop()
@@ -296,7 +317,8 @@ def _track_span(tr) -> tuple[int, int, float]:
     return tr.start, tr.end, float(area)
 
 
-def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fisheye: bool = False) -> None:
+def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fisheye: bool = False,
+                 mask_padding: int = 0) -> None:
     from kukkiri.geometry import SEAM, looks_mosaic
     from kukkiri.tracker import FACE_LABEL, is_face_track
 
@@ -304,6 +326,7 @@ def _detect_loop(detector, bq, tk, em, source, stats, cut_tv: float, vr=None, fi
     stats.setdefault("n_cuts", 0)
 
     def place(tr):
+        tr.mask_padding = mask_padding
         if not vr:
             return
         from kukkiri.vr import eye_bounds, eye_size, fisheye_share
@@ -533,15 +556,25 @@ def _remaster_once(
         threshold = round((0.2 if 0 < height < 720 else 0.35) * cfg.threshold_scale, 3)
     if cfg.vr:
         max_bitrate = max(max_bitrate, VR_MAX_BITRATE)
-    if progress:
-        progress(ProgressEvent(0.0, "preparing", 0, n_frames))
+
+    def preparing(detail):
+        from kukkiri import health
+
+        health.set_progress(detail)
+        if progress:
+            progress(ProgressEvent(0.0, "preparing", 0, n_frames, detail=detail))
+
     if cfg.full_frame:
+        from kukkiri import health
+
+        health.start_heartbeat(every_s=30)
+        preparing("Loading LTX weights for whole-picture restoration")
         detector, restorer, ltx = None, None, _load_full_frame(weights_dir)
     else:
         from kukkiri import health
 
         health.start_heartbeat()
-        health.set_progress("loading models")
+        preparing("Loading restoration models for saved masks" if cfg.mask_review is not None else "Loading detector and restoration models")
         detector, restorer = _load_models(weights_dir, cfg, threshold, batch, _above_1080p(info, cfg))
     logger.info(
         f"remaster {src.name}: {n_frames} frames @ {fps:.3f} fps, {height}p, thr {threshold}, batch {batch}"
@@ -559,9 +592,16 @@ def _remaster_once(
         fps, n_frames = fps / stride, -(-n_frames // stride)
     rng = {"start": frame_range[0], "end": frame_range[1]} if frame_range else {}
     window = max(CLIP, min_length - 1) + gap + 32
+    frame_budget = _frame_budget()
+    if cfg.full_frame:
+        from kukkiri import full_frame
+
+        window = full_frame.clip_length(scale_to or (height, width)) + 32
+        frame_budget = min(frame_budget, 512 << 20)
+        preparing("Opening video decoder and output encoder")
     try:
         if device.pick() is Device.CUDA:
-            frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=_frame_budget(),
+            frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=frame_budget,
                                       min_window=window, **rng)
         else:
             os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "2")
@@ -640,10 +680,34 @@ def _remaster_once(
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
         fisheye = cfg.vr == "sbs" and cfg.vr_lens == "fisheye"
+
+        def produce(store, rec):
+            if cfg.mask_review is not None:
+                from kukkiri.mask_review import produce_jobs
+
+                offset = cfg.review_offset_s + (frame_range[0] / float(info["fps"]) if frame_range else 0.)
+                produce_jobs(cfg.mask_review, store, rec, pstats, offset_s=offset, padding=cfg.mask_padding)
+            else:
+                _produce_jobs(detector, store, rec, gap, min_length, pstats, cfg.cut_tv, cfg.vr, fisheye, cfg.mask_padding)
         if cfg.full_frame:
             from kukkiri import full_frame
 
-            pstats["n_frames"] = full_frame.restore(frames, ltx, sink)
+            active_clip = [0, 0]
+
+            def full_stage(phase):
+                a, count = active_clip
+                detail = f"{phase}: frames {a + 1}-{a + count} of {n_frames}"
+                health.set_progress(detail)
+                if progress:
+                    progress(ProgressEvent(100 * done / max(n_frames, 1), "ltx", done, n_frames, detail=detail))
+
+            def full_clip(start, count):
+                active_clip[:] = [start, count]
+                full_stage("Restoring whole picture")
+
+            ltx.on_stage = full_stage
+            preparing("Reading frames for whole-picture restoration")
+            pstats["n_frames"] = full_frame.restore(frames, ltx, sink, on_clip=full_clip)
             touched, source, producer = range(pstats["n_frames"]), None, None
         elif getattr(restorer, "make_ltx", None) is not None:
             from kukkiri import staged
@@ -672,8 +736,7 @@ def _remaster_once(
 
             pass_progress("detect", 0, n_frames)
             plan_frames = SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0, min_window=64, **rng)
-            events = staged.plan(lambda rec: _produce_jobs(detector, plan_frames, rec, gap, min_length, pstats,
-                                                           cfg.cut_tv, cfg.vr, fisheye), plan_frames, len(frames),
+            events = staged.plan(lambda rec: produce(plan_frames, rec), plan_frames, len(frames),
                                 lambda k, n: pass_progress("detect", k, n))
             if "error" in pstats:
                 raise pstats["error"]
@@ -683,7 +746,9 @@ def _remaster_once(
                 progress(ProgressEvent(STAGED_SPANS["ltx"][0], "preparing", 0, n_frames))
             health.set_progress("loading LTX and warming it up (the first run compiles)")
             ltx = restorer.make_ltx()
-            ltx.warm(CLIP)
+            if ltx.compiled:
+                preparing("Compiling and warming LTX (the first run can take several minutes)")
+                ltx.warm(CLIP)
             t_pass[0] = time.time()
 
             def ltx_progress(k, n, fk=0, fn=0):
@@ -699,7 +764,7 @@ def _remaster_once(
             restorer.ltx = staged.ReplayLtx(results)
             if progress:
                 progress(ProgressEvent(STAGED_SPANS["remaster"][0], "preparing", 0, n_frames))
-            health.set_progress("loading kiyo's GPU engines (the first run builds them)")
+            preparing("Preparing kiyo GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
             source = JobSource(len(frames), maxsize=256)
 
@@ -712,22 +777,28 @@ def _remaster_once(
 
             producer = threading.Thread(target=replay, daemon=True)
         else:
-            health.set_progress("loading kiyo's GPU engines (the first run builds them)")
+            preparing("Preparing kiyo GPU engines (the first run builds them)")
             restorer.warm(CANVAS_SIZE)
-            if getattr(restorer, "ltx", None) is not None:
-                health.set_progress("warming LTX up (the first run compiles)")
+            if getattr(restorer, "ltx", None) is not None and restorer.ltx.compiled:
+                preparing("Compiling and warming LTX (the first run can take several minutes)")
                 restorer.ltx.warm(CLIP)
             source = JobSource(len(frames), maxsize=256)
-            producer = threading.Thread(
-                target=_produce_jobs, args=(detector, frames, source, gap, min_length, pstats, cfg.cut_tv, cfg.vr,
-                                            fisheye), daemon=True
-            )
+            producer = threading.Thread(target=produce, args=(frames, source), daemon=True)
         if producer:
             producer.start()
             touched = restore_stream(source, frames, restorer, sink, min_ahead=window)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
+        if cfg.mask_review is not None:
+            # Per-frame membership is internal validation state. The report
+            # below is JSON, so retain only its count after checking coverage.
+            reviewed_frames = pstats.pop("reviewed_frames", set())
+            pstats["n_reviewed_frames"] = len(reviewed_frames)
+            missing = sorted(reviewed_frames - set(touched))
+            if missing:
+                raise RuntimeError(f"Saved masks were scheduled but not restored on {len(missing)} frames; "
+                                   f"first section frame indices: {missing[:12]}. Output was not accepted.")
         if n_frames and pstats["n_frames"] < n_frames - max(2, round(fps)):
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
         writer.close()
@@ -760,6 +831,10 @@ def _remaster_once(
         "n_frames_touched": len(touched),
     }
     logger.info(f"remaster (detect + restore + encode): {remaster_s:.1f} s, {json.dumps(d)}")
+    if source is not None and hasattr(source, "timing"):
+        import sys
+
+        print("performance: " + json.dumps(source.timing), file=sys.stderr, flush=True)
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
@@ -785,4 +860,5 @@ def _remaster_once(
         output_bitrate=0 if part else int(probe(dst).get("bit_rate") or 0),
         output_bytes=dst.stat().st_size,
         tracks=tracks,
+        n_face_tracks=pstats.get("n_face_tracks", 0),
     )

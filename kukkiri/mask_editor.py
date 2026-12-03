@@ -1,0 +1,934 @@
+"""Local mask timeline. Video frames remain on the user's computer."""
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+import sys
+import tempfile
+import uuid
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
+                               QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
+                               QGroupBox, QFormLayout)
+
+from kukkiri import mask_review as masks
+from kukkiri.i18n import tr
+
+
+class MaskCanvas(QWidget):
+    edited = Signal(object)
+    selected = Signal(str)
+    interaction = Signal()
+    painted = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(480, 270)
+        self.frame = self.project = None
+        self.fi, self.region_id, self.mode = 0, None, "edit"
+        self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
+        self.image_rect = QRectF()
+        self.brush_size, self.stroke, self.cursor = 65, None, None
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def set_frame(self, frame, project, fi, region_id):
+        self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
+        self.points = []
+        for r in project["regions"]:
+            if r["id"] == region_id and r["start"] <= fi <= r["end"]:
+                points = masks.polygon_at(r, fi)
+                if points is None:
+                    d = masks.region_at(r, fi, frame.shape[:2])
+                    if d:
+                        h, w = frame.shape[:2]
+                        x0, y0, x1, y1 = d.box
+                        points = [[x0 / w, y0 / h], [x1 / w, y0 / h], [x1 / w, y1 / h], [x0 / w, y1 / h]]
+                if points is not None:
+                    self.points = np.asarray(points).tolist()
+        self.update()
+
+    def _screen(self, point):
+        return QPointF(self.image_rect.x() + point[0] * self.image_rect.width(),
+                       self.image_rect.y() + point[1] * self.image_rect.height())
+
+    def _normal(self, point):
+        r = self.image_rect
+        return [float(np.clip((point.x() - r.x()) / max(1, r.width()), 0, 1)),
+                float(np.clip((point.y() - r.y()) / max(1, r.height()), 0, 1))]
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#181818"))
+        if self.frame is None:
+            return
+        rgb = np.ascontiguousarray(self.frame[..., ::-1])
+        h, w = rgb.shape[:2]
+        scale = min(self.width() / w, self.height() / h)
+        self.image_rect = QRectF((self.width() - w * scale) / 2, (self.height() - h * scale) / 2, w * scale, h * scale)
+        painter.drawImage(self.image_rect, QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888))
+        if self.overlays or self.stroke is not None:
+            enabled, excluded, overlap, outlines = self.overlay_layers((h, w))
+            for mask, color in ((excluded & ~enabled, (255, 106, 106)), (enabled, (57, 224, 123))):
+                mh, mw = mask.shape
+                rgba = np.zeros((mh, mw, 4), np.uint8)
+                rgba[..., :3], rgba[..., 3] = color, mask.astype(np.uint8) * 75
+                painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
+            for region, d in outlines:
+                color = QColor("#39e07b" if region["enabled"] else "#ff6a6a")
+                x0, y0, x1, y1 = d.box
+                painter.setPen(QPen(color, 2 if region["id"] == self.region_id else 1))
+                painter.drawRect(QRectF(self._screen((x0 / w, y0 / h)), self._screen((x1 / w, y1 / h))))
+            if overlap:
+                painter.setPen(QColor("white"))
+                painter.fillRect(QRectF(self.image_rect.x(), self.image_rect.y(), self.image_rect.width(), 25), QColor(0, 0, 0, 180))
+                painter.drawText(self.image_rect.topLeft() + QPointF(5, 18), tr("Overlapping enabled masks: merge regions that belong together."))
+        points = [] if self.mode in ("paint", "erase") else self.draft or self.points
+        if points:
+            painter.setPen(QPen(QColor("#ffdc57"), 2))
+            painter.drawPolygon(QPolygonF([self._screen(p) for p in points]))
+            for point in points:
+                painter.drawEllipse(self._screen(point), 5, 5)
+        if self.mode in ("paint", "erase") and self.cursor is not None:
+            radius = self.brush_size * self.image_rect.width() / w / 2
+            painter.setPen(QPen(QColor("white"), 1))
+            painter.drawEllipse(self.cursor, radius, radius)
+
+    def overlay_layers(self, hw):
+        """One green coverage layer: overlapping masks never imply extra strength."""
+        ph, pw = max(1, round(self.image_rect.height())), max(1, round(self.image_rect.width()))
+        enabled, excluded = np.zeros((ph, pw), bool), np.zeros((ph, pw), bool)
+        overlap, outlines = False, []
+        for region in self.project["regions"]:
+            if not self.overlays or (self.stroke is not None and region["id"] == self.stroke["region_id"]):
+                continue
+            d = masks.region_at(region, self.fi, hw)
+            if d is None:
+                continue
+            mask = cv2.resize(d.mask.astype(np.uint8), (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
+            if region["enabled"]:
+                overlap = overlap or bool(np.logical_and(enabled, mask).any())
+                enabled |= mask
+            else:
+                excluded |= mask
+            outlines.append((region, d))
+        if self.stroke is not None:
+            s = self.stroke
+            mask = ((s["base"].astype(bool) | s["add"].astype(bool)) & ~s["erase"].astype(bool)).astype(np.uint8)
+            mask = cv2.resize(mask, (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
+            if s["enabled"]:
+                overlap = overlap or bool(np.logical_and(enabled, mask).any())
+                enabled |= mask
+            else:
+                excluded |= mask
+        return enabled, excluded, overlap, outlines
+
+    def _begin_brush(self, point, erasing):
+        region = next((r for r in self.project["regions"] if r["id"] == self.region_id), None)
+        if region is None:
+            for candidate in reversed(self.project["regions"]):
+                d = masks.region_at(candidate, self.fi, self.frame.shape[:2])
+                if d is None:
+                    continue
+                mh, mw = d.mask.shape
+                if d.mask[min(mh - 1, int(point[1] * mh)), min(mw - 1, int(point[0] * mw))]:
+                    region = candidate
+                    self.selected.emit(region["id"])
+                    break
+        if region is None and erasing:
+            return
+        add, erase = masks.brush_layers(region, self.fi, self.frame.shape[:2])
+        d = masks.region_at(region, self.fi, self.frame.shape[:2], apply_brush=False) if region else None
+        base = np.zeros_like(add) if d is None else cv2.resize(d.mask.astype(np.uint8),
+                   (add.shape[1], add.shape[0]), interpolation=cv2.INTER_NEAREST)
+        self.stroke = {"region_id": region["id"] if region else None, "frame": self.fi,
+                       "base": base, "add": add, "erase": erase, "last": point, "erasing": erasing,
+                       "enabled": region["enabled"] if region else True}
+        self._brush_to(point)
+
+    def _brush_to(self, point):
+        stroke = self.stroke
+        if stroke is not None:
+            masks.brush_line(stroke["add"], stroke["erase"], stroke["last"], point,
+                             self.brush_size, self.frame.shape[:2], stroke["erasing"])
+            stroke["last"] = point
+            self.update()
+
+    def finish_stroke(self):
+        stroke, self.stroke = self.stroke, None
+        if stroke is not None:
+            self.painted.emit(stroke)
+            self.update()
+
+    def mousePressEvent(self, event):
+        if self.frame is None or not self.image_rect.contains(event.position()):
+            return
+        self.interaction.emit()
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        point = self._normal(event.position())
+        if self.mode in ("paint", "erase"):
+            if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                self._begin_brush(point, self.mode == "erase" or event.button() == Qt.MouseButton.RightButton)
+            return
+        if self.mode == "polygon":
+            if event.button() == Qt.MouseButton.RightButton:
+                if len(self.draft) >= 3:
+                    self.edited.emit(self.draft)
+                self.draft = []
+            else:
+                self.draft.append(point)
+            self.update()
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.mode == "rectangle":
+            self.anchor, self.draft = point, []
+            return
+        for i, vertex in enumerate(self.points):
+            delta = self._screen(vertex) - event.position()
+            if abs(delta.x()) < 10 and abs(delta.y()) < 10:
+                self.drag = i
+                return
+        h, w = self.frame.shape[:2]
+        for r in reversed(self.project["regions"]):
+            d = masks.region_at(r, self.fi, (h, w))
+            if d and d.box[0] <= point[0] * w < d.box[2] and d.box[1] <= point[1] * h < d.box[3]:
+                self.selected.emit(r["id"])
+                break
+
+    def mouseMoveEvent(self, event):
+        self.cursor = event.position() if self.image_rect.contains(event.position()) else None
+        point = self._normal(event.position())
+        if self.stroke is not None:
+            self._brush_to(point)
+        elif self.anchor is not None:
+            a, b = self.anchor, point
+            self.draft = [[min(a[0], b[0]), min(a[1], b[1])], [max(a[0], b[0]), min(a[1], b[1])],
+                          [max(a[0], b[0]), max(a[1], b[1])], [min(a[0], b[0]), max(a[1], b[1])]]
+        elif self.drag is not None:
+            self.points[self.drag] = point
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self.stroke is not None:
+            self._brush_to(self._normal(event.position()))
+            self.finish_stroke()
+        elif self.anchor is not None:
+            if len(self.draft) == 4 and np.ptp(np.asarray(self.draft)[:, 0]) > .002 and np.ptp(np.asarray(self.draft)[:, 1]) > .002:
+                self.edited.emit(copy.deepcopy(self.draft))
+            self.anchor, self.draft = None, []
+        elif self.drag is not None:
+            self.edited.emit(copy.deepcopy(self.points))
+            self.drag = None
+        self.update()
+
+    def leaveEvent(self, event):
+        self.cursor = None
+        self.update()
+        super().leaveEvent(event)
+
+
+class MaskReviewDialog(QDialog):
+    def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
+                 gpu=0, can_detect=True, start_s=0., duration_s=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Review and edit masks"))
+        self.resize(1150, 730)
+        self.src = Path(src)
+        self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
+        # A failed load must never turn into an empty project that Save can
+        # overwrite. Report the failure to the caller and keep the file intact.
+        self.project = masks.load(self.project_path, self.src) if self.project_path.exists() else masks.inspect_source(self.src)
+        if "original_masks" not in self.project:
+            self.project["original_masks"] = masks.original_snapshot(self.project)
+        self.start_s, self.duration_s = start_s, duration_s
+        self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
+        self.cap = cv2.VideoCapture(str(self.src))
+        self.weights, self.model, self.sensitivity, self.gap, self.gpu = weights, model, sensitivity, gap, gpu
+        self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
+        self.undo_stack, self.redo_stack = [], []
+        self.last_edit = None
+        self.worker = self.scan_temp = None
+        self.scan_log = self.scan_log_path = None
+        self.canvas = MaskCanvas()
+        self.canvas.edited.connect(self._edited)
+        self.canvas.painted.connect(self._painted)
+        self.canvas.selected.connect(self._select_id)
+        self.timeline = QSlider(Qt.Orientation.Horizontal)
+        self.timeline.setRange(self.first_frame, self.stop_frame - 1)
+        self.timeline.valueChanged.connect(self._seek)
+        self.frame_box = QSpinBox()
+        self.frame_box.setRange(self.first_frame, self.stop_frame - 1)
+        self.frame_box.valueChanged.connect(self.timeline.setValue)
+        self.position = QLabel()
+        self.play = QPushButton(tr("Play / pause"))
+        self.timer = QTimer(self)
+        self.timer.setInterval(max(1, round(1000 / self.project["fps"])))
+        self.timer.timeout.connect(self._next_frame)
+        self.canvas.interaction.connect(self.timer.stop)
+        self.play.clicked.connect(lambda: self.timer.stop() if self.timer.isActive() else self.timer.start())
+        prev, nxt = QPushButton("◀"), QPushButton("▶")
+        prev.clicked.connect(lambda: self._step_frame(-1))
+        nxt.clicked.connect(lambda: self._step_frame(1))
+        prev.setToolTip(tr("Previous frame: Left or A"))
+        nxt.setToolTip(tr("Next frame: Right or D"))
+        self.overlay = QCheckBox(tr("Show masks"))
+        self.overlay.setChecked(True)
+        self.overlay.toggled.connect(lambda on: (setattr(self.canvas, "overlays", on), self.canvas.update()))
+        self.tool = QComboBox()
+        for text, value in (("Select / edit vertices (S)", "edit"), ("Draw rectangle (R)", "rectangle"),
+                            ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
+                            ("Erase mask (E)", "erase")):
+            self.tool.addItem(tr(text), value)
+        self.tool.currentIndexChanged.connect(self._tool_changed)
+        self.brush_size = QSpinBox()
+        self.brush_size.setRange(1, 512)
+        self.brush_size.setSingleStep(5)
+        self.brush_size.setValue(self.canvas.brush_size)
+        self.brush_size.setSuffix(" px")
+        self.brush_size.setEnabled(False)
+        self.brush_size.valueChanged.connect(lambda size: (setattr(self.canvas, "brush_size", size), self.canvas.update()))
+        self.brush_size.setToolTip(tr("Brush diameter in source pixels. Paint/erase changes only the current frame and preserves the detector mask elsewhere. Right-click temporarily erases."))
+        add = QPushButton(tr("Add region"))
+        add.clicked.connect(self._new)
+        self.undo_button, self.redo_button = QPushButton(tr("Undo")), QPushButton(tr("Redo"))
+        self.undo_button.clicked.connect(self._undo)
+        self.redo_button.clicked.connect(self._redo)
+        self.undo_button.setEnabled(False)
+        self.redo_button.setEnabled(False)
+        self.forward_button = QPushButton(tr("Carry edit forward (F)"))
+        self.forward_button.setToolTip(tr("Carry the last painted/erased patch or drawn shape forward. Automatic detections and other regions are kept. Advances one frame when still on the edited frame."))
+        self.forward_button.clicked.connect(self._forward_edit)
+        self.regions = QListWidget()
+        self.regions.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.regions.currentRowChanged.connect(self._selected)
+        self.regions.itemChanged.connect(self._enabled)
+        self.start, self.end = QSpinBox(), QSpinBox()
+        for box in (self.start, self.end):
+            box.setRange(0, self.project["frames"] - 1)
+            box.valueChanged.connect(self._range)
+        self.keys = QListWidget()
+        self.keys.itemDoubleClicked.connect(lambda item: self.timeline.setValue(item.data(Qt.ItemDataRole.UserRole)))
+        remove_key, delete = QPushButton(tr("Delete keyframe")), QPushButton(tr("Delete region"))
+        self.merge_button = QPushButton(tr("Merge selected regions (this period)"))
+        self.merge_button.setToolTip(tr("Ctrl-click or Shift-click enabled regions, then merge their mask shapes into one region for this review period. The enclosing rectangle is not filled."))
+        self.merge_button.clicked.connect(self._merge_regions)
+        remove_key.clicked.connect(self._delete_key)
+        delete.clicked.connect(self._delete_region)
+        self.detect = QPushButton(tr("Run detection only"))
+        self.detect.setEnabled(can_detect)
+        self.detect.setToolTip(tr("Wait for the current restoration to finish before starting GPU detection."))
+        self.detect.clicked.connect(self._detect)
+        self.detect_frame = QPushButton(tr("Rerun detection: this frame"))
+        self.detect_frame.setEnabled(can_detect)
+        self.detect_frame.setToolTip(tr("Run the detector on this frame only and replace its mask edits. Other frames are kept. Undo is available."))
+        self.detect_frame.clicked.connect(lambda: self._start_detection(frame_only=True))
+        self.reset_start = QLineEdit(f"{self.first_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
+        self.reset_end = QLineEdit(f"{self.stop_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
+        self.reset_group = QGroupBox(tr("Reset masks in a time interval"))
+        reset_form = QFormLayout(self.reset_group)
+        reset_form.addRow(tr("Reset start (included)"), self.reset_start)
+        reset_form.addRow(tr("Reset end (excluded)"), self.reset_end)
+        reset_help = QLabel(tr("Original-video times: seconds, mm:ss or hh:mm:ss. Only this reset uses these times; review and export periods stay unchanged."))
+        reset_help.setWordWrap(True)
+        reset_form.addRow(reset_help)
+        self.reset_masks = QPushButton(tr("Reset interval to original masks"))
+        self.reset_masks.setToolTip(tr("Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available."))
+        self.reset_masks.clicked.connect(self._reset_masks)
+        reset_form.addRow(self.reset_masks)
+        self.can_detect = can_detect
+        self.cancel_scan = QPushButton(tr("Cancel detection"))
+        self.cancel_scan.setEnabled(False)
+        self.cancel_scan.clicked.connect(self._cancel_scan)
+        open_project = QPushButton(tr("Open mask project"))
+        open_project.clicked.connect(self._open)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        help_text = QLabel(tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
+                              "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
+                              "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
+        help_text.setWordWrap(True)
+        sidebar = QVBoxLayout()
+        for widget in (self.detect, self.detect_frame, self.reset_group, self.cancel_scan, open_project, help_text, self.regions, QLabel(tr("Start frame")),
+                       self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
+                       remove_key, delete, self.merge_button):
+            sidebar.addWidget(widget)
+        view = QVBoxLayout()
+        view.addWidget(self.canvas, 1)
+        section_label = QLabel(tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
+                                  start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"]))
+        section_label.setWordWrap(True)
+        view.addWidget(section_label)
+        view.addWidget(self.timeline)
+        bar = QHBoxLayout()
+        for widget in (prev, self.play, nxt, self.frame_box, self.position, self.overlay):
+            bar.addWidget(widget)
+        view.addLayout(bar)
+        tools = QHBoxLayout()
+        tools.addWidget(self.tool)
+        tools.addWidget(add)
+        tools.addWidget(QLabel(tr("Brush diameter")))
+        tools.addWidget(self.brush_size)
+        tools.addWidget(self.undo_button)
+        tools.addWidget(self.redo_button)
+        tools.addWidget(self.forward_button)
+        view.addLayout(tools)
+        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Ctrl+Z/Y: undo/redo · Space: play"))
+        keyboard_help.setWordWrap(True)
+        view.addWidget(keyboard_help)
+        brush_help = QLabel(tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
+        brush_help.setWordWrap(True)
+        view.addWidget(brush_help)
+        body = QHBoxLayout()
+        body.addLayout(view, 3)
+        sidebar_widget = QWidget()
+        sidebar_widget.setLayout(sidebar)
+        sidebar_scroll = QScrollArea()
+        sidebar_scroll.setWidgetResizable(True)
+        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sidebar_scroll.setMinimumWidth(290)
+        sidebar_scroll.setWidget(sidebar_widget)
+        body.addWidget(sidebar_scroll, 1)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self._save)
+        self.buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(body, 1)
+        layout.addWidget(self.status)
+        layout.addWidget(self.buttons)
+        self._list()
+        self._seek(self.first_frame)
+        QApplication.instance().installEventFilter(self)
+        self.canvas.setFocus()
+
+    def _region(self):
+        return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
+
+    def _snapshot(self):
+        # Compressed automatic samples are immutable in this editor; share them
+        # between undo states instead of copying every frame's mask.
+        project = dict(self.project)
+        project["regions"] = [dict(r, keyframes=copy.deepcopy(r.get("keyframes", [])),
+                                   frame_shapes=dict(r.get("frame_shapes", {})),
+                                   brushes=dict(r.get("brushes", {}))) for r in self.project["regions"]]
+        return project
+
+    def _remember(self):
+        self.undo_stack.append(self._snapshot())
+        self.undo_stack = self.undo_stack[-30:]
+        self.redo_stack.clear()
+        self.undo_button.setEnabled(True)
+        self.redo_button.setEnabled(False)
+
+    def _restore_snapshot(self, project):
+        self.project, self.dirty = project, True
+        self.last_edit = None
+        if not any(r["id"] == self.current_id for r in project["regions"]):
+            self.current_id = None
+        self.undo_button.setEnabled(bool(self.undo_stack))
+        self.redo_button.setEnabled(bool(self.redo_stack))
+        self._list()
+        self._refresh()
+
+    def _undo(self):
+        if self.worker is not None:
+            return
+        if self.undo_stack:
+            self.redo_stack.append(self._snapshot())
+            self._restore_snapshot(self.undo_stack.pop())
+
+    def _redo(self):
+        if self.worker is not None:
+            return
+        if self.redo_stack:
+            self.undo_stack.append(self._snapshot())
+            self._restore_snapshot(self.redo_stack.pop())
+
+    def _list(self):
+        self.regions.blockSignals(True)
+        self.regions.clear()
+        for region in self.project["regions"]:
+            if region["end"] < self.first_frame or region["start"] >= self.stop_frame:
+                continue
+            label = tr({"mosaic": "Mosaic", "face": "Face detection", "manual": "Manual mask"}.get(region["label"], region["label"]))
+            text = f"{region['id']} · {label} · {region['start']}–{region['end']}"
+            sample = region.get("samples", {}).get(str(self.fi))
+            if sample:
+                text += f" · {sample.get('score', 1):.0%}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, region["id"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if region["enabled"] else Qt.CheckState.Unchecked)
+            self.regions.addItem(item)
+            if region["id"] == self.current_id:
+                self.regions.setCurrentItem(item)
+        self.regions.blockSignals(False)
+        self._details()
+
+    def _details(self):
+        region = self._region()
+        self.keys.clear()
+        for box, key in ((self.start, "start"), (self.end, "end")):
+            box.blockSignals(True)
+            box.setEnabled(region is not None)
+            box.setValue(region[key] if region else self.fi)
+            box.blockSignals(False)
+        if region:
+            for f in sorted(map(int, region.get("frame_shapes", {}))):
+                if self.first_frame <= f < self.stop_frame:
+                    item = QListWidgetItem(f"{tr('Shape frame')}: {f}")
+                    item.setData(Qt.ItemDataRole.UserRole, f)
+                    item.setData(Qt.ItemDataRole.UserRole + 1, "shape")
+                    self.keys.addItem(item)
+            for k in region.get("keyframes", []):
+                if not self.first_frame <= k["frame"] < self.stop_frame:
+                    continue
+                item = QListWidgetItem(f"{k['frame']}  ({k['frame'] / self.project['fps']:.2f}s)")
+                item.setData(Qt.ItemDataRole.UserRole, k["frame"])
+                item.setData(Qt.ItemDataRole.UserRole + 1, "polygon")
+                self.keys.addItem(item)
+            for frame in sorted(map(int, region.get("brushes", {}))):
+                if not self.first_frame <= frame < self.stop_frame:
+                    continue
+                item = QListWidgetItem(f"{tr('Painted frame')}: {frame}")
+                item.setData(Qt.ItemDataRole.UserRole, frame)
+                item.setData(Qt.ItemDataRole.UserRole + 1, "brush")
+                self.keys.addItem(item)
+
+    def _selected(self, row):
+        self.timer.stop()
+        item = self.regions.item(row)
+        self.current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        self._details()
+        self._refresh()
+
+    def _select_id(self, region_id):
+        for row in range(self.regions.count()):
+            if self.regions.item(row).data(Qt.ItemDataRole.UserRole) == region_id:
+                self.regions.setCurrentRow(row)
+                return
+
+    def _enabled(self, item):
+        self._remember()
+        region = next(r for r in self.project["regions"] if r["id"] == item.data(Qt.ItemDataRole.UserRole))
+        region["enabled"] = item.checkState() == Qt.CheckState.Checked
+        self.dirty = True
+        self._refresh()
+
+    def _seek(self, frame):
+        frame = max(self.first_frame, min(self.stop_frame - 1, frame))
+        self.canvas.finish_stroke()
+        if int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame:
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
+        ok, value = self.cap.read()
+        if not ok:
+            self.timer.stop()
+            self.status.setText(tr("Could not decode this frame"))
+            return
+        self.fi, self.frame = frame, value
+        self.frame_box.blockSignals(True)
+        self.frame_box.setValue(frame)
+        self.frame_box.blockSignals(False)
+        self.position.setText(tr("Section {elapsed:.2f}s / {length:.2f}s · Source {source:.2f}s",
+                                  elapsed=(frame - self.first_frame) / self.project["fps"],
+                                  length=(self.stop_frame - self.first_frame) / self.project["fps"],
+                                  source=frame / self.project["fps"]))
+        self._refresh()
+
+    def _refresh(self):
+        if self.frame is not None:
+            self.canvas.set_frame(self.frame, self.project, self.fi, self.current_id)
+
+    def _next_frame(self):
+        if self.worker is not None:
+            self.timer.stop()
+            return
+        if self.fi >= self.timeline.maximum():
+            self.timer.stop()
+        else:
+            self.timeline.setValue(self.fi + 1)
+
+    def _step_frame(self, delta):
+        if self.worker is not None:
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        self.timeline.setValue(max(self.timeline.minimum(), min(self.timeline.maximum(), self.fi + delta)))
+        self.canvas.setFocus()
+
+    def eventFilter(self, watched, event):
+        if (event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget)
+                or watched.window() is not self):
+            return False
+        key, modifiers = event.key(), event.modifiers()
+        control = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        if control and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            self._step_frame(-1 if key == Qt.Key.Key_Left else 1)
+            return True
+        if isinstance(watched, (QLineEdit, QAbstractSpinBox)):
+            return False  # Keep text and numeric-field editing intact.
+        if control and key in (Qt.Key.Key_Z, Qt.Key.Key_Y):
+            if key == Qt.Key.Key_Y or modifiers & Qt.KeyboardModifier.ShiftModifier:
+                self._redo()
+            else:
+                self._undo()
+            return True
+        if modifiers != Qt.KeyboardModifier.NoModifier:
+            return False
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
+            self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
+        elif key in (Qt.Key.Key_S, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
+            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
+            self.tool.setCurrentIndex(self.tool.findData(mode))
+        elif key in (Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            self.brush_size.setValue(self.brush_size.value() + (-5 if key in (Qt.Key.Key_C, Qt.Key.Key_BracketLeft) else 5))
+        elif key == Qt.Key.Key_F:
+            self._forward_edit()
+        elif key == Qt.Key.Key_Space and not isinstance(watched, (QCheckBox, QPushButton, QListWidget)):
+            self.play.click()
+        else:
+            return False
+        return True
+
+    def _tool_changed(self):
+        self.canvas.finish_stroke()
+        self.canvas.mode = self.tool.currentData()
+        self.canvas.draft = []
+        self.brush_size.setEnabled(self.canvas.mode in ("paint", "erase"))
+        self.canvas.update()
+
+    def _new(self):
+        self.timer.stop()
+        self.current_id = None
+        self.regions.setCurrentRow(-1)
+        self.tool.setCurrentIndex(self.tool.findData("rectangle"))
+        self._refresh()
+
+    def _edited(self, points):
+        self._remember()
+        region = None if self.canvas.mode in ("rectangle", "polygon") else self._region()
+        if region is None:
+            region = masks.add_region(self.project, self.fi, points)
+            self.current_id = region["id"]
+        elif region.get("samples"):
+            masks.set_frame_shape(region, self.fi, points)
+        else:
+            masks.set_keyframe(region, self.fi, points)
+        self.last_edit = (region["id"], self.fi)
+        self.dirty = True
+        self._list()
+        self._refresh()
+
+    def _painted(self, stroke):
+        self._remember()
+        region = next((r for r in self.project["regions"] if r["id"] == stroke["region_id"]), None)
+        if region is None:
+            region = {"id": "manual-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
+                      "start": stroke["frame"], "end": stroke["frame"], "samples": {}, "keyframes": []}
+            self.project["regions"].append(region)
+        masks.set_brush(region, stroke["frame"], stroke["add"], stroke["erase"])
+        self.current_id, self.dirty = region["id"], True
+        self.last_edit = (region["id"], stroke["frame"])
+        self._list()
+        self._refresh()
+
+    def _forward_edit(self):
+        if self.worker is not None:
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        edit = self.last_edit
+        if edit is None:
+            region = self._region()
+            frames = ([] if region is None else list(map(int, region.get("brushes", {})))
+                      + list(map(int, region.get("frame_shapes", {})))
+                      + [k["frame"] for k in region.get("keyframes", [])])
+            previous = [f for f in frames if self.first_frame <= f <= self.fi]
+            if previous:
+                edit = (region["id"], max(previous))
+        region = next((r for r in self.project["regions"] if edit and r["id"] == edit[0]), None)
+        if region is None:
+            self.status.setText(tr("Paint, erase or draw a component before carrying it forward"))
+            return
+        origin = edit[1]
+        target = self.fi + 1 if self.fi == origin else self.fi
+        if target <= origin or target >= self.stop_frame:
+            return
+        self._remember()
+        try:
+            masks.carry_edit(region, origin, target, (self.project["height"], self.project["width"]))
+        except ValueError as e:
+            self.undo_stack.pop()
+            self.status.setText(tr(str(e)))
+            return
+        self.current_id, self.last_edit, self.dirty = region["id"], (region["id"], target), True
+        self.timeline.setValue(target)
+        self._list()
+        self._refresh()
+        self.canvas.setFocus()
+        self.status.setText(tr("Manual edit carried to frame {frame}; automatic detections kept.", frame=target))
+
+    def _range(self):
+        region = self._region()
+        if region is None:
+            return
+        self._remember()
+        a, b = self.start.value(), self.end.value()
+        region["start"], region["end"] = min(a, b), max(a, b)
+        self.dirty = True
+        self._refresh()
+
+    def _delete_key(self):
+        if self.worker is not None:
+            return
+        region, item = self._region(), self.keys.currentItem()
+        if region and item:
+            self._remember()
+            frame = item.data(Qt.ItemDataRole.UserRole)
+            if item.data(Qt.ItemDataRole.UserRole + 1) == "brush":
+                region.get("brushes", {}).pop(str(frame), None)
+            elif item.data(Qt.ItemDataRole.UserRole + 1) == "shape":
+                region.get("frame_shapes", {}).pop(str(frame), None)
+            else:
+                region["keyframes"] = [k for k in region["keyframes"] if k["frame"] != frame]
+            self.dirty = True
+            self._list()
+            self._refresh()
+
+    def _delete_region(self):
+        if self.worker is not None:
+            return
+        self._remember()
+        self.project["regions"] = [r for r in self.project["regions"] if r["id"] != self.current_id]
+        self.current_id, self.dirty = None, True
+        self._list()
+        self._refresh()
+
+    def _merge_regions(self):
+        if self.worker is not None:
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        ids = [item.data(Qt.ItemDataRole.UserRole) for item in self.regions.selectedItems()]
+        progress = QProgressDialog(tr("Merging masks; source video is unchanged"), tr("Cancel"),
+                                   0, self.stop_frame - self.first_frame, self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(300)
+        def update(done, total):
+            progress.setValue(done)
+            if done % 4 == 0:
+                QApplication.processEvents()
+            return not progress.wasCanceled()
+        try:
+            project, region_id = masks.merge_selected(self.project, ids, self.first_frame, self.stop_frame, update)
+            self._remember()
+            self.project, self.current_id, self.dirty = project, region_id, True
+            self._list()
+            self._refresh()
+            self.status.setText(tr("Merged shapes into one region. Only the mask is restored, not the entire rectangle."))
+        except ValueError as e:
+            self.status.setText(tr(str(e)))
+        finally:
+            progress.close()
+            progress.deleteLater()
+
+    def _open(self):
+        if self.worker is not None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, tr("Open mask project"), str(self.src.parent), "Mask projects (*.json)")
+        if not path:
+            return
+        try:
+            project = masks.load(Path(path), self.src)
+            if self.dirty and QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
+                return
+            self.project, self.project_path, self.current_id = project, Path(path), None
+            self.last_edit = None
+            if "original_masks" not in self.project:
+                self.project["original_masks"] = masks.original_snapshot(self.project)
+            self.dirty = False
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.undo_button.setEnabled(False)
+            self.redo_button.setEnabled(False)
+            self._list()
+            self._refresh()
+        except Exception as e:
+            QMessageBox.warning(self, tr("Review and edit masks"), str(e))
+
+    def _detect(self):
+        self._start_detection(frame_only=False)
+
+    def _start_detection(self, frame_only=False):
+        if self.worker is not None:
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        self.scan_first, self.scan_stop = (self.fi, self.fi + 1) if frame_only else (self.first_frame, self.stop_frame)
+        self.scan_frame_only = frame_only
+        self.scan_temp = tempfile.TemporaryDirectory(prefix="kukkiri_review_")
+        self.scan_output = Path(self.scan_temp.name) / "detections.json"
+        self.worker = QProcess(self)
+        self.worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.worker.readyReadStandardOutput.connect(self._scan_read)
+        self.worker.finished.connect(self._scan_done)
+        self.worker.errorOccurred.connect(self._scan_error)
+        args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
+                "--sensitivity", self.sensitivity, "--gap", str(self.gap), "--gpu", str(self.gpu)]
+        args += ["--start", str(self.scan_first / self.project["fps"]),
+                 "--duration", str((self.scan_stop - self.scan_first) / self.project["fps"])]
+        if self.weights:
+            args += ["--weights", str(self.weights)]
+        self.scan_text = ""
+        from datetime import datetime
+        from kukkiri import health
+
+        health.hide_names([str(self.src), self.src.name])
+        try:
+            folder = health.log_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            self.scan_log_path = folder / f"detection-review-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}.log"
+            self.scan_log = health._Tee(None, self.scan_log_path)
+            self.scan_log.write(f"Detection review worker; source frames {self.scan_first}:{self.scan_stop}\n")
+        except OSError:
+            self.scan_log = self.scan_log_path = None
+        self.detect.setEnabled(False)
+        self.detect_frame.setEnabled(False)
+        self.reset_masks.setEnabled(False)
+        self.reset_group.setEnabled(False)
+        for widget in (self.canvas, self.timeline, self.frame_box, self.regions, self.start, self.end,
+                       self.undo_button, self.redo_button):
+            widget.setEnabled(False)
+        self.cancel_scan.setEnabled(True)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
+        self.status.setText(tr("Loading detector; restoration models are not loaded"))
+        self.worker.start(sys.executable, args)
+
+    def _scan_read(self):
+        if self.worker is None:
+            return
+        text = bytes(self.worker.readAllStandardOutput()).decode(errors="replace")
+        if self.scan_log is not None:
+            self.scan_log.write(text)
+        self.scan_text = (self.scan_text + text)[-12000:]
+        lines = [line for line in text.splitlines() if line.startswith("detect:")]
+        if lines:
+            self.status.setText(lines[-1])
+
+    def _scan_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.scan_text += self.worker.errorString()
+            if self.scan_log is not None:
+                self.scan_log.write(self.worker.errorString() + "\n")
+            self._scan_done(1)
+
+    def _scan_done(self, code, *unused):
+        if self.worker is None:
+            return
+        self._scan_read()
+        failed = code != 0
+        if code == 0:
+            try:
+                project = masks.load(self.scan_output, self.src)
+                self._remember()
+                if self.scan_frame_only:
+                    project = masks.apply_frame_detection(self.project, project, self.scan_first)
+                else:
+                    project = masks.merge_scan(self.project, project, self.scan_first, self.scan_stop)
+                self.project, self.current_id, self.dirty = project, None, True
+                self.last_edit = None
+                self._list()
+                self._refresh()
+                self.status.setText(tr("Detection complete. Review checked regions before saving."))
+            except Exception as e:
+                import traceback
+
+                failed = True
+                if self.scan_log is not None:
+                    self.scan_log.write(traceback.format_exc())
+                self.status.setText(str(e))
+        else:
+            self.status.setText(self.scan_text[-1500:] or tr("Detection was cancelled or failed"))
+        if self.scan_log is not None:
+            self.scan_log.write(f"\nWorker exit code: {code}; review import failed: {failed}\n")
+        self._close_scan_log()
+        if failed and self.scan_log_path is not None:
+            self.status.setText(self.status.text() + "\n" + tr("Detection log: {path}", path=self.scan_log_path))
+        self.worker.deleteLater()
+        self.worker = None
+        self.scan_temp.cleanup()
+        self.scan_temp = None
+        self.detect.setEnabled(self.can_detect)
+        self.detect_frame.setEnabled(self.can_detect)
+        self.reset_masks.setEnabled(True)
+        self.reset_group.setEnabled(True)
+        for widget in (self.canvas, self.timeline, self.frame_box, self.regions):
+            widget.setEnabled(True)
+        self._details()
+        self.undo_button.setEnabled(bool(self.undo_stack))
+        self.redo_button.setEnabled(bool(self.redo_stack))
+        self.cancel_scan.setEnabled(False)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
+
+    def _close_scan_log(self):
+        if self.scan_log is not None:
+            self.scan_log.finish()
+            self.scan_log.file.close()
+            self.scan_log = None
+
+    def _reset_masks(self):
+        if self.worker is not None:
+            return
+        from kukkiri.cli import _seconds
+
+        duration = self.project["frames"] / self.project["fps"]
+        try:
+            start, end = _seconds(self.reset_start.text().strip()), _seconds(self.reset_end.text().strip())
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= duration + 1e-8):
+                raise ValueError
+            first, stop = masks.frame_range(self.project, start, min(end, duration) - start)
+        except ValueError:
+            self.status.setText(tr("Reset times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.", duration=duration))
+            return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        project = masks.reset_period(self.project, first, stop)
+        self._remember()
+        self.project, self.current_id, self.dirty = project, None, True
+        self.last_edit = None
+        self._list()
+        self._refresh()
+        self.status.setText(tr("Original masks restored from {start:.3f}s to {end:.3f}s (end excluded). Undo is available; Save keeps the reset.",
+                               start=first / self.project["fps"], end=stop / self.project["fps"]))
+
+    def _cancel_scan(self):
+        if self.worker:
+            self.worker.kill()
+            self.worker.waitForFinished(5000)
+
+    def _save(self):
+        try:
+            self.canvas.finish_stroke()
+            masks.save(self.project, self.project_path)
+            self.dirty = False
+            self.accept()
+        except Exception as e:
+            QMessageBox.warning(self, tr("Review and edit masks"), str(e))
+
+    def done(self, result):
+        if result != QDialog.DialogCode.Accepted and self.dirty:
+            if QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
+                return
+        self.timer.stop()
+        self._cancel_scan()
+        self._close_scan_log()
+        QApplication.instance().removeEventFilter(self)
+        self.cap.release()
+        super().done(result)

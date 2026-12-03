@@ -37,7 +37,8 @@ def frame_window(track, i: int, frame_hw: tuple[int, int], canvas: int) -> Box:
     lo, hi = getattr(track, "bounds", None) or (0, fw)
     hist = [track.boxes[j] for j in range(max(track.start, i - LOOKBACK), i + 1) if j in track.boxes]
     big = max(max(b[2] - b[0], b[3] - b[1]) for b in hist)
-    side = int(min(max(big + 2 * MARGIN_BLOCKS * mosaic_block(fh), canvas), max(fh, hi - lo)))
+    padding = getattr(track, "mask_padding", 0)
+    side = int(min(max(big + 2 * (MARGIN_BLOCKS * mosaic_block(fh) + padding), canvas), max(fh, hi - lo)))
     sx, sy = min(side, hi - lo), min(side, fh)
     near = hist[-SMOOTH:]
     cx = sum((b[0] + b[2]) / 2 for b in near) / len(near)
@@ -83,7 +84,7 @@ def clip_window(track, frames_idx: list[int], frame_hw: tuple[int, int]) -> Box:
     boxes = [track.boxes[i] for i in frames_idx if i in track.boxes] or [track.boxes[max(track.boxes)]]
     x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
     x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
-    side = max(x1 - x0, y1 - y0) + 2 * MARGIN_BLOCKS * mosaic_block(fh)
+    side = max(x1 - x0, y1 - y0) + 2 * (MARGIN_BLOCKS * mosaic_block(fh) + getattr(track, "mask_padding", 0))
     sx, sy = min(side, hi - lo), min(side, fh)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     wx = min(max(int(round(cx - sx / 2)), lo), hi - sx)
@@ -277,12 +278,13 @@ def looks_mosaic(frame, grid_mask: np.ndarray) -> bool:
             and min(hits) >= 1 and sum(hits) >= 3)
 
 
-def blend_mask(mask_full: np.ndarray | None, rect: Box, frame_hw: tuple[int, int]) -> np.ndarray:
+def blend_mask(mask_full: np.ndarray | None, rect: Box, frame_hw: tuple[int, int], padding: int = 0) -> np.ndarray:
     x0, y0, x1, y1 = rect
     if mask_full is None:
         return np.ones((y1 - y0, x1 - x0, 1), np.float32)
     b = mosaic_block(frame_hw[0])
     m = (_region_under(mask_full, rect, frame_hw) > 0.5).astype(np.uint8)
-    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * b + 1, 2 * b + 1)))
+    radius = b + padding
+    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)))
     alpha = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 5) / b, 0.0, 1.0)
     return alpha[..., None].astype(np.float32)

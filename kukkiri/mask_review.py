@@ -1,0 +1,683 @@
+"""Portable detection projects and deterministic, reviewed region restoration."""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import math
+import os
+import shutil
+import time
+from pathlib import Path
+import uuid
+import zlib
+
+import cv2
+import numpy as np
+
+VERSION = 1
+GRID = 256
+
+
+def frame_range(project, start_s=0., duration_s=None):
+    """Source-frame bounds for [start, start+duration); never rebase masks."""
+    if not math.isfinite(start_s) or start_s < 0:
+        raise ValueError("Section start must be zero or greater")
+    if duration_s is not None and (not math.isfinite(duration_s) or duration_s <= 0):
+        raise ValueError("Section duration must be greater than zero")
+    first = int(math.ceil(start_s * project["fps"] - 1e-6))
+    stop = project["frames"] if duration_s is None else min(project["frames"], int(math.ceil((start_s + duration_s) * project["fps"] - 1e-6)))
+    if first >= stop:
+        raise ValueError("Selected time period is outside the video")
+    return first, stop
+
+
+def identity(src: Path) -> dict:
+    src = Path(src).resolve()
+    stat = src.stat()
+    return {"path": str(src), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def new_project(src: Path, width: int, height: int, fps: float, frames: int) -> dict:
+    return {"version": VERSION, "source": identity(src), "width": width, "height": height,
+            "fps": fps, "frames": frames, "regions": [], "cuts": []}
+
+
+def inspect_source(src: Path) -> dict:
+    cap = cv2.VideoCapture(str(src))
+    try:
+        if not cap.isOpened():
+            raise ValueError("Could not open the video for mask review")
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps, n = cap.get(cv2.CAP_PROP_FPS), int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not w or not h or not math.isfinite(fps) or fps <= 0 or n <= 0:
+            raise ValueError("Video dimensions, frame rate or frame count could not be read")
+        return new_project(src, w, h, fps, n)
+    finally:
+        cap.release()
+
+
+def pack_mask(mask) -> dict | None:
+    if mask is None:
+        return None
+    m = np.asarray(mask, bool)
+    return {"shape": list(m.shape), "data": base64.b64encode(zlib.compress(np.packbits(m).tobytes())).decode("ascii")}
+
+
+def mask_bounds(mask):
+    """Bounds without allocating coordinate arrays for every painted pixel."""
+    x, y, w, h = cv2.boundingRect(np.ascontiguousarray(mask, dtype=bool).view(np.uint8))
+    return (x, y, x + w, y + h) if w and h else None
+
+
+def unpack_mask(value: dict | None):
+    if value is None:
+        return None
+    h, w = value["shape"]
+    if not 0 < h <= 4096 or not 0 < w <= 4096:
+        raise ValueError("Invalid mask grid size")
+    expected = (h * w + 7) // 8
+    dec = zlib.decompressobj()
+    raw = dec.decompress(base64.b64decode(value["data"], validate=True), expected + 1)
+    if len(raw) != expected or not dec.eof or dec.unconsumed_tail or dec.unused_data:
+        raise ValueError("Invalid compressed mask")
+    return np.unpackbits(np.frombuffer(raw, np.uint8), count=h * w).reshape(h, w).astype(bool)
+
+
+def validate(project: dict, src: Path | None = None) -> None:
+    if project.get("version") != VERSION:
+        raise ValueError("Unsupported mask project version")
+    if src is not None and project.get("source") != identity(src):
+        raise ValueError("Mask project belongs to a different or changed video; detect/review this source again")
+    for name in ("width", "height", "frames"):
+        if not isinstance(project.get(name), int) or project[name] <= 0:
+            raise ValueError(f"Invalid project {name}")
+    if not isinstance(project.get("fps"), (int, float)) or not math.isfinite(project["fps"]) or project["fps"] <= 0:
+        raise ValueError("Invalid project frame rate")
+    ids = set()
+    cuts = project.get("cuts", [])
+    if any(not isinstance(c, int) or not 0 < c < project["frames"] for c in cuts) or cuts != sorted(set(cuts)):
+        raise ValueError("Invalid scene cut list")
+    for r in project["regions"]:
+        if (not isinstance(r.get("id"), str) or not r["id"] or r["id"] in ids
+                or not isinstance(r.get("enabled"), bool)
+                or not isinstance(r.get("start"), int) or not isinstance(r.get("end"), int)
+                or not 0 <= r["start"] <= r["end"] < project["frames"]):
+            raise ValueError("Invalid region ID or frame range")
+        ids.add(r["id"])
+        shapes = [{"frame": int(f), "points": points} for f, points in r.get("frame_shapes", {}).items()]
+        for k in r.get("keyframes", []) + shapes:
+            points = np.asarray(k["points"], float)
+            if not 0 <= k["frame"] < project["frames"] or points.ndim != 2 or points.shape[1] != 2 or len(points) < 3:
+                raise ValueError("Invalid mask keyframe")
+            if not np.isfinite(points).all() or (points < 0).any() or (points > 1).any():
+                raise ValueError("Mask coordinates must be between 0 and 1")
+        for f, sample in r.get("samples", {}).items():
+            box = sample["box"]
+            if not 0 <= int(f) < project["frames"] or len(box) != 4 or not all(math.isfinite(v) for v in box):
+                raise ValueError("Invalid detection sample")
+            if not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1:
+                raise ValueError("Invalid detection box")
+            # Check compressed-mask structure without keeping decoded grids.
+            unpack_mask(sample.get("mask"))
+            unpack_mask(sample.get("erase_mask"))
+        for f, edit in r.get("brushes", {}).items():
+            if not 0 <= int(f) < project["frames"]:
+                raise ValueError("Invalid painted frame")
+            add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
+            if add is None or erase is None or add.shape != erase.shape:
+                raise ValueError("Invalid brush mask layers")
+    if "original_masks" in project:
+        original = project["original_masks"]
+        validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])))
+
+
+def load(path: Path, src: Path | None = None) -> dict:
+    with open(path, encoding="utf-8") as f:
+        project = json.load(f)
+    validate(project, src)
+    return project
+
+
+def project_without_original(project):
+    return {key: value for key, value in project.items() if key != "original_masks"}
+
+
+def fingerprint(project):
+    data = json.dumps(project_without_original(project), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def original_snapshot(project):
+    return {"regions": copy.deepcopy(project["regions"]), "cuts": list(project.get("cuts", [])),
+            "scanned_ranges": copy.deepcopy(project.get("scanned_ranges", []))}
+
+
+def original_project(project):
+    original = project.get("original_masks", project)
+    return dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", []),
+                scanned_ranges=original.get("scanned_ranges", []))
+
+
+def save(project: dict, path: Path) -> None:
+    validate(project)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(project, separators=(",", ":")), encoding="utf-8")
+    # Keep the last saved state recoverable, including its original detections.
+    if path.exists():
+        backup = path.with_name(path.name + ".bak")
+        backup_temp = backup.with_name(backup.name + ".tmp")
+        shutil.copyfile(path, backup_temp)
+        os.replace(backup_temp, backup)
+    os.replace(temp, path)
+
+
+def carry_edit(region, source_frame, target_frame, hw):
+    """Carry manual corrections, never a frame's automatic detections.
+
+    Brush deltas are composited onto the destination segmentation. For a drawn
+    polygon, carry its shape as paint so existing destination masks survive.
+    """
+    if source_frame == target_frame:
+        raise ValueError("Choose a later frame to carry an edit")
+    if polygon_at(region, source_frame) is not None:
+        det = region_at(region, source_frame, hw)
+        shape = brush_shape(hw)
+        add = np.zeros(shape, np.uint8) if det is None else cv2.resize(det.mask.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
+        _, erase = brush_layers(region, source_frame, hw)
+    elif str(source_frame) in region.get("brushes", {}):
+        add, erase = brush_layers(region, source_frame, hw)
+    else:
+        raise ValueError("Paint, erase or draw a component before carrying it forward")
+    old_add, old_erase = brush_layers(region, target_frame, hw)
+    add, erase = add.astype(bool), erase.astype(bool)
+    set_brush(region, target_frame, (old_add.astype(bool) & ~erase) | add,
+              (old_erase.astype(bool) & ~add) | erase)
+
+
+def add_region(project, frame: int, points, start=None, end=None) -> dict:
+    region = {"id": "manual-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
+              "start": frame if start is None else start, "end": frame if end is None else end,
+              "samples": {}, "keyframes": [{"frame": frame, "points": points}]}
+    project["regions"].append(region)
+    return region
+
+
+def set_keyframe(region, frame: int, points) -> None:
+    keys = [k for k in region.get("keyframes", []) if k["frame"] != frame]
+    keys.append({"frame": frame, "points": points})
+    region["keyframes"] = sorted(keys, key=lambda k: k["frame"])
+    region["enabled"] = True
+    region["label"] = "manual"
+    region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
+
+
+def set_frame_shape(region, frame, points):
+    """Replace a detected outline on one frame, preserving all other samples."""
+    region.setdefault("frame_shapes", {})[str(frame)] = copy.deepcopy(points)
+    region["enabled"], region["label"] = True, "manual"
+    region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
+
+
+def polygon_at(region, frame):
+    if str(frame) in region.get("frame_shapes", {}):
+        return np.asarray(region["frame_shapes"][str(frame)], float)
+    keys = sorted(region.get("keyframes", []), key=lambda k: k["frame"])
+    if not keys:
+        return None
+    before = max((k for k in keys if k["frame"] <= frame), key=lambda k: k["frame"], default=keys[0])
+    after = min((k for k in keys if k["frame"] >= frame), key=lambda k: k["frame"], default=keys[-1])
+    a, b = np.asarray(before["points"], float), np.asarray(after["points"], float)
+    if before["frame"] == after["frame"] or a.shape != b.shape:
+        return a
+    t = (frame - before["frame"]) / (after["frame"] - before["frame"])
+    return a * (1 - t) + b * t
+
+
+def brush_shape(hw):
+    h, w = hw
+    scale = min(1., 4096 / max(h, w))
+    return max(1, round(h * scale)), max(1, round(w * scale))
+
+
+def brush_layers(region, frame, hw):
+    shape = brush_shape(hw)
+    edit = region.get("brushes", {}).get(str(frame)) if region else None
+    if edit is None:
+        return np.zeros(shape, np.uint8), np.zeros(shape, np.uint8)
+    return tuple(cv2.resize(unpack_mask(edit[key]).astype(np.uint8), (shape[1], shape[0]),
+                            interpolation=cv2.INTER_NEAREST) for key in ("add", "erase"))
+
+
+def brush_line(add, erase, start, end, diameter, source_hw, erasing=False):
+    """Paint a continuous round stroke. Last paint/erase operation wins."""
+    h, w = add.shape
+    a = tuple(np.rint(np.asarray(start) * (w - 1, h - 1)).astype(int).tolist())
+    b = tuple(np.rint(np.asarray(end) * (w - 1, h - 1)).astype(int).tolist())
+    thickness = max(1, int(round(diameter * w / source_hw[1])))
+    cv2.line(add, a, b, 0 if erasing else 1, thickness, cv2.LINE_8)
+    cv2.line(erase, a, b, 1 if erasing else 0, thickness, cv2.LINE_8)
+
+
+def set_brush(region, frame, add, erase):
+    # Replace records rather than mutating packed masks, so undo snapshots can
+    # share compressed bytes safely.
+    region.setdefault("brushes", {})[str(frame)] = {"add": pack_mask(add), "erase": pack_mask(erase)}
+    region["label"] = "manual"
+    region["start"], region["end"] = min(region["start"], frame), max(region["end"], frame)
+
+
+def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
+    """Return a Detection at processing resolution; all coordinates are normalized."""
+    from kukkiri.detector import Detection
+
+    if not region["start"] <= frame <= region["end"]:
+        return None
+    h, w = hw
+    erase_mask = None
+    points = polygon_at(region, frame)
+    if points is not None:
+        mask = np.zeros((GRID, GRID), np.uint8)
+        p = np.clip(np.rint(points * (GRID - 1)), 0, GRID - 1).astype(np.int32)
+        cv2.fillPoly(mask, [p], 1)
+        box = [points[:, 0].min(), points[:, 1].min(), points[:, 0].max(), points[:, 1].max()]
+        score = 1.0
+    else:
+        sample = region.get("samples", {}).get(str(frame))
+        if sample is None:
+            if not apply_brush or str(frame) not in region.get("brushes", {}):
+                return None
+            box, score, mask = [0., 0., 1., 1.], 1., np.zeros((1, 1), bool)
+        else:
+            box, score, mask = sample["box"], sample.get("score", 1.0), unpack_mask(sample.get("mask"))
+            erase_mask = unpack_mask(sample.get("erase_mask"))
+    x0, y0 = max(0, min(w - 1, int(box[0] * w))), max(0, min(h - 1, int(box[1] * h)))
+    x1, y1 = min(w, max(x0 + 1, int(math.ceil(box[2] * w)))), min(h, max(y0 + 1, int(math.ceil(box[3] * h))))
+    if mask is None:
+        # Box-only detector results still need a bounded blending mask;
+        # None would restore the entire surrounding context crop.
+        mask = np.zeros((GRID, GRID), bool)
+        gx0, gy0 = int(box[0] * GRID), int(box[1] * GRID)
+        gx1, gy1 = int(math.ceil(box[2] * GRID)), int(math.ceil(box[3] * GRID))
+        mask[gy0:gy1, gx0:gx1] = True
+    if apply_brush and str(frame) in region.get("brushes", {}):
+        edit = region["brushes"][str(frame)]
+        add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
+        if erase_mask is not None:
+            inherited = cv2.resize(erase_mask.astype(np.uint8), (add.shape[1], add.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+            erase_mask = (inherited & ~add) | erase
+        else:
+            erase_mask = erase
+        base = cv2.resize(mask.astype(np.uint8), (add.shape[1], add.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+        mask = (base | add) & ~erase_mask
+        bounds = mask_bounds(mask)
+        if bounds is None:
+            return None
+        # Brush additions may extend beyond the detector box. Grow the crop
+        # to include them, and shrink it if the eraser removes an entire edge.
+        bx0, by0, bx1, by1 = bounds
+        x0, y0 = int(bx0 * w / mask.shape[1]), int(by0 * h / mask.shape[0])
+        x1, y1 = min(w, math.ceil(bx1 * w / mask.shape[1])), min(h, math.ceil(by1 * h / mask.shape[0]))
+    if erase_mask is not None and not erase_mask.any():
+        erase_mask = None  # Paint-only frames need no exclusion projection/blend.
+    return Detection((x0, y0, x1, y1), score, 0, None if mask is None else mask.astype(bool, copy=False), erase_mask)
+
+
+def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0., duration_s=None) -> dict:
+    """Detect only: no restoration models. Keep masks compressed as we scan."""
+    import torch
+    from contextlib import nullcontext
+    from kukkiri import device
+    from kukkiri.remaster import _cut_flags
+    from kukkiri.tracker import GappedTracker, is_face_track
+
+    project = inspect_source(src)
+    first, stop = frame_range(project, start_s, duration_s)
+    project["scanned_ranges"] = [[first, stop]]
+    project["detector"] = {"threshold": threshold, "gap": gap, "weights": Path(detector.weights).name}
+    cap = cv2.VideoCapture(str(src))
+    if first:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, first)
+    tracker, regions = GappedTracker(max_gap=gap, min_length=1), {}
+    prev, fi = None, first
+    # A fixed TensorRT engine executes its full batch even for a short input.
+    # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
+    batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else 4
+    timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
+               "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.}
+    encoded = {}
+    # TensorRT's default stream adds implicit synchronizations. Reuse one
+    # non-default stream; detection returns CPU results before leaving it.
+    inference_stream = device.cuda_stream() if getattr(detector, "trt", False) else nullcontext()
+    gpu_preprocess = (getattr(detector, "trt", False) and device.pick() is device.Device.CUDA
+                      and torch.cuda.is_available() and os.environ.get("KUKKIRI_DETECT_GPU_PREPROCESS", "1") != "0")
+
+    def collect(track):
+        r = regions.setdefault(track.track_id, {"id": f"auto-{track.track_id}", "label": "mosaic", "enabled": True,
+                                                "start": track.start, "end": track.end, "samples": {}, "keyframes": []})
+        r["label"] = "face" if is_face_track(track) else "mosaic"
+        r["enabled"] = r["label"] != "face"
+        r["end"] = track.end
+        if track.seen[-1] != r.get("last_seen", -1):
+            r["observations"] = r.get("observations", 0) + 1
+            r["last_seen"] = track.seen[-1]
+            r["latest_score"] = round(track.score - r.get("total_score", 0.), 4)
+            r["total_score"] = track.score
+        for f in track.boxes:
+            b = track.boxes[f]
+            mask = track.masks.get(f)
+            cache = encoded.setdefault(track.track_id, {})
+            cached = cache.get(f)
+            if cached is not None and cached[0] == b and cached[1] is mask:
+                continue  # Repack only new/repaired masks, not the whole lookback.
+            box = [max(0., min(1., b[0] / project["width"])), max(0., min(1., b[1] / project["height"])),
+                   max(0., min(1., b[2] / project["width"])), max(0., min(1., b[3] / project["height"]))]
+            if box[0] < box[2] and box[1] < box[3]:
+                previous = r["samples"].get(str(f), {})
+                r["samples"][str(f)] = {"box": box, "mask": pack_mask(mask),
+                                         "score": previous.get("score", r["latest_score"]),
+                                         "interpolated": f not in track.seen}
+                cache[f] = (b, mask)
+
+    try:
+        while fi < stop:
+            started = time.perf_counter()
+            batch = []
+            for _ in range(min(batch_size, stop - fi)):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                batch.append(frame)
+            timings["decode_s"] += time.perf_counter() - started
+            if not batch:
+                break
+            with inference_stream:
+                started = time.perf_counter()
+                # Reuse the exact uploaded source pixels for scene histograms
+                # and detector preprocessing instead of averaging HD frames on
+                # the CPU, then uploading the same frames separately.
+                if gpu_preprocess:
+                    batch = [torch.from_numpy(f).to("cuda") for f in batch]
+                cuts, prev = _cut_flags([f if isinstance(f, torch.Tensor) else torch.from_numpy(f) for f in batch], prev, .3)
+                timings["cuts_s"] += time.perf_counter() - started
+                started = time.perf_counter()
+                detections = detector.detect_frames(batch, batch_size=batch_size)
+            elapsed = time.perf_counter() - started
+            timings["inference_s"] += elapsed
+            if not timings["batches"]:
+                timings["first_batch_s"] = elapsed
+            timings["batches"] += 1
+            started = time.perf_counter()
+            for cut, dets in zip(cuts, detections):
+                if cut and fi:
+                    project["cuts"].append(fi)
+                    for track in tracker.finish():
+                        collect(track)
+                        encoded.pop(track.track_id, None)
+                closed = tracker.push(fi, [d for d in dets if d.label in (0, 2)])
+                for track in closed + tracker.active:
+                    collect(track)
+                for track in closed:
+                    encoded.pop(track.track_id, None)
+                # Matching and dip repair need only the last three observations.
+                for track in tracker.active:
+                    keep = min(track.seen[-3:])
+                    track.boxes = {f: b for f, b in track.boxes.items() if f >= keep}
+                    track.masks = {f: m for f, m in track.masks.items() if f >= keep}
+                    track.raw_boxes = {f: b for f, b in track.raw_boxes.items() if f >= keep}
+                    track.seen = track.seen[-3:]
+                    encoded[track.track_id] = {f: value for f, value in encoded.get(track.track_id, {}).items() if f >= keep}
+                fi += 1
+            timings["tracking_s"] += time.perf_counter() - started
+            if progress:
+                progress(fi - first, stop - first)
+        for track in tracker.finish():
+            collect(track)
+    finally:
+        cap.release()
+    if fi != stop:
+        raise ValueError(f"Detection read {fi - first} frames, expected {stop - first}; no incomplete project was saved")
+    project["regions"] = list(regions.values())
+    project["original_masks"] = original_snapshot(project)
+    validate(project)
+    import logging
+    logging.getLogger(__name__).info("mask detection timing: %s", json.dumps(timings))
+    return project
+
+
+def merge_scan(previous, detected, first, stop):
+    """Replace auto detection only within the scanned interval; keep edits."""
+    if previous["source"] != detected["source"]:
+        raise ValueError("Cannot merge masks for different source videos")
+    result = dict(detected)
+    retained, manual = [], []
+    for r in previous["regions"]:
+        if r.get("keyframes") or r.get("brushes") or r.get("frame_shapes") or r.get("manual_union"):
+            retained.append(r)
+            manual.append(r)
+        elif r["end"] < first or r["start"] >= stop:
+            retained.append(r)
+        else:
+            for a, b in ((r["start"], min(first - 1, r["end"])), (max(stop, r["start"]), r["end"])):
+                samples = {f: sample for f, sample in r.get("samples", {}).items() if a <= int(f) <= b}
+                if a <= b and samples:
+                    retained.append(dict(r, id=r["id"] + f"-part-{a}", start=a, end=b, samples=samples))
+
+    ids = {r["id"] for r in retained}
+    for region in detected["regions"]:
+        region = copy.deepcopy(region)
+        # Suppress only the pixels/frames represented by a retained manual
+        # mask. One overlapping edited frame must not delete an entire track.
+        for f, sample in list(region.get("samples", {}).items()):
+            relevant = [r for r in manual if r["start"] <= int(f) <= r["end"]]
+            if not relevant:
+                continue
+            det = region_at(region, int(f), (GRID, GRID))
+            shape = det.mask.shape
+            covered = np.zeros(shape, bool)
+            for edit in relevant:
+                if f in edit.get("samples", {}):
+                    # The edited automatic/merged region replaces its own
+                    # original footprint too (including erased edges).
+                    base = region_at(dict(edit, keyframes=[], brushes={}, frame_shapes={}), int(f), (GRID, GRID), apply_brush=False)
+                    covered |= cv2.resize(base.mask.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+                edited = region_at(edit, int(f), (GRID, GRID))
+                # Include erased pixels, including a fully erased frame, so a
+                # rescan cannot silently undo deliberate exclusions.
+                if edited is not None:
+                    covered |= cv2.resize(edited.mask.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+                    if edited.erase_mask is not None:
+                        covered |= cv2.resize(edited.erase_mask.astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+                brush = edit.get("brushes", {}).get(f)
+                if brush:
+                    covered |= cv2.resize(unpack_mask(brush["erase"]).astype(np.uint8), shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+            remaining = det.mask & ~covered
+            if not remaining.any():
+                del region["samples"][f]
+            elif covered.any():
+                region["samples"][f] = dict(sample, mask=pack_mask(remaining))
+        if not region.get("samples"):
+            continue
+        if region["id"] in ids:
+            region["id"] += "-" + uuid.uuid4().hex[:8]
+        ids.add(region["id"])
+        retained.append(region)
+    result["regions"] = retained
+    result["cuts"] = sorted(set(c for c in previous.get("cuts", []) if c <= first or c >= stop)
+                            | set(detected.get("cuts", [])))
+    result["scanned_ranges"] = previous.get("scanned_ranges", []) + [[first, stop]]
+    baseline = replace_period(original_project(previous), original_project(detected), first, stop)
+    result["original_masks"] = original_snapshot(baseline)
+    validate(result)
+    return result
+
+
+def replace_period(previous, replacement, first, stop):
+    """Discard edits only inside an interval; leave all other source frames intact."""
+    if previous["source"] != replacement["source"]:
+        raise ValueError("Cannot replace masks for different source videos")
+    regions = []
+    for r in previous["regions"]:
+        if r["end"] < first or r["start"] >= stop:
+            regions.append(r)
+            continue
+        for a, b in ((r["start"], min(r["end"], first - 1)), (max(stop, r["start"]), r["end"])):
+            if a <= b:
+                regions.append(dict(r, id=r["id"] + "-" + uuid.uuid4().hex[:8], start=a, end=b,
+                                    samples={f: s for f, s in r.get("samples", {}).items() if a <= int(f) <= b},
+                                    frame_shapes={f: p for f, p in r.get("frame_shapes", {}).items() if a <= int(f) <= b},
+                                    brushes={f: e for f, e in r.get("brushes", {}).items() if a <= int(f) <= b}))
+    ids = {r["id"] for r in regions}
+    for r in replacement["regions"]:
+        a, b = max(first, r["start"]), min(stop - 1, r["end"])
+        if a > b:
+            continue
+        region_id = r["id"] if r["id"] not in ids else r["id"] + "-" + uuid.uuid4().hex[:8]
+        ids.add(region_id)
+        regions.append(dict(r, id=region_id, start=a, end=b,
+                            samples={f: s for f, s in r.get("samples", {}).items() if a <= int(f) <= b},
+                            frame_shapes={f: p for f, p in r.get("frame_shapes", {}).items() if a <= int(f) <= b},
+                            brushes={f: e for f, e in r.get("brushes", {}).items() if a <= int(f) <= b}))
+    result = dict(previous, regions=regions,
+                  cuts=sorted(set(c for c in previous.get("cuts", []) if c <= first or c >= stop)
+                              | set(c for c in replacement.get("cuts", []) if first <= c < stop)))
+    validate(result)
+    return result
+
+
+def apply_frame_detection(project, detected, frame):
+    result = replace_period(project, detected, frame, frame + 1)
+    baseline = replace_period(original_project(project), original_project(detected), frame, frame + 1)
+    result["original_masks"] = original_snapshot(baseline)
+    validate(result)
+    return result
+
+
+def reset_period(project, first, stop):
+    return replace_period(project, original_project(project), first, stop)
+
+
+def merge_selected(project, region_ids, first, stop, progress=None):
+    """Union checked regions during this review period, preserving their outlines.
+
+    This creates one logical region and one crop per frame, not a filled box.
+    Source regions outside the selected period remain unchanged.
+    """
+    ids = set(region_ids)
+    selected = [r for r in project["regions"] if r["id"] in ids]
+    if len(selected) < 2:
+        raise ValueError("Select at least two regions with Ctrl-click or Shift-click")
+    if any(not r["enabled"] for r in selected):
+        raise ValueError("Only enabled regions can be merged. Check the intended regions first.")
+    first, stop = max(0, first), min(project["frames"], stop)
+    hw = brush_shape((project["height"], project["width"]))
+    mh, mw = hw
+    samples = {}
+    for frame in range(first, stop):
+        if progress is not None and progress(frame - first, stop - first) is False:
+            raise ValueError("Merge cancelled; no masks were changed")
+        union, excluded = np.zeros(hw, bool), np.zeros(hw, bool)
+        for r in selected:
+            d = region_at(r, frame, hw)
+            if d is None:
+                continue
+            union |= cv2.resize(d.mask.astype(np.uint8), (mw, mh), interpolation=cv2.INTER_NEAREST).astype(bool)
+            if d.erase_mask is not None:
+                excluded |= cv2.resize(d.erase_mask.astype(np.uint8), (mw, mh), interpolation=cv2.INTER_NEAREST).astype(bool)
+        bounds = mask_bounds(union)
+        if bounds is None:
+            continue
+        x0, y0, x1, y1 = bounds
+        excluded &= ~union  # Another selected mask can deliberately cover an erased pixel.
+        samples[str(frame)] = {"box": [float(x0 / mw), float(y0 / mh), float(x1 / mw), float(y1 / mh)],
+                                "mask": pack_mask(union), "score": 1.,
+                                "erase_mask": pack_mask(excluded) if excluded.any() else None}
+    if not samples:
+        raise ValueError("Selected regions have no masks in this review period")
+    merged = {"id": "merged-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
+              "manual_union": True, "start": min(map(int, samples)), "end": max(map(int, samples)),
+              "samples": samples, "keyframes": [], "merged_from": sorted(ids)}
+    regions = [r for r in project["regions"] if r["id"] not in ids]
+    for r in selected:
+        for start, end in ((r["start"], min(r["end"], first - 1)), (max(r["start"], stop), r["end"])):
+            if start > end:
+                continue
+            regions.append(dict(r, id=r["id"] + "-" + uuid.uuid4().hex[:8], start=start, end=end,
+                                 samples={f: s for f, s in r.get("samples", {}).items() if start <= int(f) <= end},
+                                 frame_shapes={f: p for f, p in r.get("frame_shapes", {}).items() if start <= int(f) <= end},
+                                 brushes={f: b for f, b in r.get("brushes", {}).items() if start <= int(f) <= end}))
+    result = dict(project, regions=regions + [merged])
+    validate(result)
+    return result, merged["id"]
+
+
+def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
+    """Schedule only saved, enabled regions. Never run or reclassify a detector."""
+    from kukkiri.streaming import SpanEmitter
+    from kukkiri.tracker import Track
+    from kukkiri.remaster import _track_span
+
+    enabled = [r for r in project["regions"] if r["enabled"]]
+    emitter, active, next_id, fi = SpanEmitter(min_length=1), {}, 0, 0
+    starts = {}
+    prev_src_frame = -1
+    step = getattr(frames, "stride", project["fps"] / frames.fps)
+    def close(key):
+        track = active.pop(key)
+        stats["n_tracks"] += 1
+        _, end, area = _track_span(track)
+        stats["tracks"].append((starts.pop(key), end, area))
+        for job in emitter.close(track):
+            source.put(job)
+    try:
+        for batch in frames.iter_batches():
+            for frame in batch:
+                if fi >= len(source.pending):
+                    break
+                src_frame = int(math.floor(offset_s * project["fps"] + fi * step + 1e-6))
+                if any(prev_src_frame < c <= src_frame for c in project.get("cuts", [])):
+                    for key in list(active):
+                        close(key)
+                present = set()
+                for region in enabled:
+                    det = region_at(region, src_frame, tuple(frame.shape[:2]))
+                    if det is None:
+                        continue
+                    key = region["id"]
+                    present.add(key)
+                    if key not in active:
+                        active[key] = Track(next_id, mask_padding=padding)
+                        starts[key] = fi
+                        next_id += 1
+                    track = active[key]
+                    track.add(fi, det)
+                    if det.erase_mask is not None:
+                        track.erase_masks[fi] = det.erase_mask
+                    stats["n_detections"] += 1
+                    stats.setdefault("reviewed_frames", set()).add(fi)
+                    for job in emitter.poll(track, fi):
+                        source.put(job)
+                    # Staged planning retains jobs for later replay; their
+                    # referenced tracks must retain masks until replay finishes.
+                    low = 0 if hasattr(source, "events") else max(0, getattr(frames, "_low", 0) - 12)
+                    for f in [f for f in track.boxes if f < low]:
+                        track.boxes.pop(f, None)
+                        track.masks.pop(f, None)
+                        track.erase_masks.pop(f, None)
+                    track.seen = track.seen[-3:]
+                for key in list(active):
+                    if key not in present:
+                        close(key)
+                source.advance(min([emitter.next_start(tr) for tr in active.values()] + [fi + 1]))
+                prev_src_frame, fi = src_frame, fi + 1
+        for key in list(active):
+            close(key)
+    except BaseException as e:
+        stats.setdefault("error", e)
+        frames.stop()
+    finally:
+        stats["n_frames"] = fi
+        source.close(fi)

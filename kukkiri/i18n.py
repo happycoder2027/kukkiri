@@ -3,6 +3,189 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Detection log: {path}": ("감지 로그: {path}", "检测日志：{path}", "偵測記錄：{path}"),
+    "Reset masks in a time interval": ("시간 구간의 마스크 초기화", "按时间范围重置蒙版", "依時間範圍重設遮罩"),
+    "Reset start (included)": ("초기화 시작 (포함)", "重置起点（包含）", "重設起點（包含）"),
+    "Reset end (excluded)": ("초기화 끝 (제외)", "重置终点（不包含）", "重設終點（不包含）"),
+    "Reset interval to original masks": ("이 구간을 원래 마스크로 초기화", "将指定范围恢复为原始蒙版", "將指定範圍還原為原始遮罩"),
+    "Original-video times: seconds, mm:ss or hh:mm:ss. Only this reset uses these times; review and export periods stay unchanged.": (
+        "원본 동영상의 시간을 초, mm:ss 또는 hh:mm:ss로 입력하세요. 이 시간은 초기화에만 사용되며 검토 및 내보내기 구간은 유지됩니다.",
+        "输入原视频时间：秒、分:秒或时:分:秒。这些时间仅用于重置，不改变检查或导出的时段。",
+        "輸入原影片時間：秒、分:秒或時:分:秒。這些時間僅用於重設，不會改變檢查或匯出的時段。"),
+    "Reset times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.": (
+        "0 <= 시작 < 끝 <= {duration:.6f}초여야 합니다. 초, mm:ss 또는 hh:mm:ss를 사용하세요.",
+        "重置时间须满足 0 <= 起点 < 终点 <= {duration:.6f} 秒。请输入秒、分:秒或时:分:秒。",
+        "重設時間須滿足 0 <= 起點 < 終點 <= {duration:.6f} 秒。請輸入秒、分:秒或時:分:秒。"),
+    "Original masks restored from {start:.3f}s to {end:.3f}s (end excluded). Undo is available; Save keeps the reset.": (
+        "{start:.3f}초부터 {end:.3f}초 전까지 원래 마스크로 복원했습니다. 실행 취소가 가능하며 저장하면 유지됩니다.",
+        "已恢复 {start:.3f} 秒至 {end:.3f} 秒之前的原始蒙版。可以撤销；保存后保留重置结果。",
+        "已還原 {start:.3f} 秒至 {end:.3f} 秒之前的原始遮罩。可以復原；儲存後保留重設結果。"),
+    "Shape frame": ("도형 프레임", "形状帧", "形狀影格"),
+    "Select / edit vertices (S)": ("선택 / 꼭짓점 편집 (S)", "选择 / 编辑顶点（S）", "選取 / 編輯頂點（S）"),
+    "Draw rectangle (R)": ("사각형 그리기 (R)", "绘制矩形（R）", "繪製矩形（R）"),
+    "Carry edit forward (F)": ("편집을 다음 프레임에 적용 (F)", "将编辑沿用到下一帧（F）", "將編輯沿用至下一影格（F）"),
+    "Carry the last painted/erased patch or drawn shape forward. Automatic detections and other regions are kept. Advances one frame when still on the edited frame.": (
+        "마지막 칠하기/지우기 또는 그린 도형을 다음 프레임에 적용합니다. 자동 감지와 다른 영역은 유지됩니다. 편집한 프레임에 있으면 한 프레임 이동합니다.",
+        "沿用上次涂抹、擦除或绘制的形状，保留目标帧的自动检测和其他区域。若仍在编辑帧，会前进一帧。",
+        "沿用上次塗抹、擦除或繪製的形狀，保留目標影格的自動偵測及其他區域。若仍在編輯影格，會前進一格。"),
+    "A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Ctrl+Z/Y: undo/redo · Space: play": (
+        "A/D 또는 화살표: 프레임 · S/R: 선택/사각형 · B/E: 칠하기/지우기 · C/V 또는 [/]: 크기 · F: 편집 전달 · Ctrl+Z/Y: 실행 취소/다시 실행 · 스페이스: 재생",
+        "A/D 或方向键：逐帧 · S/R：选择/矩形 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Ctrl+Z/Y：撤销/重做 · 空格：播放",
+        "A/D 或方向鍵：逐影格 · S/R：選取/矩形 · B/E：畫筆/橡皮 · C/V 或 [/]：筆刷大小 · F：沿用編輯 · Ctrl+Z/Y：復原/重做 · 空白鍵：播放"),
+    "Paint, erase or draw a component before carrying it forward": (
+        "먼저 칠하거나 지우거나 도형을 그리세요", "请先涂抹、擦除或绘制一个组件，再沿用编辑", "請先塗抹、擦除或繪製一個元件，再沿用編輯"),
+    "Manual edit carried to frame {frame}; automatic detections kept.": (
+        "수동 편집을 프레임 {frame}에 적용했습니다. 자동 감지는 유지됩니다.",
+        "已将手动编辑沿用到第 {frame} 帧，保留了自动检测。", "已將手動編輯沿用至第 {frame} 影格，保留了自動偵測。"),
+    "Rerun detection: this frame": ("이 프레임만 다시 감지", "重新检测当前帧", "重新偵測目前影格"),
+    "Run the detector on this frame only and replace its mask edits. Other frames are kept. Undo is available.": (
+        "이 프레임만 감지해 마스크 편집을 교체합니다. 다른 프레임은 유지되며 실행 취소할 수 있습니다.",
+        "只检测当前帧并替换该帧的蒙版编辑，保留其他帧；可以撤销。", "只偵測目前影格並替換該影格的遮罩編輯，保留其他影格；可以復原。"),
+    "Reset this period to original masks": ("이 구간을 원래 마스크로 초기화", "将当前时段恢复为原始蒙版", "將目前時段還原為原始遮罩"),
+    "Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available.": (
+        "이 구간의 원래 감지 결과를 복원합니다. 원본을 저장하지 않은 이전 프로젝트는 열었을 때 상태로 복원하며 실행 취소할 수 있습니다.",
+        "恢复当前时段的原始检测结果。未保存原始结果的旧项目恢复到打开时的状态；可以撤销。",
+        "還原目前時段的原始偵測結果。未儲存原始結果的舊專案還原為開啟時的狀態；可以復原。"),
+    "Original masks restored for this period. Older projects use their opened state. Undo can bring back your edits.": (
+        "이 구간을 원래 마스크로 복원했습니다. 이전 프로젝트는 열었을 때 상태를 사용합니다. 실행 취소로 편집을 되돌릴 수 있습니다.",
+        "已恢复当前时段的原始蒙版（旧项目使用打开时的状态），可撤销以找回编辑。",
+        "已還原目前時段的原始遮罩（舊專案使用開啟時的狀態），可復原以找回編輯。"),
+    "Merge selected regions (this period)": ("선택 영역 합치기 (이 구간)", "合并选中区域（当前时段）", "合併選取區域（目前時段）"),
+    "Ctrl-click or Shift-click enabled regions, then merge their mask shapes into one region for this review period. The enclosing rectangle is not filled.": (
+        "Ctrl/Shift 클릭으로 활성 영역들을 선택해 이 구간의 마스크를 하나로 합칩니다. 바깥 사각형 전체를 채우지 않습니다.",
+        "按 Ctrl 或 Shift 点击已启用的区域，将当前检查时段内的蒙版形状合并为一个区域，不会填满外接矩形。",
+        "按 Ctrl 或 Shift 點選已啟用區域，將目前檢查時段內的遮罩形狀合併為一個區域，不會填滿外接矩形。"),
+    "Overlapping enabled masks: merge regions that belong together.": (
+        "활성 마스크가 겹칩니다. 같은 대상의 영역들을 합치세요.", "已启用蒙版重叠：可合并属于同一对象的区域。", "已啟用遮罩重疊：可合併屬於同一物件的區域。"),
+    "Merging masks; source video is unchanged": ("마스크 합치는 중; 원본 동영상은 유지됩니다", "正在合并蒙版，不修改原视频", "正在合併遮罩，不修改原影片"),
+    "Merged shapes into one region. Only the mask is restored, not the entire rectangle.": (
+        "마스크들을 하나의 영역으로 합쳤습니다. 사각형 전체가 아닌 마스크만 복원합니다.",
+        "已将形状合并为一个区域，仅修复蒙版，不会修复整个矩形。", "已將形狀合併為一個區域，僅修復遮罩，不會修復整個矩形。"),
+    "Select at least two regions with Ctrl-click or Shift-click": (
+        "Ctrl/Shift 클릭으로 두 개 이상의 영역을 선택하세요", "请按 Ctrl 或 Shift 点击选择至少两个区域", "請按 Ctrl 或 Shift 點選至少兩個區域"),
+    "Only enabled regions can be merged. Check the intended regions first.": (
+        "활성 영역만 합칠 수 있습니다. 먼저 대상 영역을 체크하세요.", "只能合并已启用区域，请先勾选需要合并的区域。", "只能合併已啟用區域，請先勾選需要合併的區域。"),
+    "Selected regions have no masks in this review period": (
+        "선택한 영역에는 이 구간의 마스크가 없습니다", "选中区域在当前检查时段内没有蒙版", "選取區域在目前檢查時段內沒有遮罩"),
+    "Merge cancelled; no masks were changed": ("합치기 취소됨; 마스크는 변경되지 않았습니다", "已取消合并，蒙版未更改", "已取消合併，遮罩未變更"),
+    "Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. Only checked regions are restored, with a soft edge. Brush edits one region on this frame. Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.": (
+        "녹색은 활성, 빨간색은 제외입니다. 색은 마스크이고 상자는 영역 경계입니다. 체크한 영역만 부드러운 경계로 복원합니다. 브러시는 이 프레임의 한 영역을 편집하고 다각형 키프레임은 움직임을 보간합니다. Ctrl/Shift 클릭으로 합칠 영역들을 선택합니다.",
+        "绿色为启用，红色为排除。颜色表示蒙版，方框表示区域边界。仅修复勾选区域，并柔化边缘。笔刷只修改当前帧的一个区域，多边形关键帧用于插值移动形状。按 Ctrl/Shift 点击可多选并合并区域。",
+        "綠色為啟用，紅色為排除。顏色表示遮罩，方框表示區域邊界。僅修復勾選區域，並柔化邊緣。筆刷只修改目前影格的一個區域，多邊形關鍵影格用於內插移動形狀。按 Ctrl/Shift 點選可多選並合併區域。"),
+    "Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.": (
+        "검토 구간: {start:.2f}–{end:.2f}초. 프레임 번호는 원본 동영상 기준입니다.",
+        "检查时段：{start:.2f}–{end:.2f} 秒。帧编号以原视频为准。",
+        "檢查時段：{start:.2f}–{end:.2f} 秒。影格編號以原影片為準。"),
+    "Section {elapsed:.2f}s / {length:.2f}s · Source {source:.2f}s": (
+        "구간 {elapsed:.2f} / {length:.2f}초 · 원본 {source:.2f}초",
+        "片段 {elapsed:.2f} / {length:.2f} 秒 · 原视频 {source:.2f} 秒",
+        "片段 {elapsed:.2f} / {length:.2f} 秒 · 原影片 {source:.2f} 秒"),
+    "Paint mask (B)": ("마스크 칠하기 (B)", "画笔（B）", "畫筆（B）"),
+    "Erase mask (E)": ("마스크 지우기 (E)", "橡皮（E）", "橡皮（E）"),
+    "Brush diameter": ("브러시 지름", "画笔直径", "畫筆直徑"),
+    "Painted frame": ("칠한 프레임", "涂抹帧", "塗抹影格"),
+    "Previous frame: Left or A": ("이전 프레임: 왼쪽 화살표 또는 A", "上一帧：左箭头或 A", "上一影格：左箭頭或 A"),
+    "Next frame: Right or D": ("다음 프레임: 오른쪽 화살표 또는 D", "下一帧：右箭头或 D", "下一影格：右箭頭或 D"),
+    "Brush diameter in source pixels. Paint/erase changes only the current frame and preserves the detector mask elsewhere. Right-click temporarily erases.": (
+        "원본 픽셀 단위 지름입니다. 현재 프레임만 칠하거나 지우며 다른 프레임의 감지 마스크는 유지합니다. 우클릭하면 임시로 지웁니다.",
+        "直径以原视频像素为单位。画笔和橡皮只修改当前帧，保留其他帧的检测蒙版。按住右键可临时擦除。",
+        "直徑以原影片像素為單位。畫筆和橡皮只修改目前影格，保留其他影格的偵測遮罩。按住右鍵可暫時擦除。"),
+    "Left/Right or A/D: frame · Space: play/pause · B/E: paint/erase · [/]: brush size · Ctrl+Z/Y: undo/redo": (
+        "왼쪽/오른쪽 또는 A/D: 프레임 · 스페이스: 재생/정지 · B/E: 칠하기/지우기 · [/]: 크기 · Ctrl+Z/Y: 실행 취소/다시 실행",
+        "←/→ 或 A/D：逐帧 · 空格：播放/暂停 · B/E：画笔/橡皮 · [/]：笔刷大小 · Ctrl+Z/Y：撤销/重做",
+        "←/→ 或 A/D：逐影格 · 空白鍵：播放/暫停 · B/E：畫筆/橡皮 · [/]：筆刷大小 · Ctrl+Z/Y：復原/重做"),
+    "Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion.": (
+        "브러시 편집은 현재 프레임에만 적용됩니다. 다른 프레임의 원래 분할 마스크는 유지되고 다각형 키프레임의 움직임은 계속 보간됩니다.",
+        "笔刷编辑仅作用于当前帧，其他帧保留原始分割蒙版；多边形关键帧仍按运动插值。",
+        "筆刷編輯僅作用於目前影格，其他影格保留原始分割遮罩；多邊形關鍵影格仍按運動內插。"),
+    "Review masks": ("마스크 검토", "检查蒙版", "檢查遮罩"),
+    "Review and edit masks": ("마스크 검토 및 편집", "检查和编辑蒙版", "檢查和編輯遮罩"),
+    "Reviewed masks": ("검토한 마스크", "已检查的蒙版", "已檢查的遮罩"),
+    "Run detection only": ("감지만 실행", "仅运行检测", "僅執行偵測"),
+    "Cancel detection": ("감지 취소", "取消检测", "取消偵測"),
+    "Show masks": ("마스크 표시", "显示蒙版", "顯示遮罩"),
+    "Play / pause": ("재생 / 일시 정지", "播放 / 暂停", "播放 / 暫停"),
+    "Add region": ("영역 추가", "添加区域", "新增區域"),
+    "Select / edit vertices": ("선택 / 꼭짓점 편집", "选择 / 编辑顶点", "選取 / 編輯頂點"),
+    "Draw rectangle": ("사각형 그리기", "绘制矩形", "繪製矩形"),
+    "Draw polygon (right-click to finish)": ("다각형 그리기 (우클릭으로 완료)", "绘制多边形（右键完成）", "繪製多邊形（右鍵完成）"),
+    "Start frame": ("시작 프레임", "起始帧", "起始影格"),
+    "End frame": ("마지막 프레임", "结束帧", "結束影格"),
+    "Mask keyframes": ("마스크 키프레임", "蒙版关键帧", "遮罩關鍵影格"),
+    "Delete keyframe": ("키프레임 삭제", "删除关键帧", "刪除關鍵影格"),
+    "Delete region": ("영역 삭제", "删除区域", "刪除區域"),
+    "Open mask project": ("마스크 프로젝트 열기", "打开蒙版项目", "開啟遮罩專案"),
+    "Undo": ("실행 취소", "撤销", "復原"),
+    "Redo": ("다시 실행", "重做", "重做"),
+    "Mosaic": ("모자이크", "马赛克", "馬賽克"),
+    "Face detection": ("얼굴 감지", "人脸检测", "人臉偵測"),
+    "Manual mask": ("수동 마스크", "手动蒙版", "手動遮罩"),
+    "Could not decode this frame": ("이 프레임을 읽을 수 없습니다", "无法解码此帧", "無法解碼此影格"),
+    "Discard unsaved mask edits?": ("저장하지 않은 마스크 편집을 버릴까요?", "放弃未保存的蒙版编辑？", "放棄未儲存的遮罩編輯？"),
+    "Select one video to review its masks": ("마스크를 검토할 동영상 하나를 선택하세요", "请选择一个视频以检查蒙版", "請選擇一個影片以檢查遮罩"),
+    "The current restoration keeps running. Review this video after it finishes.": (
+        "현재 복원은 계속 진행됩니다. 완료 후 이 동영상을 검토하세요.", "当前修复仍在运行，请完成后再检查此视频。", "目前修復仍在執行，請完成後再檢查此影片。"),
+    "Mask projects currently support flat video; set VR video to No.": (
+        "마스크 프로젝트는 일반 동영상만 지원합니다. VR을 꺼 주세요.", "蒙版项目目前支持普通视频，请将 VR 设置为否。", "遮罩專案目前支援一般影片，請將 VR 設為否。"),
+    "Reviewed masks use region restoration. Turn off whole-picture mode and VR.": (
+        "검토한 마스크는 영역 복원을 사용합니다. 전체 화면 모드와 VR을 꺼 주세요.", "已检查的蒙版使用区域修复，请关闭全画面模式和 VR。", "已檢查的遮罩使用區域修復，請關閉全畫面模式和 VR。"),
+    "Wait for the current restoration to finish before starting GPU detection.": (
+        "현재 복원이 끝난 뒤 GPU 감지를 시작하세요.", "请等待当前修复完成后再启动 GPU 检测。", "請等待目前修復完成後再啟動 GPU 偵測。"),
+    "Loading detector; restoration models are not loaded": (
+        "감지 모델을 불러오는 중; 복원 모델은 불러오지 않습니다", "正在加载检测器，不加载修复模型", "正在載入偵測器，不載入修復模型"),
+    "Detection complete. Review checked regions before saving.": (
+        "감지가 완료되었습니다. 선택한 영역을 검토한 뒤 저장하세요.", "检测完成，请检查勾选区域后保存。", "偵測完成，請檢查勾選區域後儲存。"),
+    "Detection was cancelled or failed": ("감지가 취소되었거나 실패했습니다", "检测已取消或失败", "偵測已取消或失敗"),
+    "Green: enabled. Red: excluded, including face detections. Only checked regions are restored. Draw at two frames to interpolate motion; adjust the start/end frame range. Editing a detection's box replaces its mask with your polygon. Frame numbers start at 0.": (
+        "녹색은 선택, 빨간색은 얼굴 등을 제외한 영역입니다. 체크한 영역만 복원합니다. 두 프레임에 마스크를 그리면 움직임을 보간합니다. 시작/마지막 프레임을 조정하세요. 감지 상자를 편집하면 다각형으로 바뀝니다. 프레임 번호는 0부터입니다.",
+        "绿色为启用，红色为排除（包括人脸检测）。仅修复勾选区域。在两个帧上绘制可插值移动轨迹，并调整起止帧。编辑检测框会将其蒙版替换为您绘制的多边形。帧编号从 0 开始。",
+        "綠色為啟用，紅色為排除（包括人臉偵測）。僅修復勾選區域。在兩個影格上繪製可內插移動軌跡，並調整起止影格。編輯偵測框會將其遮罩替換為您繪製的多邊形。影格編號從 0 開始。"),
+    "Whole-picture mode: the initial check and LTX compilation are off; detection settings do not apply.": (
+        "전체 화면 모드에서는 첫 검사와 LTX 컴파일이 꺼지며 감지 설정은 적용되지 않습니다.",
+        "全画面模式：初始检查和 LTX 编译已关闭，检测设置不生效。",
+        "全畫面模式：初始檢查和 LTX 編譯已關閉，偵測設定不生效。",
+    ),
+    "Skip initial mosaic check (still uses automatic detection)": (
+        "첫 모자이크 검사 건너뛰기 (자동 감지는 계속 사용)",
+        "跳过初始马赛克检查（仍使用自动检测）",
+        "略過初始馬賽克檢查（仍使用自動偵測）",
+    ),
+    "Only bypasses the initial input check. Does not force restoration or enable whole-picture mode; automatic detection and face exclusion still apply.": (
+        "입력의 첫 검사만 건너뜁니다. 강제 복원이나 전체 화면 복원을 켜지 않습니다. 자동 감지와 얼굴 제외는 계속 적용됩니다.",
+        "仅跳过输入视频的初始检查，不会强制修复，也不会开启全画面模式；仍依赖自动检测，并排除人脸区域。",
+        "僅略過輸入影片的初始檢查，不會強制修復，也不會開啟全畫面模式；仍依賴自動偵測，並排除人臉區域。",
+    ),
+    "Restore whole picture (kiyo-ltx; redraws everything)": (
+        "전체 화면 복원 (kiyo-ltx; 모든 영역을 다시 그림)",
+        "全画面修复（kiyo-ltx；重绘所有区域）",
+        "全畫面修復（kiyo-ltx；重繪所有區域）",
+    ),
+    "Use for synthetic test mosaics or when automatic detection misses the mosaic. Redraws the entire picture, including faces and areas without a mosaic. Requires kiyo-ltx and flat video. Detection settings do not apply.": (
+        "합성 테스트 모자이크나 자동 감지가 놓치는 모자이크에 사용합니다. 얼굴과 모자이크가 없는 영역도 다시 그립니다. kiyo-ltx와 일반 동영상이 필요하며 감지 설정은 적용되지 않습니다.",
+        "适用于合成测试马赛克或自动检测遗漏的情况。会重绘整个画面，包括人脸和没有马赛克的区域。需要 kiyo-ltx 和非 VR 视频。检测设置不生效。",
+        "適用於合成測試馬賽克或自動偵測遺漏的情況。會重繪整個畫面，包括人臉和沒有馬賽克的區域。需要 kiyo-ltx 和非 VR 影片。偵測設定不生效。",
+    ),
+    "Compile LTX (longer preparation, faster processing)": (
+        "LTX 컴파일 (준비는 더 오래, 처리는 더 빠르게)",
+        "编译 LTX（准备较慢，处理更快）",
+        "編譯 LTX（準備較慢，處理更快）",
+    ),
+    "Leave off for short tests: skips compilation and blank-clip warmup. Enable for longer automatic restores to improve processing speed. Model weights still need to load on every run. Whole-picture mode skips compilation.": (
+        "짧은 테스트에서는 꺼 두면 컴파일과 빈 클립 예열을 건너뜁니다. 긴 자동 복원에서는 켜면 처리가 빨라집니다. 모델은 실행할 때마다 불러와야 하며 전체 화면 모드는 컴파일을 건너뜁니다.",
+        "短片测试时保持关闭，可跳过编译和空白片段预热。较长的自动修复可开启以提高处理速度。每次运行仍需加载模型权重。全画面模式会跳过编译。",
+        "短片測試時保持關閉，可略過編譯和空白片段預熱。較長的自動修復可開啟以提高處理速度。每次執行仍需載入模型權重。全畫面模式會略過編譯。",
+    ),
+    "Loading LTX weights for whole-picture restoration": (
+        "전체 화면 복원용 LTX 모델 불러오는 중", "正在加载全画面修复所需的 LTX 权重", "正在載入全畫面修復所需的 LTX 權重"),
+    "Loading detector and restoration models": (
+        "감지 및 복원 모델 불러오는 중", "正在加载检测和修复模型", "正在載入偵測和修復模型"),
+    "Preparing kiyo GPU engines (the first run builds them)": (
+        "kiyo GPU 엔진 준비 중 (첫 실행 시 생성)", "正在准备 kiyo GPU 引擎（首次运行会构建引擎）", "正在準備 kiyo GPU 引擎（首次執行會建置引擎）"),
+    "Compiling and warming LTX (the first run can take several minutes)": (
+        "LTX 컴파일 및 예열 중 (첫 실행은 몇 분 걸릴 수 있음)", "正在编译和预热 LTX（首次运行可能需要数分钟）", "正在編譯和預熱 LTX（首次執行可能需要數分鐘）"),
+    "Fill detection gaps (frames)": ("감지 누락 채우기 (프레임)", "填补检测间隙（帧）", "填補偵測間隙（影格）"),
+    "Minimum track length (frames)": ("최소 추적 길이 (프레임)", "最短追踪长度（帧）", "最短追蹤長度（影格）"),
+    "Extra mask expansion (pixels)": ("추가 마스크 확장 (픽셀)", "额外蒙版扩展（像素）", "額外遮罩擴展（像素）"),
     "Add videos": ("동영상 추가", "添加视频", "新增影片"),
     "Add folder": ("폴더 추가", "添加文件夹", "新增資料夾"),
     "Remove": ("제거", "移除", "移除"),

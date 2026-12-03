@@ -54,6 +54,7 @@ class Detection:
     score: float
     label: int = 1
     mask: np.ndarray | None = None
+    erase_mask: np.ndarray | None = None
 
 
 def _model_class(size: RFDETRSize):

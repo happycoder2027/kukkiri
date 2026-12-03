@@ -1,8 +1,21 @@
 from __future__ import annotations
 
+import logging
+
 from kukkiri.geometry import CLIP, LEAD, SEAM, seam_weights
 
 SIDE = 32
+PIXEL_BUDGET = 32 * 1024 * 1024
+MIN_CLIP = 17  # More than SEAM, with enough overlap for LEAD.
+logger = logging.getLogger(__name__)
+
+
+def clip_length(frame_hw: tuple[int, int]) -> int:
+    """Bound full-picture inference by pixel volume, preserving source resolution."""
+    h, w = frame_hw
+    padded_pixels = -(-h // SIDE) * SIDE * -(-w // SIDE) * SIDE
+    limit = PIXEL_BUDGET // max(1, padded_pixels)
+    return max([MIN_CLIP] + [n for n in (25, 33, 49, 65, 81, CLIP) if n <= limit])
 
 
 def _restore_clip(ltx, clip, lead=None):
@@ -10,8 +23,8 @@ def _restore_clip(ltx, clip, lead=None):
     import torch.nn.functional as F
 
     h, w = clip.shape[1:3]
-    x = F.pad(clip.permute(0, 3, 1, 2).float(), (0, -w % SIDE, 0, -h % SIDE), mode="replicate")
     try:
+        x = F.pad(clip.permute(0, 3, 1, 2).float(), (0, -w % SIDE, 0, -h % SIDE), mode="replicate")
         if lead is not None:
             lead = F.pad(lead.permute(0, 3, 1, 2).float(), (0, -w % SIDE, 0, -h % SIDE), mode="replicate")
             lead = lead.permute(0, 2, 3, 1).to(torch.uint8)
@@ -22,24 +35,31 @@ def _restore_clip(ltx, clip, lead=None):
     return torch.from_numpy(out[:, :h, :w]).to(clip.device).float()
 
 
-def restore(frames, ltx, sink) -> int:
+def restore(frames, ltx, sink, on_clip=None) -> int:
     import torch
 
-    held, tail, lead = [], None, None
-    start = 0
+    held, tail, tail_weights, lead = [], None, None, None
+    start, clip_size = 0, None
 
     def emit(clip, last: bool):
-        nonlocal tail, lead, start
+        nonlocal tail, tail_weights, lead, start
+        if on_clip:
+            on_clip(start, len(clip))
         sp = list(range(len(clip)))
         w = seam_weights(sp, tail is not None, not last)
         y = _restore_clip(ltx, torch.stack(clip), lead)
         n = len(clip) if last else len(clip) - SEAM
         lead = None if last else (y[n:n + LEAD] + 0.5).clamp(0, 255).to(torch.uint8)
-        y *= torch.tensor([w[i] for i in sp], device=y.device).view(-1, 1, 1, 1)
+        total = torch.tensor([w[i] for i in sp], device=y.device)
+        y *= total.view(-1, 1, 1, 1)
         if tail is not None:
             y[:SEAM] += tail
+            total[:SEAM] += tail_weights
         tail = None if last else y[n:].clone()
-        done = (y[:n] + 0.5).clamp(0, 255).to(torch.uint8)
+        tail_weights = None if last else total[n:].clone()
+        # Short windows can overlap more than two neighbours. Normalize the
+        # accumulated weights instead of assuming each seam sums to one.
+        done = (y[:n] / total[:n].clamp_min(1e-6).view(-1, 1, 1, 1) + 0.5).clamp(0, 255).to(torch.uint8)
         for i in range(n):
             sink(start + i, done[i])
             frames.release(start + i)
@@ -47,10 +67,15 @@ def restore(frames, ltx, sink) -> int:
         return clip[n:]
 
     for batch in frames.iter_batches():
+        if not batch:
+            continue
+        if clip_size is None:
+            clip_size = clip_length(tuple(batch[0].shape[:2]))
+            logger.info("whole-picture restoration: %s-frame windows with %s-frame overlap", clip_size, SEAM)
         held += batch
-        while len(held) > CLIP:
-            rest = held[CLIP:]
-            held = emit(held[:CLIP], False) + rest
+        while len(held) > clip_size:
+            rest = held[clip_size:]
+            held = emit(held[:clip_size], False) + rest
     if held:
         emit(held, True)
     return start

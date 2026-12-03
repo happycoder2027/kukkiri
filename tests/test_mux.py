@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 import time
 
 import pytest
@@ -126,7 +127,7 @@ def test_dolby_audio_sources_mux(tmp_path, audio):
 
 def test_a_failed_final_pass_keeps_the_restore(tmp_path):
     src = _source(tmp_path / "src.mp4", 3, ["-c:a", "aac"])
-    m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 3.0, ffmpeg="false")
+    m = LiveMuxer(src, tmp_path / "o.mp4", 25.0, 3.0, ffmpeg=sys.executable)
     m.stdin.write(_raw(src, tmp_path / "v.h264"))
     with pytest.raises(RuntimeError, match="unfinished"):
         m.close()

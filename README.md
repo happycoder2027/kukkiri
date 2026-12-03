@@ -107,9 +107,13 @@ twice the output's size on the output's disk.
 |---|---|
 | `--model` | `kiyo-v4` (default), `kiyo-ltx-v1` or `kiyo-v3` |
 | `--sensitivity high` / `low` | `high` also finds faint or small mosaics (and may touch things that are not mosaics), `low` makes fewer false finds |
+| `--gap 12` | bridge up to 12 missed frames between matching detections (default 6, range 0–120); masks move between the detections; scene cuts are never bridged |
+| `--min-track-length 1` | keep even single-frame finds (default 2, range 1–30; track length includes filled gaps) |
+| `--mask-padding 12` | expand the restore mask by 12 extra pixels at processing resolution (default 0, range 0–256), to cover mosaic edges |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
 | `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
+| `--no-ltx-compile` | kiyo-ltx: skip compilation and blank-clip warmup for faster preparation; processing can be slower |
 | `--vr sbs` | side-by-side 180° VR video ([details](docs/vr.md)) |
 | `--codec hevc` | HEVC output: about a third smaller at the same quality (`h264`, the default, plays everywhere) |
 | `--quality smaller` / `higher` | Output size and quality: `same` (the default) is about the source's bitrate, `smaller` about 0.7x (a little softer), `higher` about 1.5x |
@@ -119,6 +123,176 @@ twice the output's size on the output's disk.
 | `--previews` | also write up to three watermarked before/after clips |
 | `--skip-check` | restore even if the input looks uncensored |
 | `kukkiri check` | test the GPU, driver, disk, model files and ffmpeg |
+
+### Tuning restoration coverage
+
+To test this checkout on Windows using an existing kukkiri installation, run
+`powershell -ExecutionPolicy Bypass -File E:\kukkiri\run-local.ps1` (adjust the checkout path if needed).
+The launcher creates an ignored `.local-runtime` folder, loads this checkout in both the GUI and its workers,
+and reuses the installed dependencies and model locations. It does not replace installed application files.
+Use `-RuntimeDir "C:\path\to\kukkiri"` for an installation in a different location, or `-Cli restore --help`
+for command-line usage.
+
+In the desktop app, open **Advanced** and adjust **Detection sensitivity**, **Fill detection gaps (frames)**,
+**Minimum track length (frames)** and **Extra mask expansion (pixels)**. The settings are remembered for later runs.
+For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
+
+```
+kukkiri restore input.mp4 --sensitivity high --gap 12 --min-track-length 1 --mask-padding 12
+```
+
+At 30 fps, 12 missed frames is 0.4 seconds; for kiyo-ltx, the count uses its processing frame rate
+(normally capped at 30 fps unless `--keep-fps` is set). Expansion uses the processing resolution after any
+downscaling, or the per-eye resolution for VR. Larger values can restore unrelated areas or alter surrounding
+detail. Gap filling requires matching detections on both sides: it does not invent tracks before the first
+detection or after the last, cross scene cuts, or cover regions the detector never finds. Review the result;
+these controls improve coverage but cannot guarantee that every mosaic is removed.
+
+For synthetic test clips such as a mosaic over a coffee cup, automatic detection can mistake the mosaic for
+a face and leave the track untouched. In **Advanced**, choose **kiyo-ltx-v1**, set **VR video** to **No** and
+enable **Restore whole picture**. This is the GUI equivalent of `--full-frame`: it redraws the entire picture,
+including faces and areas outside the mosaic, so use it deliberately. Detection tuning is disabled in this mode.
+The initial-check and compilation checkboxes are automatically cleared while this mode is enabled.
+
+For short automatic tests, leave **Compile LTX** off (the GUI default). This skips compilation and blank-clip
+warmup. Enable it for longer automatic runs when processing speed matters more than preparation time.
+Whole-picture mode already skips compilation. Model weights still load on each new run; the log and queue
+status now name the current preparation step.
+
+Whole-picture restoration keeps the source resolution and uses shorter overlapping windows for larger frames
+(17 frames at 1080p, instead of 96). Above a 1024-pixel side it encodes and decodes the VAE in overlapping
+spatial tiles to reduce peak GPU memory. The decoder buffer is also capped for this mode. The log reports
+the active frame range, encoding, denoising and decoding, with a health update every 30 seconds during long
+operations. Full-picture restoration at high resolution can still take substantial time.
+
+### Review detection and edit masks before restoring
+
+Use **Review masks / 检查蒙版** after selecting one queued video. This opens a local timeline with the
+original RF-DETR masks and confidence scores. **Run detection only / 仅运行检测** loads the detector without
+loading the restoration models. It is disabled while another restoration is using the GPU.
+
+If the queued video has a start time or duration set with **✂**, review opens at that time and limits the
+timeline, playback, frame stepping and detection to the selected period. The display shows both section
+time and original-source time. Frame numbers and saved masks remain anchored to the original video;
+rescanning a period preserves cached masks outside it and keeps manual edits.
+
+1. Run detection, then scrub the timeline or step frame by frame. Green regions are enabled; red regions are
+   excluded. Face detections start excluded. Checking one explicitly approves that region for restoration.
+2. Uncheck false detections. Use **Add region**, then drag a rectangle or click polygon vertices (right-click
+   finishes a polygon). Drag the yellow handles to correct a selected mask. Editing a detected box replaces
+   its segmentation with your polygon.
+3. Set the start/end frames for a region. Draw another mask at a later frame to create a keyframe; matching
+   vertices interpolate linearly between keyframes, and the first/last shape holds to the region's range ends.
+   Use separate regions at scene cuts or when motion changes abruptly. Undo/redo and keyframe deletion are available.
+4. Save. The queue attaches the mask project and turns off whole-picture mode. **Start** now restores only
+   the enabled regions, using the original cropped-clip pipeline. It reuses your saved masks and does not run
+   detection again. Start with **kiyo-v4** for a quick test; kiyo-ltx can still refine the cropped regions.
+
+Use **Left/Right** or **A/D** to step frames; stepping pauses playback. **Ctrl+Left/Right** also works while
+a numeric field has focus. With the preview focused, **S/R** chooses select/rectangle, **B/E** chooses
+paint/erase, **C/V** (or **[/]**) decreases/increases brush diameter by **5 px**, **Space** plays/pauses, and
+**Ctrl+Z/Y** undoes/redoes edits. Drawing a rectangle/polygon creates a new current-frame component;
+use S to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,
+listed as **Shape frame** entries. Deleting one restores that frame's original outline.
+
+**F / Carry edit forward** copies the last manual paint/erase correction or drawn shape onto the next
+frame's segmentation. It keeps that frame's detections and other regions. It advances one frame if you
+are still on the edited frame; if you already stepped forward, it applies to the current frame.
+Press F repeatedly to extend a correction, adjusting it with the brush as the object moves. It does not
+estimate motion. Each carry is undoable. Brush corrections are copied without the previous frame's
+automatic masks.
+
+Paint and erase edit the actual segmentation, preserving its irregular outline instead of replacing it
+with a rectangle. Select a region, choose **Paint mask / 画笔** or **Erase mask / 橡皮**, and drag; right-click
+temporarily erases. Without a selected region, painting can create a new current-frame mask. Diameter is
+in source pixels and defaults to **65 px**. Brush edits affect only the current frame, keep the region's enabled/excluded state,
+and are stored as compressed add/erase layers in the mask project. They appear as **Painted frame** entries
+in the keyframe list, where deleting an entry restores that frame's unpainted mask. Polygon keyframes
+continue to interpolate separately. The detector itself predicts a lower-resolution segmentation grid;
+the displayed outline is not a guarantee of exact source-pixel accuracy.
+
+A rectangle around an automatic detection is its bounding box, not a filled restoration mask. The region
+is cropped with extra context for the model; the result is blended back through the colored mask and a
+soft edge. Drawing a new rectangle explicitly creates a filled rectangular mask. One list item is one
+logical region, which the pipeline may process in several temporal clips.
+
+Polygon keyframes control shape over time: a mask at frame 10 and another at frame 30 interpolate through
+the frames between them. A single keyframe holds its shape throughout that region's start/end range.
+**Painted frame** entries are different: they are current-frame brush corrections, not motion keyframes.
+
+Drawing a new overlapping region creates another region; brushing modifies only the active one. The
+overlay now displays one uniform green layer regardless of overlap, with a warning when enabled regions
+overlap. Separate regions can still cause duplicate restoration work or different blends in the shared area.
+Ctrl/Shift-click the intended **enabled** regions and choose **Merge selected regions (this period)** to
+union their masks into one region for the review period. It preserves their shapes and unpainted gaps;
+it does not fill the entire enclosing rectangle. Masks outside the period are preserved, and merging is undoable.
+
+Use **Rerun detection: this frame / 重新检测当前帧** to detect just the current frame again and replace
+that frame's edits. The editor's **Reset masks in a time interval / 按时间范围重置蒙版** section has its own
+**Reset start (included)** and **Reset end (excluded)** fields. Enter original-video times in seconds,
+`mm:ss` or `hh:mm:ss` (fractional seconds are supported), then click **Reset interval to original masks /
+将指定范围恢复为原始蒙版** and Save. For example, start `00:12` and end `00:15` restores original detections
+from 12 seconds up to, but not including, 15 seconds. The reset can target any interval in the source,
+including outside the currently displayed review period. It does not change the queue's review/export
+period. Empty, reversed or out-of-source intervals are rejected without changing masks. No model rerun
+is needed. Original detections are stored in saved mask projects.
+Older projects without originals fall back to the masks as opened; rerun detection for fresh originals.
+Both reset and frame redetection are undoable and leave other source periods intact. Original snapshots
+are excluded from restoration-job data so they do not add work to the restoration pass.
+
+The source video is not modified. A `.kukkiri-masks.json` project stores compressed detector masks and
+normalized polygon keyframes, tied to the source file's path, size and modification time. Reopen **Review masks**
+to edit it later. To attach a project from another path, use **Open mask project** in the editor. A rescan
+replaces automatic detections and preserves manually drawn masks. Mask projects currently support flat video.
+Re-adding a video automatically attaches its existing sidecar, including after restarting the GUI.
+Each save keeps the previous file as `.kukkiri-masks.json.bak`. Invalid existing projects produce an
+error instead of silently opening an empty replacement. Save and restore logs include matching mask
+fingerprints. Restoration checks that every scheduled reviewed frame was processed; skipped reviewed
+frames cause an error instead of a successful result. A rescan removes only pixels/frames already
+represented by retained manual regions, so a brief overlap cannot discard a whole automatic track.
+Trimmed sections, processing frame-rate changes and split jobs map masks back to the original source timeline.
+For frame-exact trimming of variable-frame-rate sources, first export a constant-frame-rate copy and review
+that copy; the section offset currently uses the source's nominal frame rate.
+
+CLI equivalents:
+
+```
+kukkiri detect input.mp4 -o masks.json --weights /path/to/installed/weights
+kukkiri restore input.mp4 --mask-project masks.json
+```
+
+`detect --device cpu` runs detection without occupying the GPU. Missing detector weights must be installed
+first. Projects with changed masks invalidate saved split-job resumes, so old parts are not reused incorrectly.
+
+For self-contained SFW tests, `scripts/generate_mask_review_samples.py` generates two geometric clips in
+`test-videos/`, clean references and known mask projects. The second clip has a scene cut. No real people or
+external footage are used.
+
+Mask review fills the detector's fixed TensorRT batch (normally 32 frames) instead of submitting four
+frames per execution. It still detects every frame at the same resolution and threshold, and retains
+the same tracking/gap rules. Unchanged masks in the tracker's lookback are compressed once; repaired
+masks are encoded again. Painted-mask bounds use a bounded scan rather than allocating coordinates for
+every painted pixel, and paint-only edits skip empty eraser projections during restoration.
+
+Detection logs include batch counts and decode, scene-cut, inference and tracking wall times. The first
+inference batch may include TensorRT engine preparation. Restoration logs include a `performance:` line
+with primary-model and LTX wall times, clip counts, blending/encoding-submission times and pipeline waits.
+These counters overlap across threads and should not be added together as total elapsed time. Use them
+to locate the bottleneck before changing quality settings. To benchmark CPU mask overhead without model
+weights or media files, run `python -m scripts.benchmark_mask_cpu`; it generates mask arrays in memory.
+Its component timings do not predict an end-to-end GPU speedup.
+
+CUDA review detection reuses the uploaded source pixels for scene histograms and model preprocessing
+on a non-default stream. Set `KUKKIRI_DETECT_GPU_PREPROCESS=0` to use CPU scene histograms when diagnosing
+device-specific issues. Detection failures now retain tracebacks and GUI-worker logs after the editor
+closes, including failures while importing detection results.
+
+LTX uses small fused int8 activation-quantization/rescaling kernels on supported CUDA installations.
+Eager division rounding and intermediate precision casts are preserved, and unavailable compilers fall
+back to the original operations. This is independent of full-transformer/VAE compilation. Set
+`KUKKIRI_FUSED_INT8=0` to compare against the original int8 operations. Blending reuses one identical-mask
+entry per active track, invalidating it when mask pixels, exclusions, crop, padding or device change.
+Measured results and validation details are in `docs/performance-2026-12-03.md`.
 
 ## Add mosaics
 

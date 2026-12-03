@@ -23,6 +23,7 @@ from kukkiri.geometry import (
     mosaic_block,
     seam_weights,
     uncanvas_frame,
+    _region_under,
 )
 from kukkiri.tracker import Track
 
@@ -154,7 +155,9 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
         s, tot, rect = acc.pop(key)
         x0, y0, x1, y1 = rect
         fix = fi in tr.ltx_frames
-        m = torch.from_numpy(blend_mask(tr.masks.get(fi), rect, frame_hw)).to(s.device).permute(2, 0, 1)
+        m = _blend_alpha(tr, fi, rect, frame_hw, s.device)
+        if tr.boxes and fi >= tr.end:
+            tr._blend_cache = None  # Staged plans may retain completed tracks.
         valid = None
         if isinstance(tot, torch.Tensor):
             crop = s / tot.clamp_min(1e-6)
@@ -184,6 +187,32 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
         frame[y0:y1, x0:x1] = out.cpu().numpy()
         touched = True
     return touched
+
+
+def _blend_alpha(track, frame, rect, frame_hw, device):
+    """Reuse an identical blend mask, retaining only one entry per track.
+
+    Snapshots detect in-place edits as well as replacement masks. The returned
+    tensor is read-only; per-frame fade/overlap weights are applied separately.
+    """
+    import torch
+
+    mask = track.masks.get(frame)
+    erased = getattr(track, "erase_masks", {}).get(frame)
+    key = (tuple(rect), tuple(frame_hw), track.mask_padding, str(device))
+    cache = getattr(track, "_blend_cache", None)
+    def same(a, b):
+        return a is b or (a is not None and b is not None and np.array_equal(a, b))
+    if cache is not None and cache[0] == key and same(cache[1], mask) and same(cache[2], erased):
+        cuda_record(cache[3])
+        return cache[3]
+    alpha = blend_mask(mask, rect, frame_hw, track.mask_padding)
+    if erased is not None:
+        alpha[_region_under(erased, rect, frame_hw) > .5] = 0
+    result = torch.from_numpy(alpha).to(device).permute(2, 0, 1)
+    track._blend_cache = (key, None if mask is None else mask.copy(),
+                         None if erased is None else erased.copy(), result)
+    return result
 
 
 class JobSource:
@@ -278,6 +307,10 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     import time as _time
 
     tstats: dict = {
+        "primary_s": 0.0,
+        "ltx_s": 0.0,
+        "primary_clips": 0,
+        "ltx_clips": 0,
         "q2_wait": 0.0,
         "accumulate": 0.0,
         "flush": 0.0,
@@ -458,6 +491,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 _, tr, sp, _ = group[k]
                 ccs[k] = _bcc(tr, sp, frames, CANVAS_SIZE)
             token = limits.begin()
+            started = _time.perf_counter()
             try:
                 with gpu_lock():
                     if hasattr(restorer, "restore_canvases"):
@@ -466,9 +500,12 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                         res = [restorer.restore_canvas(ccs[k].crops) for k in small]
             finally:
                 limits.end(token)
+            tstats["primary_s"] += _time.perf_counter() - started
+            tstats["primary_clips"] += len(small)
             for k, r in zip(small, res):
                 outs[k] = r
         for k in (k for k, t in enumerate(to_ltx) if t):
+            started = _time.perf_counter()
             _, tr, sp, wts = group[k]
             tr.ltx_frames.update(sp)
             prev = leads.pop((tr.track_id, sp[0]), None)
@@ -483,6 +520,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(ccs[k], outs[k])
             else:
                 outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+            tstats["ltx_s"] += _time.perf_counter() - started
+            tstats["ltx_clips"] += 1
         for k in small:
             leads.pop((group[k][1].track_id, group[k][2][0]), None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
@@ -550,6 +589,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     if err:
         raise err[0]
     flush()
+    source.timing = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in tstats.items()}
     if os.environ.get("KUKKIRI_TIMING"):
         print("tail timing", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in tstats.items()}, flush=True)
     return touched

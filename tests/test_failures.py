@@ -87,7 +87,7 @@ def test_unreadable_and_cut_files_raise(tmp_path):
     except (SourceTruncated, FFmpegError):
         pass
     s = FfmpegFrameStore(src)
-    s.ffmpeg = "false"
+    s.ffmpeg = sys.executable  # Rejects ffmpeg options on every platform.
     with pytest.raises(FFmpegError):
         list(s.iter_batches())
 

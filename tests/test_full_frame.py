@@ -59,3 +59,36 @@ def test_needs_kiyo_ltx_and_no_vr(monkeypatch, capsys, tmp_path, extra):
     with pytest.raises(SystemExit) as e:
         cli.main(["restore", str(tmp_path / "a.mp4"), "--full-frame", *extra])
     assert e.value.code == 1 and "--full-frame needs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("hw,expected", [((432, 768), 96), ((720, 1280), 33), ((1080, 1920), 17),
+                                         ((1920, 1080), 17), ((2160, 3840), 17)])
+def test_resolution_bounds_the_full_picture_window(hw, expected):
+    assert full_frame.clip_length(hw) == expected
+
+
+@pytest.mark.parametrize("clip_size", [17, 25, 33])
+@pytest.mark.parametrize("n", [1, 12, 13, 17, 18, 25, 33, 34, 73, 120, 181])
+def test_short_windows_keep_every_frame_and_blend_seams(monkeypatch, clip_size, n):
+    # Synthetic CPU tensors only: exercise all overlap and final-tail boundaries.
+    monkeypatch.setattr(full_frame, "clip_length", lambda hw: clip_size)
+    frames, ltx, out, calls = _Frames(n, (10, 14), batch=16), _Ltx(), [], []
+    def on_clip(start, count):
+        # Notification must happen before the potentially expensive model call.
+        assert len(calls) == len(ltx.shapes)
+        calls.append((start, count))
+    assert full_frame.restore(frames, ltx, lambda i, f: out.append((i, f.clone())), on_clip=on_clip) == n
+    assert [i for i, _ in out] == list(range(n)) == frames.released
+    assert all(torch.equal(f, frames.f[i]) for i, f in out)
+    assert len(calls) == len(ltx.shapes) and all(count <= clip_size for _, count in calls)
+
+
+def test_full_picture_notifies_before_an_inference_failure():
+    calls = []
+    class Full:
+        def restore_canvas(self, x, lead=None):
+            assert calls == [(0, 3)]
+            raise torch.OutOfMemoryError("synthetic failure")
+    with pytest.raises(MemoryError):
+        full_frame.restore(_Frames(3, (10, 14)), Full(), lambda *a: None,
+                            on_clip=lambda start, count: calls.append((start, count)))
