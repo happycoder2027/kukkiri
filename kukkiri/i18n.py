@@ -177,6 +177,15 @@ _STRINGS = {
         "已還原 {start:.3f} 秒至 {end:.3f} 秒之前的原始遮罩。可以復原；儲存後保留重設結果。"),
     "Shape frame": ("도형 프레임", "形状帧", "形狀影格"),
     "Select / edit vertices (S)": ("선택 / 꼭짓점 편집 (S)", "选择 / 编辑顶点（S）", "選取 / 編輯頂點（S）"),
+    "Move mask (M)": ("마스크 이동 (M)", "移动蒙版（M）", "移動遮罩（M）"),
+    "S: drag a yellow vertex to reshape, or drag inside the selected region to move its whole mask. M: move only. Changes affect this frame; Esc cancels a move.": (
+        "S: 노란 꼭짓점으로 모양을 바꾸거나 선택 영역 안을 드래그해 전체 마스크를 이동합니다. M: 이동 전용. 현재 프레임만 바뀌며 Esc로 이동을 취소합니다.",
+        "S：拖动黄色顶点修改形状，或在所选区域内部拖动整个蒙版。M：仅移动。只影响当前帧；Esc 取消移动。",
+        "S：拖曳黃色頂點修改形狀，或在所選區域內部拖曳整個遮罩。M：僅移動。只影響目前影格；Esc 取消移動。"),
+    "Moved the mask on frame {frame}. Other frames and regions are kept. Undo is available; Save keeps the move.": (
+        "프레임 {frame}의 마스크를 이동했습니다. 다른 프레임과 영역은 유지됩니다. 실행 취소가 가능하며 저장하면 유지됩니다.",
+        "已移动第 {frame} 帧的蒙版，保留其他帧和区域。可以撤销，保存后保留移动结果。",
+        "已移動第 {frame} 影格的遮罩，保留其他影格及區域。可以復原，儲存後保留移動結果。"),
     "Draw rectangle (R)": ("사각형 그리기 (R)", "绘制矩形（R）", "繪製矩形（R）"),
     "Carry edit forward (F)": ("편집을 다음 프레임에 적용 (F)", "将编辑沿用到下一帧（F）", "將編輯沿用至下一影格（F）"),
     "Carry the selected region forward. Unedited detections copy the full mask; ordinary brush edits carry only corrections. After navigating forward, apply here; otherwise advance one frame. Other regions are kept. No motion estimation.": (
@@ -193,10 +202,10 @@ _STRINGS = {
         "먼저 선택 객체에서 대상을 선택하고, 나중의 감지 영역을 Ctrl-클릭한 뒤 연결하세요. 같은 실제 객체의 마스크만 연결하세요. 누락 프레임은 비어 있습니다.",
         "先在“所选对象”中选择目标对象，再按住 Ctrl 点击后续检测区域并点击关联。只关联同一个实际对象的蒙版，缺失帧保持空白。",
         "先在「所選物件」中選擇目標物件，再按住 Ctrl 點選後續偵測區域並點選關聯。只關聯同一個實際物件的遮罩，缺失影格保持空白。"),
-    "A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play": (
-        "A/D 또는 화살표: 프레임 · S/R: 선택/사각형 · B/E: 칠하기/지우기 · C/V 또는 [/]: 크기 · F: 편집 전달 · Shift+F: 이전 프레임에 마스크 복사 · Ctrl+Z/Y: 실행 취소/다시 실행 · 스페이스: 재생",
-        "A/D 或方向键：逐帧 · S/R：选择/矩形 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Shift+F：复制蒙版到上一帧 · Ctrl+Z/Y：撤销/重做 · 空格：播放",
-        "A/D 或方向鍵：逐影格 · S/R：選取/矩形 · B/E：畫筆/橡皮 · C/V 或 [/]：筆刷大小 · F：沿用編輯 · Shift+F：複製遮罩至上一影格 · Ctrl+Z/Y：復原/重做 · 空白鍵：播放"),
+    "A/D or arrows: frame · S/R: select/rectangle · M: move mask · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play": (
+        "A/D 또는 화살표: 프레임 · S/R: 선택/사각형 · M: 이동 · B/E: 칠하기/지우기 · C/V 또는 [/]: 크기 · F: 편집 전달 · Shift+F: 이전 프레임에 마스크 복사 · Ctrl+Z/Y: 실행 취소/다시 실행 · 스페이스: 재생",
+        "A/D 或方向键：逐帧 · S/R：选择/矩形 · M：移动蒙版 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Shift+F：复制蒙版到上一帧 · Ctrl+Z/Y：撤销/重做 · 空格：播放",
+        "A/D 或方向鍵：逐影格 · S/R：選取/矩形 · M：移動遮罩 · B/E：畫筆/橡皮 · C/V 或 [/]：筆刷大小 · F：沿用編輯 · Shift+F：複製遮罩至上一影格 · Ctrl+Z/Y：復原/重做 · 空白鍵：播放"),
     "Carry mask backward (Shift+F)": ("이전 프레임에 마스크 복사 (Shift+F)", "复制蒙版到上一帧（Shift+F）", "複製遮罩至上一影格（Shift+F）"),
     "Copy the selected mask backward. After navigating to an earlier frame, apply the last visible selected mask here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available.": (
         "선택 마스크를 이전으로 복사합니다. 앞 프레임으로 이동한 뒤에는 마지막으로 보인 선택 마스크를 현재 프레임에 적용하고, 아니면 한 프레임 뒤로 이동합니다. 다른 영역은 유지됩니다. 움직임을 추정하지 않으며 실행 취소할 수 있습니다.",

@@ -92,7 +92,7 @@ def ctrl_box(dialog, point):
     QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,pos=position)
 
 
-@pytest.mark.parametrize("mode",["edit","paint","erase","rectangle","polygon"])
+@pytest.mark.parametrize("mode",["edit","move","paint","erase","rectangle","polygon"])
 def test_ctrl_canvas_multiselects_and_toggles_without_editing_in_any_tool(dialog,mode):
     import copy
     a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]],0,5)
@@ -185,6 +185,86 @@ def test_continuity_preview_defers_without_spinning_when_another_worker_is_busy(
     assert dialog.continuity_worker is None
     assert dialog.continuity_timer.isActive() and dialog.continuity_timer.interval()>=100
     dialog.continuity_timer.stop()
+
+
+def move_point(dialog,point):
+    from PySide6.QtCore import QPoint
+    r=dialog.canvas.image_rect
+    return QPoint(round(r.x()+point[0]*r.width()),round(r.y()+point[1]*r.height()))
+
+
+@pytest.mark.parametrize("mode",["edit","move"])
+@pytest.mark.parametrize("named",[False,True])
+def test_move_translates_irregular_mask_and_hole_on_current_frame_and_preserves_identity(dialog,mode,named):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,original=add_segmented_region(dialog)
+    if named:
+        dialog.object_name.setText("A"); dialog.object_new.click()
+        region=dialog._region()
+    add,erase=masks.brush_layers(region,0,(64,96)); erase[27:32,22:27]=True
+    masks.set_brush(region,0,add,erase)
+    source=masks.region_at(region,0,(64,96)).mask.copy()
+    other=masks.add_region(dialog.project,0,[[.8,.1],[.9,.1],[.9,.2],[.8,.2]],0,5)
+    untouched=copy.deepcopy(other)
+    dialog._list(); dialog._select_id(region["id"])
+    dialog.tool.setCurrentIndex(dialog.tool.findData(mode))
+    before=copy.deepcopy(dialog.project)
+    start=move_point(dialog,(.25,.47)); end=move_point(dialog,(.5,.595))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
+    QTest.mouseMove(dialog.canvas,end)
+    assert dialog.canvas.move_drag is not None and dialog.project==before
+    dx,dy=dialog.canvas.move_drag["offset"]
+    assert abs(dx-24)<=1 and abs(dy-8)<=1
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=end)
+    expected=np.zeros_like(source); expected[dy:,dx:]=source[:-dy,:-dx]
+    np.testing.assert_array_equal(masks.region_at(region,0,(64,96)).mask,expected)
+    assert other==untouched and len(dialog.undo_stack)==1+(1 if named else 0)
+    np.testing.assert_array_equal(masks.region_at(region,1,(64,96)).mask,original)
+    assert region["id"]==before["regions"][-2]["id"]
+    if named: assert region["object_id"]==before["regions"][-2]["object_id"]
+    dialog._undo(); assert dialog.project==before
+    dialog._redo(); dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    saved_region=next(r for r in saved["regions"] if r["id"]==region["id"])
+    np.testing.assert_array_equal(masks.region_at(saved_region,0,(64,96)).mask,expected)
+
+
+def test_move_clamps_at_edges_without_losing_pixels_and_can_be_carried_forward(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,original=add_segmented_region(dialog)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    assert dialog.canvas.mode=="move"
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.25,.47)))
+    end=move_point(dialog,(.99,.99))
+    QTest.mouseMove(dialog.canvas,end)
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=end)
+    moved=masks.region_at(region,0,(64,96)).mask.copy()
+    assert moved.sum()==original.sum()
+    assert masks.mask_bounds(moved)[2:]==(96,64)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D); QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert dialog.fi==1
+    np.testing.assert_array_equal(masks.region_at(region,1,(64,96)).mask,moved)
+
+
+def test_move_preview_escape_and_click_without_drag_do_not_change_masks(dialog):
+    import copy
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    add_segmented_region(dialog)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    before=copy.deepcopy(dialog.project)
+    start=move_point(dialog,(.25,.47)); end=move_point(dialog,(.5,.6))
+    QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
+    assert not dialog.undo_stack
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
+    QTest.mouseMove(dialog.canvas,end)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_Escape)
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=end)
+    assert dialog.isVisible() and dialog.canvas.move_drag is None
+    assert dialog.project==before and not dialog.undo_stack
 
 
 def test_named_object_redrawing_stays_on_same_identity_above_detector_mask(dialog):

@@ -253,6 +253,14 @@ paint/erase, **C/V** (or **[/]**) decreases/increases brush diameter by **5 px**
 use S to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,
 listed as **Shape frame** entries. Deleting one restores that frame's original outline.
 
+To reposition a mask, select its region and press **M / Move mask / 移动蒙版**, then drag inside its box.
+In **S** mode you can also drag inside the selected region to move it; dragging a yellow vertex still
+changes its outline. Moving translates the actual irregular mask and its erased holes, rather than
+filling the bounding rectangle. Only the active region on the current frame moves; its identity and
+other frames/regions stay intact. The preview follows the cursor and stops at the image edges to keep
+the mask inside. Release to apply, **Esc** to cancel the drag, or **Undo** to reverse it. Save keeps the
+move. Use F, Shift+F or motion tracking afterward to carry the adjusted mask to other frames.
+
 **F / Carry edit forward** carries the selected region forward. You can select an **unedited automatic
 detection**, press **D** to step forward, then press **F** to copy its complete mask onto the displayed
 frame. Pressing F while still on the source frame copies to the next frame and moves there. Repeated F

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import math
 from pathlib import Path
 import sys
@@ -28,6 +29,7 @@ class MaskCanvas(QWidget):
     toggled_selection = Signal(str)
     interaction = Signal()
     painted = Signal(object)
+    moved = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -36,6 +38,7 @@ class MaskCanvas(QWidget):
         self.fi, self.region_id, self.mode = 0, None, "edit"
         self.selected_ids = set()
         self.locked_region_id = None
+        self.move_drag = None
         self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
         self.image_rect = QRectF()
         self.brush_size, self.stroke, self.cursor = 65, None, None
@@ -43,6 +46,8 @@ class MaskCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def set_frame(self, frame, project, fi, region_id, selected_ids=None):
+        if fi!=self.fi or project is not self.project or region_id!=self.region_id:
+            self.cancel_move()
         self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
         self.selected_ids = set(selected_ids) if selected_ids is not None else ({region_id} if region_id else set())
         self.points = []
@@ -51,7 +56,8 @@ class MaskCanvas(QWidget):
                 if r.get("object_track"):
                     from kukkiri.mask_objects import hidden
                     if hidden(r,fi): continue
-                points = masks.polygon_at(r, fi)
+                edit=r.get("brushes",{}).get(str(fi),{})
+                points = None if edit.get("replace_base") or edit.get("replace_shape") else masks.polygon_at(r, fi)
                 if points is None:
                     d = masks.region_at(r, fi, frame.shape[:2])
                     if d:
@@ -95,9 +101,13 @@ class MaskCanvas(QWidget):
                 rgba[..., :3], rgba[..., 3] = color, mask.astype(np.uint8) * 75
                 if color==(57,224,123) and any(r.get("object_track") for r in self.project["regions"]):
                     from kukkiri.mask_objects import frame_detections
-                    for _,det,obj in frame_detections(self.project,self.fi,(mh,mw)):
+                    parts=([r for r in self.project["regions"] if r["id"]!=self.move_drag["region_id"]]
+                           if self.move_drag is not None else None)
+                    for _,det,obj in frame_detections(self.project,self.fi,(mh,mw),parts):
                         if obj is not None:
                             rgba[det.mask,:3]=obj.get("object_color",[80,170,255])
+                    if self.move_drag is not None and self.move_drag["object_color"] is not None:
+                        rgba[self._move_preview((mh,mw)),:3]=self.move_drag["object_color"]
                 painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
             for region, d in outlines:
                 color = (QColor(*region.get("object_color",[80,170,255])) if region.get("object_track") and region["enabled"] else
@@ -117,7 +127,9 @@ class MaskCanvas(QWidget):
                          if any(r.get("object_track") for r in self.project["regions"]) else
                          "Overlapping enabled masks: merge regions that belong together.")
                 painter.drawText(self.image_rect.topLeft() + QPointF(5, 18), tr(message))
-        points = [] if self.mode in ("paint", "erase") else self.draft or self.points
+        points = [] if self.mode in ("paint", "erase", "move") else self.draft or self.points
+        if self.move_drag is not None:
+            points=[]  # The moving bounds are drawn with the preview mask.
         if points:
             painter.setPen(QPen(QColor("#ffdc57"), 2))
             painter.drawPolygon(QPolygonF([self._screen(p) for p in points]))
@@ -139,7 +151,15 @@ class MaskCanvas(QWidget):
             d = self._display_detection(region,hw)
             if d is None:
                 continue
-            mask = cv2.resize(d.mask.astype(np.uint8), (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
+            if self.move_drag is not None and region["id"]==self.move_drag["region_id"]:
+                mask=self._move_preview((ph,pw))
+                dx,dy=self.move_drag["offset"]
+                gh,gw=self.move_drag["base"].shape
+                x0,y0,x1,y1=self.move_drag["bounds"]
+                d=replace(d,box=(round((x0+dx)*hw[1]/gw),round((y0+dy)*hw[0]/gh),
+                                 round((x1+dx)*hw[1]/gw),round((y1+dy)*hw[0]/gh)))
+            else:
+                mask = cv2.resize(d.mask.astype(np.uint8), (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
             if region["enabled"]:
                 overlap = overlap or bool(np.logical_and(enabled, mask).any())
                 enabled |= mask
@@ -156,6 +176,64 @@ class MaskCanvas(QWidget):
             else:
                 excluded |= mask
         return enabled, excluded, overlap, outlines
+
+    @staticmethod
+    def _shift_mask(mask,dx,dy,shape=None):
+        h,w=mask.shape if shape is None else shape
+        source=cv2.resize(mask.astype(np.uint8),(w,h),interpolation=cv2.INTER_NEAREST)
+        return cv2.warpAffine(source,np.float32([[1,0,dx],[0,1,dy]]),(w,h),
+                              flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT).astype(bool)
+
+    def _move_preview(self,shape):
+        move=self.move_drag
+        h,w=move["base"].shape
+        dx,dy=move["offset"]
+        return self._shift_mask(move["preview"],dx*shape[1]/w,dy*shape[0]/h,shape)
+
+    def _begin_move(self,point):
+        region=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
+        d=self._display_detection(region,self.frame.shape[:2]) if region is not None else None
+        h,w=self.frame.shape[:2]
+        if d is None or not (d.box[0]<=point[0]*w<d.box[2] and d.box[1]<=point[1]*h<d.box[3]):
+            return False
+        gh,gw=masks.brush_shape((h,w))
+        base=cv2.resize(d.mask.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST).astype(bool)
+        bounds=masks.mask_bounds(base)
+        if bounds is None: return False
+        erase=(np.zeros_like(base) if d.erase_mask is None else
+               cv2.resize(d.erase_mask.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST).astype(bool))
+        ph,pw=max(1,round(self.image_rect.height())),max(1,round(self.image_rect.width()))
+        self.move_drag={"region_id":region["id"],"frame":self.fi,"start":point,"offset":(0,0),
+                        "base":base,"erase":erase,"bounds":bounds,
+                        "preview":cv2.resize(base.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST),
+                        "object_color":region.get("object_color",[80,170,255]) if region.get("object_track") and region["enabled"] else None}
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        return True
+
+    def _move_to(self,point):
+        move=self.move_drag
+        if move is None: return
+        h,w=move["base"].shape
+        x0,y0,x1,y1=move["bounds"]
+        dx=round((point[0]-move["start"][0])*w)
+        dy=round((point[1]-move["start"][1])*h)
+        move["offset"]=(max(-x0,min(w-x1,dx)),max(-y0,min(h-y1,dy)))
+        self.update()
+
+    def cancel_move(self):
+        self.move_drag=None
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self.mode=="move" else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def finish_move(self):
+        move=self.move_drag
+        if move is None: return
+        self.cancel_move()
+        dx,dy=move["offset"]
+        if not (dx or dy): return
+        add=self._shift_mask(move["base"],dx,dy)
+        erase=self._shift_mask(move["erase"],dx,dy)|(move["base"]&~add)
+        self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase})
 
     def _brush_region(self, point, erasing, start=None):
         locked=next((r for r in self.project["regions"] if r["id"]==self.locked_region_id),None)
@@ -231,6 +309,7 @@ class MaskCanvas(QWidget):
             self.update()
 
     def finish_stroke(self):
+        self.finish_move()
         stroke, self.stroke = self.stroke, None
         if stroke is not None and (not stroke["erasing"] or stroke["region_id"] is not None):
             self.painted.emit(stroke)
@@ -265,16 +344,19 @@ class MaskCanvas(QWidget):
         if self.mode == "rectangle":
             self.anchor, self.draft = point, []
             return
-        for i, vertex in enumerate(self.points):
-            delta = self._screen(vertex) - event.position()
-            if abs(delta.x()) < 10 and abs(delta.y()) < 10:
-                self.drag = i
-                return
+        if self.mode=="edit":
+            for i, vertex in enumerate(self.points):
+                delta = self._screen(vertex) - event.position()
+                if abs(delta.x()) < 10 and abs(delta.y()) < 10:
+                    self.drag = i
+                    return
+        if self._begin_move(point): return
         h, w = self.frame.shape[:2]
         for r in reversed(self.project["regions"]):
             d = self._display_detection(r,(h,w))
             if d and d.box[0] <= point[0] * w < d.box[2] and d.box[1] <= point[1] * h < d.box[3]:
                 self.selected.emit(r["id"])
+                self._begin_move(point)
                 break
 
     def _selection_hit(self, point):
@@ -302,7 +384,9 @@ class MaskCanvas(QWidget):
     def mouseMoveEvent(self, event):
         self.cursor = event.position() if self.image_rect.contains(event.position()) else None
         point = self._normal(event.position())
-        if self.stroke is not None:
+        if self.move_drag is not None:
+            self._move_to(point)
+        elif self.stroke is not None:
             self._brush_to(point)
         elif self.anchor is not None:
             a, b = self.anchor, point
@@ -313,7 +397,10 @@ class MaskCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.stroke is not None:
+        if self.move_drag is not None:
+            self._move_to(self._normal(event.position()))
+            self.finish_move()
+        elif self.stroke is not None:
             self._brush_to(self._normal(event.position()))
             self.finish_stroke()
         elif self.anchor is not None:
@@ -434,6 +521,7 @@ class MaskReviewDialog(QDialog):
         self.canvas = MaskCanvas()
         self.canvas.edited.connect(self._edited)
         self.canvas.painted.connect(self._painted)
+        self.canvas.moved.connect(self._moved)
         self.canvas.selected.connect(self._select_id)
         self.canvas.toggled_selection.connect(self._toggle_region_selection)
         self.timeline = QSlider(Qt.Orientation.Horizontal)
@@ -458,11 +546,12 @@ class MaskReviewDialog(QDialog):
         self.overlay.setChecked(True)
         self.overlay.toggled.connect(lambda on: (setattr(self.canvas, "overlays", on), self.canvas.update()))
         self.tool = QComboBox()
-        for text, value in (("Select / edit vertices (S)", "edit"), ("Draw rectangle (R)", "rectangle"),
+        for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Draw rectangle (R)", "rectangle"),
                             ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
                             ("Erase mask (E)", "erase")):
             self.tool.addItem(tr(text), value)
         self.tool.currentIndexChanged.connect(self._tool_changed)
+        self.tool.setToolTip(tr("S: drag a yellow vertex to reshape, or drag inside the selected region to move its whole mask. M: move only. Changes affect this frame; Esc cancels a move."))
         self.brush_size = QSpinBox()
         self.brush_size.setRange(1, 512)
         self.brush_size.setSingleStep(5)
@@ -665,7 +754,7 @@ class MaskReviewDialog(QDialog):
         carry_tools.addWidget(self.backward_button)
         carry_tools.addWidget(self.forward_button)
         view.addLayout(carry_tools)
-        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play"))
+        keyboard_help = QLabel(tr("A/D or arrows: frame · S/R: select/rectangle · M: move mask · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play"))
         keyboard_help.setWordWrap(True)
         view.addWidget(keyboard_help)
         brush_help = QLabel(tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
@@ -1125,6 +1214,9 @@ class MaskReviewDialog(QDialog):
         if self._busy():
             return False
         key, modifiers = event.key(), event.modifiers()
+        if key==Qt.Key.Key_Escape and self.canvas.move_drag is not None:
+            self.canvas.cancel_move()
+            return True
         control = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         if control and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self._step_frame(-1 if key == Qt.Key.Key_Left else 1)
@@ -1144,8 +1236,8 @@ class MaskReviewDialog(QDialog):
             return False
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
             self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
-        elif key in (Qt.Key.Key_S, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
-            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
+        elif key in (Qt.Key.Key_S, Qt.Key.Key_M, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
+            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_M: "move", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
             self.tool.setCurrentIndex(self.tool.findData(mode))
         elif key in (Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
             self.brush_size.setValue(self.brush_size.value() + (-5 if key in (Qt.Key.Key_C, Qt.Key.Key_BracketLeft) else 5))
@@ -1160,6 +1252,7 @@ class MaskReviewDialog(QDialog):
     def _tool_changed(self):
         self.canvas.finish_stroke()
         self.canvas.mode = self.tool.currentData()
+        self.canvas.setCursor(Qt.CursorShape.OpenHandCursor if self.canvas.mode=="move" else Qt.CursorShape.ArrowCursor)
         self.canvas.draft = []
         self.brush_size.setEnabled(self.canvas.mode in ("paint", "erase"))
         self.canvas.update()
@@ -1198,6 +1291,20 @@ class MaskReviewDialog(QDialog):
         self.dirty = True
         self._list()
         self._refresh()
+
+    def _moved(self,move):
+        if self._busy() or move["frame"]!=self.fi: return
+        region=next((r for r in self.project["regions"] if r["id"]==move["region_id"]),None)
+        if region is None: return
+        self._remember()
+        region.get("frame_shapes",{}).pop(str(self.fi),None)
+        masks.set_brush(region,self.fi,move["add"],move["erase"])
+        region["brushes"][str(self.fi)]["replace_base"]=True
+        self.current_id,self.last_edit,self.dirty=region["id"],(region["id"],self.fi),True
+        self.navigation_source=None
+        self._list()
+        self._refresh()
+        self.status.setText(tr("Moved the mask on frame {frame}. Other frames and regions are kept. Undo is available; Save keeps the move.",frame=self.fi))
 
     def _painted(self, stroke):
         self._remember()
@@ -1670,6 +1777,7 @@ class MaskReviewDialog(QDialog):
             QMessageBox.warning(self, tr("Review and edit masks"), str(e))
 
     def done(self, result):
+        self.canvas.cancel_move()
         if self.propagation_worker is not None:
             self._cancel_propagation()
             self.status.setText(tr("Cancelling propagation; wait for it to finish before closing"))

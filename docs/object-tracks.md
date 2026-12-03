@@ -17,6 +17,12 @@ blob on one frame, then paint or draw the object's estimated extent. Continue wi
 on later frames; rectangle/polygon drawing now updates this object instead of creating an unrelated region.
 Painting/erasing targets the object even when another detector region covers the same pixels.
 
+To reposition the active object's mask on this frame, press **M / Move mask** and drag inside its bounds.
+**S** also moves the whole mask when dragged away from the yellow vertex handles. Irregular coverage,
+holes and object identity are retained. Movement affects this frame only, clamps to the image bounds,
+and supports live preview, Esc cancellation, Undo/Redo and Save. Carry or track the adjusted mask when
+you want the correction applied to other frames.
+
 For a second object, create a separate name/identity. Object extents can overlap. Last-created objects start
 in front; **Bring this object to front** changes that object's priority throughout the project. The front
 object owns shared pixels. Background detector masks have named-object coverage removed before scheduling,
