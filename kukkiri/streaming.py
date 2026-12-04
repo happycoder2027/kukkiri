@@ -153,7 +153,7 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
     cover = None
     def stabilize(tr,crop,alpha,rect):
         anchor=tr.appearance_anchors.get(fi) if tr.object_id else None
-        finalize=(lambda value:anchors.apply(anchor,value,alpha,rect,tr.object_boxes.get(fi,tr.boxes[fi]))) if anchors is not None and anchor else None
+        finalize=(lambda value:anchors.apply(anchor,value,alpha,rect,tr.object_boxes.get(fi,tr.boxes[fi]),frame_hw=frame_hw)) if anchors is not None and anchor else None
         if temporal is not None:
             if tr.object_id:
                 return temporal.apply_object((tr.object_id,tr.object_epoch),crop,alpha,rect,
@@ -325,7 +325,8 @@ def _hand_back_idle() -> None:
     torch.cuda.empty_cache()
 
 def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.,
-                   *,clip_cache=None,cache_namespace=None,cache_history=None,checkpoint=None,stop_requested=None) -> set[int]:
+                   *,clip_cache=None,cache_namespace=None,cache_history=None,checkpoint=None,stop_requested=None,
+                   small_object_boost=False) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
@@ -539,6 +540,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if getattr(frames, "device", None) is not None or isinstance(frames[group[first_active][2][0]], torch.Tensor)
             else build_clip_canvas
         )
+        if small_object_boost:
+            from kukkiri.small_objects import build as _bcc,layout as clip_canvas_layout
         to_ltx = [ltx is not None and large(tr, sp) for _, tr, sp, _ in group]
         ccs, outs = [None] * len(group), [None] * len(group)
         small = [k for k, t in enumerate(to_ltx) if not t]

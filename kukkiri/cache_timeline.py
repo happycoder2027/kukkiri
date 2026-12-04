@@ -70,6 +70,7 @@ def settings(options,source,weights,model,padding):
     cfg=RemasterConfig(ltx=is_ltx(version_of(args.model)),ltx_compile=not args.no_ltx_compile,
                        max_pixels=1920*1088 if args.max_1080p else None,
                        max_fps=0. if args.keep_fps else None,mask_padding=padding,
+                       small_object_boost=args.small_object_boost,
                        temporal_smoothing=args.temporal_smoothing,
                        render_cache=not args.no_render_cache,render_cache_gb=args.render_cache_gb,
                        render_cache_dir=args.render_cache_dir)

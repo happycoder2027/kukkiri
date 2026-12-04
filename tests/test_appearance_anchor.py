@@ -48,7 +48,8 @@ def test_frozen_texture_survives_partial_occlusion_and_half_size_without_decay(s
             else: np.testing.assert_array_equal(output[10:46,30:46],rendered[10:46,30:46])
         else:
             expected=cv2.resize(rendered[8:48,8:48],(20,20),interpolation=cv2.INTER_AREA)
-            np.testing.assert_allclose(output[20:40,50:70],expected,atol=1)
+            # Native-style inward feather changes only the boundary band.
+            np.testing.assert_allclose(output[23:37,53:67],expected[3:17,3:17],atol=1)
         assert cup['appearance_anchor']==objects_before
 
 
@@ -146,7 +147,7 @@ def test_temporal_checkpoint_keeps_anchor_final_pixels_and_exact_continuation(sc
     temporal.begin_frame(1,np.full_like(rendered,20))
     result=temporal.apply_object(('cup',0),crop,alpha,rect,rect,30,finalize=finalize)
     expected=torch.from_numpy(rendered[8:48,8:48].copy()).permute(2,0,1).float()
-    torch.testing.assert_close(result,expected)
+    torch.testing.assert_close(result[:,3:-3,3:-3],expected[:,3:-3,3:-3])
     resumed=TemporalStabilizer(.9).load_state(temporal.export_state())
     for stabilizer in (temporal,resumed): stabilizer.begin_frame(2,np.full_like(rendered,20))
     first=temporal.apply_object(('cup',0),crop,alpha,rect,rect,30,finalize=finalize)
@@ -164,14 +165,14 @@ def test_recovery_anchor_leaves_visible_texture_dynamic_and_fades_after_reveal_a
         np.testing.assert_array_equal(anchors.alignment(project,cup['object_id'],fi,background),background)
     first=anchors.alignment(project,cup['object_id'],6,background)
     assert np.all(first[12:44,12:25]==210)
-    np.testing.assert_allclose(first[12:44,30:44],rendered[12:44,30:44],atol=1)
+    np.testing.assert_allclose(first[12:44,32:44],rendered[12:44,32:44],atol=1)
     # Shrinking aligns the newly revealed half; the other half keeps changing.
     smaller=cv2.resize(rendered[8:48,8:48],(20,20),interpolation=cv2.INTER_AREA)
     for fi,factor in ((7,20/27),(8,7/27)):
         result=anchors.alignment(project,cup['object_id'],fi,background)
         assert np.all(result[23:37,52:58]==210)
-        expected=210*(1-factor)+smaller[3:17,12:18]*factor
-        np.testing.assert_allclose(result[23:37,62:68],expected,atol=2)
+        expected=210*(1-factor)+smaller[4:16,14:16]*factor
+        np.testing.assert_allclose(result[24:36,64:66],expected,atol=2)
     np.testing.assert_array_equal(anchors.alignment(project,cup['object_id'],9,background),background)
 
 
@@ -221,6 +222,38 @@ def test_disabled_recovery_has_no_visibility_planning_cost(scene,monkeypatch):
         anchors.assign(project,cup['object_id'],dict(anchor,**update))
         planner=RecoveryPlanner(project)
         assert not planner.parts and planner.at(8)=={}
+
+
+def test_anchor_spatial_seam_is_feathered_without_touching_unrevealed_or_foreground(scene):
+    import zlib
+    from kukkiri.anchor_recovery import SIDE
+    project,cup,_,rendered=scene
+    anchor=anchors.capture(project,cup['object_id'],0,np.full_like(rendered,40),strength=1.,mode='recovery')
+    raw=np.zeros((SIDE,SIDE),np.uint8);raw[:,SIDE//2:]=255
+    anchor['_recovery']=zlib.compress(raw.tobytes())
+    crop=torch.full((3,256,256),200.);alpha=torch.ones((1,256,256))
+    renderer=anchors.AnchorRenderer()
+    result=renderer.apply(anchor,crop,alpha,(0,0,256,256),(0,0,256,256),frame_hw=(1080,1920))
+    line=result[0,128]
+    torch.testing.assert_close(result[:,:,:128],crop[:,:,:128])
+    assert line[129]>190 and line[175]<45
+    assert torch.diff(line[124:180]).abs().max()<16  # Was a ~160-level step.
+    assert result.min()>=40 and result.max()<=200
+    alpha[:,:,140:150]=0
+    protected=renderer.apply(anchor,crop,alpha,(0,0,256,256),(0,0,256,256),frame_hw=(1080,1920))
+    torch.testing.assert_close(protected[:,:,140:150],crop[:,:,140:150])
+
+
+def test_neighboring_reveal_ages_blend_smoothly_without_blurring_reference_rgb(scene):
+    import zlib
+    from kukkiri.anchor_recovery import SIDE
+    project,cup,_,rendered=scene
+    raw=np.full((SIDE,SIDE),230,np.uint8);raw[:,SIDE//2:]=51
+    anchor=anchors.capture(project,cup['object_id'],0,np.full_like(rendered,40),strength=1.,mode='recovery')
+    anchor['_recovery']=zlib.compress(raw.tobytes())
+    result=anchors.AnchorRenderer().apply(anchor,torch.full((3,256,256),200.),torch.ones(1,256,256),
+                                         (0,0,256,256),(0,0,256,256),frame_hw=(1080,1920))
+    assert torch.diff(result[0,128,110:146]).abs().max()<12
 
 
 def test_recovery_does_not_feed_anchor_pixels_back_into_temporal_checkpoint(scene):

@@ -3,6 +3,11 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Enhance small objects (local zoom)': ('작은 물체 개선 (부분 확대)', '增强小目标修复（局部放大）', '增強小物件修復（局部放大）'),
+    'Enlarge small targets up to 4x inside the existing primary-model input while retaining context. Helps tiny mosaic blocks survive model downsampling. Large/LTX crops and VR keep their original path. No additional model pass; compare off if detail looks artificial.': (
+        '기존 주 모델 입력에서 문맥을 유지하며 작은 물체를 최대 4배 확대합니다. 작은 모자이크가 다운샘플링에서 사라지는 것을 줄입니다. 큰/LTX 영역과 VR은 기존 경로를 유지합니다. 추가 추론 없이 동작하며 부자연스러우면 꺼서 비교하세요.',
+        '保留周围上下文，将小目标在现有修复模型输入中最多放大 4 倍，减少细小马赛克在网络下采样时被忽略。大目标、LTX 区域及 VR 保持原路径，不增加额外模型推理轮次；细节不自然时可关闭比较。',
+        '保留周圍上下文，將小物件在現有修復模型輸入中最多放大 4 倍，減少細小馬賽克在網路下採樣時被忽略。大物件、LTX 區域及 VR 保持原路徑，不增加額外模型推論次數；細節不自然時可關閉比較。'),
     'Anchor mode': ('앵커 모드', '锚点模式', '錨點模式'),
     'Recover after occlusion, then fade': ('가림 후 복구하고 페이드', '遮挡恢复后渐退', '遮擋恢復後漸退'),
     'Keep fixed appearance': ('고정 외형 유지', '持续保留固定外观', '持續保留固定外觀'),

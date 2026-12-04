@@ -30,6 +30,12 @@ and deterministic CPU models. Neural/GPU visual quality still needs user evaluat
 状态；修改渐退时间或强度可以复用输入未变的 AI 片段，但需重新合成/编码。
 原有 **持续保留固定外观** 模式仍适用于杯身图案、标签等需要长期保持的外观。
 
+锚点权重使用与原生蒙版相同思路的距离羽化：参考图自身的有效边缘、重新露出区域的
+边缘会向内逐步过渡，相邻区域的渐退权重也会平滑。处理的是混合权重，不会模糊参考
+纹理或把参考扩散到一直可见的区域、纸币前景或未获批准的参考像素。宽度随处理尺寸
+自动调整，小对象会限制羽化宽度以保留内部纹理。预览对齐与实际渲染使用同一实现。
+已有最终预览是旧快照，需要重新检查渲染；只改锚点融合不要求重新运行 AI。
+
 ## Cup partly covered by a bill
 
 1. Give Cup and Bill separate named identities. Bring Bill to front. Keep Cup's full estimated

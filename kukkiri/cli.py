@@ -498,6 +498,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          vr_lens=getattr(args, "vr_lens", "equirect"), full_frame=args.full_frame, codec=args.codec,
                          gap=getattr(args, "gap", 6), min_length=getattr(args, "min_track_length", 2),
                          mask_padding=getattr(args, "mask_padding", 0),
+                         small_object_boost=getattr(args,'small_object_boost',False),
                          temporal_smoothing=getattr(args, "temporal_smoothing", 0.),
                          render_cache=not getattr(args,"no_render_cache",False),
                          render_cache_dir=getattr(args,"render_cache_dir",None),
@@ -795,6 +796,7 @@ def parser():
                    "larger values can connect unrelated areas; never bridges scene cuts")
     r.add_argument("--min-track-length", type=partial(_bounded_int, low=1, high=30), default=2, metavar="FRAMES",
                    help="minimum track span, including filled gaps (1-30, default: 2); use 1 to keep single-frame finds")
+    r.add_argument('--small-object-boost',action='store_true',help='magnify small primary-model targets up to 4x within the existing model input; may help remaining mosaic blocks')
     r.add_argument("--mask-padding", type=partial(_bounded_int, low=0, high=256), default=0, metavar="PIXELS",
                    help="extra mask expansion at processing resolution (0-256, default: 0); "
                    "covers mosaic edges but may redraw surrounding detail")

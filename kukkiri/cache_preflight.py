@@ -215,7 +215,7 @@ def _plan(project,frames,cfg,batch):
         pending=[0]*frames.n
         def put(self,job):
             end,tr,span,wts=job
-            lean=Track(tr.track_id,boxes=dict(tr.boxes),mask_padding=tr.mask_padding)
+            lean=Track(tr.track_id,boxes=dict(tr.boxes),mask_padding=tr.mask_padding,object_id=tr.object_id)
             captured.append((end,lean,list(span),wts))
         def advance(self,frontier): frames._low=max(frames._low,frontier)
         def close(self,n): pass
@@ -230,9 +230,10 @@ def _plan(project,frames,cfg,batch):
             if route=='ltx':
                 cc=geometry.fixed_canvas_layout(tr,span,frames.hw,512); policy=None
             else:
-                rects,scale=geometry._windows_and_scale(tr,span,frames.hw,CANVAS_SIZE)
-                sizes,pads=zip(*(geometry._fit(rect,scale,CANVAS_SIZE) for rect in rects))
-                cc=geometry.ClipCanvas(span,rects,(scale,scale),list(sizes),list(pads),None)
+                if cfg.small_object_boost:
+                    from kukkiri.small_objects import layout
+                    cc=layout(tr,span,frames.hw,CANVAS_SIZE)
+                else: cc=geometry.clip_canvas_layout(tr,span,frames.hw,CANVAS_SIZE)
                 peers=[i for i in small if len(items[i][2])==len(span)]
                 policy={'group_size':len(small),'slot':small.index(index),'length_group_size':len(peers),
                         'length_slot':peers.index(index),'primary_batch':batch}

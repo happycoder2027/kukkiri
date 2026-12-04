@@ -109,6 +109,26 @@ def active(project, region, frame):
     return anchor
 
 
+def _edge_distance(mask):
+    padded=np.pad(mask.astype(np.uint8),1)
+    return np.maximum(0.,cv2.distanceTransform(padded,cv2.DIST_L2,5)[1:-1,1:-1]-1).astype(np.float32)
+
+
+def _soft_recovery(raw,box,radius):
+    """Feather inward and smooth neighboring reveal ages without RGB blur."""
+    width,height=box[2]-box[0],box[3]-box[1]
+    scale=min(1.,128/max(1,width,height))
+    size=max(1,round(width*scale)),max(1,round(height*scale))
+    valid=cv2.resize((raw>0).astype(np.float32),size,interpolation=cv2.INTER_NEAREST)
+    values=cv2.resize(raw.astype(np.float32)/255,size,interpolation=cv2.INTER_LINEAR)*valid
+    r=max(.5,radius*scale); sigma=max(.5,r/3)
+    blurred=cv2.GaussianBlur(values,(0,0),sigma,borderType=cv2.BORDER_REPLICATE)
+    support=cv2.GaussianBlur(valid,(0,0),sigma,borderType=cv2.BORDER_REPLICATE)
+    feather=np.clip(_edge_distance(valid>0)/r,0.,1.)
+    result=blurred/np.maximum(support,1e-6)*feather*valid
+    return cv2.resize(result,(raw.shape[1],raw.shape[0]),interpolation=cv2.INTER_LINEAR)*(raw>0)
+
+
 class AnchorRenderer:
     def __init__(self, max_bytes=32*2**20):
         self.cache=OrderedDict(); self.max_bytes=max_bytes; self.bytes=0
@@ -127,6 +147,9 @@ class AnchorRenderer:
         # Premultiply before resampling so occluded pixels cannot leak color.
         data=torch.from_numpy(pixels.copy()).to(device=device,dtype=torch.float32).permute(2,0,1)
         data[3:4]/=255; data[:3]*=data[3:4]
+        # Cache distances as another channel; never blur or enlarge reference RGB.
+        edge=torch.from_numpy(_edge_distance(pixels[...,3]>0)).to(device=device,dtype=torch.float32)[None]
+        data=torch.cat((data,edge),0)
         needed=data.numel()*data.element_size()
         while self.cache and self.bytes+needed>self.max_bytes:
             _,(old,_)=self.cache.popitem(last=False); self.bytes-=old.numel()*old.element_size()
@@ -137,7 +160,7 @@ class AnchorRenderer:
         if needed<=self.max_bytes: self.cache[key]=(data,event); self.bytes+=needed
         return data
 
-    def apply(self, anchor, crop, alpha, rect, box):
+    def apply(self, anchor, crop, alpha, rect, box,*,frame_hw=None):
         import torch
         import torch.nn.functional as F
         if anchor is None or not anchor['enabled'] or not anchor['strength']: return crop
@@ -154,15 +177,24 @@ class AnchorRenderer:
         grid=torch.stack(((xs-bx0+.5)*2/max(1,bx1-bx0)-1,(ys-by0+.5)*2/max(1,by1-by0)-1),-1)[None]
         warped=F.grid_sample(data[None],grid,align_corners=False,padding_mode='border')[0]
         inside=(xs>=bx0)&(xs<bx1)&(ys>=by0)&(ys<by1)
+        from kukkiri.geometry import mosaic_block
+        height=frame_hw[0] if frame_hw is not None else (by1-by0)/max(1e-6,anchor['pose'][3]-anchor['pose'][1])
+        radius=min(mosaic_block(height),max(1.,min(bx1-bx0,by1-by0)/8))
+        scale=min((bx1-bx0)/aw,(by1-by0)/ah)
+        feather=(warped[4:5]*scale/max(1.,radius)).clamp(0,1)
         # Shape/pose changes can be inspected by the user; shrinking alone does
         # not weaken a frozen reference. Unknown anchor pixels stay generated.
-        weight=anchor['strength']*warped[3:4]*alpha[:1]*inside
+        weight=anchor['strength']*warped[3:4]*alpha[:1]*inside*feather
         if recovering:
             from kukkiri.anchor_recovery import unpack
-            envelope=torch.from_numpy(unpack(anchor['_recovery'])).to(device=crop.device,dtype=torch.float32)[None,None]/255
+            raw=unpack(anchor['_recovery'])
+            smooth=_soft_recovery(raw,box,radius)
+            envelope=torch.from_numpy(np.stack((smooth,(raw>0).astype(np.float32)))).to(device=crop.device)[None]
             envelope_grid=torch.stack(((xs-bx0+.5)*2/max(1,bx1-bx0)-1,
                                        (ys-by0+.5)*2/max(1,by1-by0)-1),-1)[None]
-            weight=weight*F.grid_sample(envelope,envelope_grid,mode='bilinear',align_corners=False,padding_mode='zeros')[0]
+            recovered=F.grid_sample(envelope[:,:1],envelope_grid,mode='bilinear',align_corners=False,padding_mode='zeros')[0]
+            gate=F.grid_sample(envelope[:,1:],envelope_grid,mode='nearest',align_corners=False,padding_mode='zeros')[0]
+            weight=weight*recovered*gate
             self.stats['recovery_blended_frames']=self.stats.get('recovery_blended_frames',0)+1
         colors=warped[:3]/warped[3:4].clamp_min(1e-6)
         self.stats['anchor_blended_frames']+=1
@@ -184,6 +216,6 @@ def alignment(project, object_id, frame, background,*,recovery=None):
             anchor=dict(anchor,_recovery=recovery.at(frame).get(object_id))
         alpha=torch.from_numpy(cv2.resize(det.mask.astype(np.float32),(w,h),interpolation=cv2.INTER_NEAREST))[None]
         crop=torch.from_numpy(output.copy()).permute(2,0,1).float()
-        result=AnchorRenderer().apply(anchor,crop,alpha,(0,0,w,h),region['object_pose'])
+        result=AnchorRenderer().apply(anchor,crop,alpha,(0,0,w,h),region['object_pose'],frame_hw=(h,w))
         output=result.round().clamp(0,255).byte().permute(1,2,0).numpy()
     return output

@@ -290,9 +290,22 @@ owned pixels and is downsampled when Cup becomes smaller. **Show anchor alignmen
 previews the current alignment; motion keys correct position/size. Strength defaults to 90%; this works
 even with temporal smoothing off. Disable/remove it or replace it from another rendered frame as needed.
 Each object has one anchor, active from its source frame until a scene cut or object-history reset.
+Anchor support/reveal boundaries use inward distance feathering and smoothly varying spatial
+weights, keeping the reference texture sharp and protecting other objects. Rerender old previews
+to see the updated blend; eligible AI clips can still be reused.
 This is texture reuse after model inference, not learned 3D tracking; substantial rotation/deformation
 can stretch the reference and needs a new anchor or lower strength. Unseen reference pixels stay generated.
 See [rendered review and appearance anchors](docs/rendered-review-and-anchors.md) for storage and limitations.
+
+For tiny targets with remaining blocks, **Advanced → Enhance small objects (local zoom) /
+高级 → 增强小目标修复（局部放大）** is enabled by default in the GUI. It uses tighter, motion-smoothed
+crops with surrounding context to enlarge small primary-model targets up to 4× inside the same
+256×256 model input. The model runs the same number of passes; large/LTX crops and VR keep their
+previous layout. This changes input sampling, not detector masks, and cannot recreate missing true
+detail. The first boosted render regenerates affected small-object AI clips; unmodified large clips
+can retain their cache hits. Preview rendering and cache estimates use the same crop policy.
+For CLI use `--small-object-boost`. If an old anchor already contains visible blocks, compare a
+boosted render with that anchor disabled and approve a cleaner replacement afterward.
 
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain

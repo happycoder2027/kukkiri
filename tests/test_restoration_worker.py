@@ -70,7 +70,8 @@ def test_generated_preview_reuses_model_after_gpu_retention_and_cpu_eject(tmp_pa
     def render(index):
         return worker.execute({'id':uuid.uuid4().hex,'action':'render','stop_file':str(tmp_path/'not-stopped'),
             'args':['restore',str(source),'-o',str(tmp_path/f'preview-{index}.mp4'),'--weights',str(folder),
-                    '--model','kiyo-v4','--mask-project',str(path),'--no-checkpoints','--keep-fps']})
+                    '--model','kiyo-v4','--mask-project',str(path),'--no-checkpoints','--keep-fps',
+                    *(['--small-object-boost'] if recovery else [])]})
     assert render(0)==(0,'gpu')
     first_calls=len(calls)
     assert render(1)==(0,'gpu') and len(built)==1 and len(calls)==first_calls

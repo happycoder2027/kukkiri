@@ -95,7 +95,7 @@ def _configuration(cfg):
 def _code():
     folder=Path(__file__).parent
     return {name:_sha(folder/name) for name in ('checkpoints.py','checkpoint_state.py','streaming.py','temporal.py',
-                                               'mask_review.py','mask_objects.py','mask_motion.py','appearance_anchor.py','anchor_recovery.py')}
+                                               'mask_review.py','mask_objects.py','mask_motion.py','appearance_anchor.py','anchor_recovery.py','small_objects.py')}
 
 
 def identity(namespace,cfg,n_frames,n_out,profile=None,hw=None):

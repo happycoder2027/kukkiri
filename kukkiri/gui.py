@@ -498,6 +498,11 @@ class MainWindow(QMainWindow):
         self._t(self.gap.setToolTip, "Fill missed frames between matching detections. Larger values can connect unrelated areas. Scene cuts are never bridged. Default: 6 frames.")
         self._t(self.min_track_length.setToolTip, "Minimum track span, including filled gaps. Set to 1 to keep single-frame finds; this can restore false detections. Default: 2 frames.")
         self._t(self.mask_padding.setToolTip, "Expand masks by this many extra pixels at processing resolution, including VR eye resolution. Covers mosaic edges but may redraw surrounding detail. Default: 0 pixels.")
+        self.small_object_boost=QCheckBox()
+        self._t(self.small_object_boost.setText,'Enhance small objects (local zoom)')
+        self.small_object_boost.setChecked(self.settings.value('small_object_boost','true')=='true')
+        self.small_object_boost.toggled.connect(lambda on:self.settings.setValue('small_object_boost','true' if on else 'false'))
+        self._t(self.small_object_boost.setToolTip,'Enlarge small targets up to 4x inside the existing primary-model input while retaining context. Helps tiny mosaic blocks survive model downsampling. Large/LTX crops and VR keep their original path. No additional model pass; compare off if detail looks artificial.')
         self.temporal_smoothing = QSpinBox()
         self.temporal_smoothing.setRange(0, 90)
         self.temporal_smoothing.setSingleStep(5)
@@ -632,6 +637,7 @@ class MainWindow(QMainWindow):
                            ("Fill detection gaps (frames)", self.gap),
                            ("Minimum track length (frames)", self.min_track_length),
                            ("Extra mask expansion (pixels)", self.mask_padding),
+                           ('',self.small_object_boost),
                            ("Temporal smoothing", self.temporal_smoothing),
                            ("",self.render_cache), ("Render cache budget",cache_row),
                            ("",self.checkpoint),("Recovery interval",self.checkpoint_seconds),
@@ -1163,6 +1169,7 @@ class MainWindow(QMainWindow):
                                max_pixels=1920*1088 if self.max_1080p.isChecked() else None,
                                max_fps=0. if self.keep_fps.isChecked() else None,
                                mask_padding=self.mask_padding.value(),temporal_smoothing=self.temporal_smoothing.value()/100,
+                               small_object_boost=self.small_object_boost.isChecked(),
                                render_cache=self.render_cache.isChecked(),render_cache_gb=self.render_cache_gb.value())
             def check():
                 project=mask_review.load(project_path,source)
@@ -1367,6 +1374,7 @@ class MainWindow(QMainWindow):
               '--temporal-smoothing',str(self.temporal_smoothing.value()/100),
               '--render-cache-gb',str(self.render_cache_gb.value())]
         if not self.render_cache.isChecked(): args.append('--no-render-cache')
+        if self.small_object_boost.isChecked(): args.append('--small-object-boost')
         if not self.compile_ltx.isChecked(): args.append('--no-ltx-compile')
         if self.max_1080p.isChecked(): args.append('--max-1080p')
         if self.keep_fps.isChecked(): args.append('--keep-fps')
@@ -1546,6 +1554,7 @@ class MainWindow(QMainWindow):
             args.append("--previews")
         if self.temporal_smoothing.value():
             args += ["--temporal-smoothing", str(self.temporal_smoothing.value() / 100)]
+        if self.small_object_boost.isChecked(): args.append('--small-object-boost')
         if not self.full_frame.isChecked() and not self.vr.currentData():
             if not self.render_cache.isChecked(): args.append("--no-render-cache")
             if self.render_cache_gb.value()!=10.:

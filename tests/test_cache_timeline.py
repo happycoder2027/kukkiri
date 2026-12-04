@@ -20,11 +20,13 @@ def test_preview_planning_uses_actual_cli_model_and_cache_options():
     cfg,weights=settings(['--model','kiyo-ltx-v1','--weights','generated-weights',
                           '--keep-fps','--no-ltx-compile','--max-1080p',
                           '--render-cache-gb','2','--render-cache-dir','generated-cache',
+                          '--small-object-boost',
                           '--temporal-smoothing','0.8'], 'generated-source.mp4',None,'kiyo-v4',12)
     assert cfg.ltx and not cfg.ltx_compile and cfg.max_fps==0.
     assert cfg.max_pixels==1920*1088 and cfg.mask_padding==12
     assert cfg.render_cache_gb==2 and cfg.render_cache_dir=='generated-cache'
     assert cfg.temporal_smoothing==.8 and weights.name=='generated-weights'
+    assert cfg.small_object_boost
 
 
 def test_native_decoder_never_requests_eof_index_or_beyond_cut(monkeypatch):

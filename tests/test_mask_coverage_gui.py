@@ -43,6 +43,16 @@ def test_gui_persists_coverage_and_passes_flags_to_worker(window, tmp_path, monk
         assert args[args.index(flag) + 1] == value
 
 
+def test_small_object_boost_is_persisted_and_shared_by_preview_and_export(window,tmp_path,monkeypatch):
+    assert window.small_object_boost.isChecked()
+    assert '--small-object-boost' in window._review_render_options()
+    args=start_worker(window,tmp_path,monkeypatch)
+    assert '--small-object-boost' in args
+    window.small_object_boost.setChecked(False)
+    assert window.settings.value('small_object_boost')=='false'
+    assert '--small-object-boost' not in window._review_render_options()
+
+
 def test_alternate_detector_persists_and_reaches_automatic_restore_worker(window,tmp_path,monkeypatch):
     window.detector_controls.backend.setCurrentIndex(window.detector_controls.backend.findData("lada-v4-fast"))
     assert window.settings.value("detector_backend")=="lada-v4-fast"

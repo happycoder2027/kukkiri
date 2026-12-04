@@ -1,0 +1,110 @@
+"""Generated tiny targets: geometry, actual model inputs and cache-plan parity."""
+import numpy as np
+import pytest
+import torch
+
+from kukkiri import geometry,small_objects
+from kukkiri.tracker import Track
+
+
+def target(box=(500,300,512,312),n=4):
+    track=Track(0,object_id='generated-cup')
+    for fi in range(n): track.boxes[fi]=box
+    return track
+
+
+def test_tiny_target_occupies_four_times_more_input_pixels_with_context():
+    track=target();span=list(range(4));hw=(1080,1920)
+    old=geometry.clip_canvas_layout(track,span,hw,256)
+    new=small_objects.layout(track,span,hw,256)
+    assert old.scale_hw==(1.,1.) and new.scale_hw==(4.,4.)
+    assert new.sizes==[(256,256)]*4
+    assert all(r[0]<500 and r[1]<300 and r[2]>512 and r[3]>312 for r in new.rects)
+    assert new.rects[0][2]-new.rects[0][0]==64
+
+
+@pytest.mark.parametrize('box',[(0,0,12,12),(1908,1068,1920,1080)])
+def test_edge_targets_and_user_padding_stay_inside_crops(box):
+    track=target(box);track.mask_padding=24
+    cc=small_objects.layout(track,list(range(4)),(1080,1920),256)
+    for x0,y0,x1,y1 in cc.rects:
+        assert 0<=x0<=box[0]<box[2]<=x1<=1920
+        assert 0<=y0<=box[1]<box[3]<=y1<=1080
+
+
+def test_fast_motion_smoothing_never_crops_out_current_tiny_target():
+    track=target(n=12)
+    for fi in range(12): track.boxes[fi]=(100+fi*100,300,112+fi*100,312)
+    cc=small_objects.layout(track,list(range(12)),(1080,1920),256)
+    for fi,r in enumerate(cc.rects):
+        b=track.boxes[fi]
+        assert r[0]<=b[0] and r[2]>=b[2] and r[1]<=b[1] and r[3]>=b[3]
+
+
+def test_normal_targets_and_vr_keep_identical_layouts():
+    for track in (target((300,200,500,400)),target()):
+        if track.boxes[0][2]-track.boxes[0][0]<128: track.bounds=(0,960)
+        old=geometry.clip_canvas_layout(track,list(range(4)),(1080,1920),256)
+        new=small_objects.layout(track,list(range(4)),(1080,1920),256)
+        assert (old.rects,old.scale_hw,old.sizes,old.pads)==(new.rects,new.scale_hw,new.sizes,new.pads)
+
+
+def test_unassigned_target_keeps_complete_native_dilation_and_feather_context():
+    track=target();track.object_id=None
+    cc=small_objects.layout(track,list(range(4)),(1080,1920),256)
+    b=geometry.mosaic_block(1080)
+    assert cc.scale_hw[0]>1
+    for fi,r in enumerate(cc.rects):
+        box=track.boxes[fi]
+        assert box[0]-r[0]>=2*b and r[2]-box[2]>=2*b
+        assert box[1]-r[1]>=2*b and r[3]-box[3]>=2*b
+
+
+def test_generated_checkerboard_has_larger_support_in_real_cpu_and_tensor_inputs():
+    class Frames(list): hw=(384,640)
+    image=np.full((384,640,3),20,np.uint8)
+    yy,xx=np.indices((12,12));image[100:112,200:212]=(70+((yy//2+xx//2)%2)*170)[...,None]
+    frames=Frames([image.copy() for _ in range(4)])
+    track=target((200,100,212,112))
+    old=geometry.build_clip_canvas(track,list(range(4)),frames,256)
+    new=small_objects.build(track,list(range(4)),frames,256)
+    assert (new.crops[0,:,:,0]>60).sum()>(old.crops[0,:,:,0]>60).sum()*10
+    tensors=Frames([torch.from_numpy(image.copy()) for _ in range(4)])
+    actual=small_objects.build(track,list(range(4)),tensors,256)
+    assert actual.rects==new.rects and actual.scale_hw==new.scale_hw
+    np.testing.assert_allclose(actual.crops.numpy(),new.crops,atol=2)
+
+
+@pytest.mark.parametrize('named',[False,True])
+def test_metadata_preflight_and_actual_pipeline_use_same_boosted_windows(tmp_path,monkeypatch,named):
+    monkeypatch.setenv('KUKKIRI_PRIMARY_BATCH','8')
+    from kukkiri import mask_review as masks,cache_preflight,streaming
+    from kukkiri.remaster import RemasterConfig
+    source_path=tmp_path/'generated-meta.mp4';source_path.write_bytes(b'generated metadata')
+    project=masks.new_project(source_path,640,384,30.,4)
+    region=masks.add_region(project,0,[[.3125,.26],[.33125,.26],[.33125,.292],[.3125,.292]],0,3)
+    if named:
+        from kukkiri import mask_objects
+        mask_objects.create(project,'Generated cup',0,4,[region['id']]);region['enabled']=False
+    cfg=RemasterConfig(small_object_boost=True)
+    plan=cache_preflight._plan(project,cache_preflight._ShapeFrames(4,(384,640),30.,1,lambda:False,None),cfg,8)
+    class Frames(list):
+        hw=(384,640);fps=30.;device='cpu'
+        def iter_batches(self): yield self
+        def release(self,frame): pass
+        def stop(self): pass
+    frames=Frames([torch.full((384,640,3),80,dtype=torch.uint8) for _ in range(4)])
+    source=streaming.JobSource(4)
+    stats={'n_tracks':0,'n_detections':0,'tracks':[]}
+    masks.produce_jobs(project,frames,source,stats)
+    assert 'error' not in stats
+    records=[]
+    class History:
+        def record(self,cc,route,key,**kwargs): records.append(cache_preflight.describe(cc,route,kwargs.get('group_policy')))
+    class Model:
+        device='cpu'
+        def restore_canvases(self,values): return [value.numpy() if isinstance(value,torch.Tensor) else value for value in values]
+    output=[]
+    streaming.restore_stream(source,frames,Model(),lambda fi,value:output.append(value),min_ahead=1,
+                             small_object_boost=True,cache_history=History())
+    assert len(output)==4 and records==[p['spec'] for p in plan]

@@ -47,6 +47,7 @@ class RemasterConfig:
     full_frame: bool = False
     codec: str = "h264"
     mask_padding: int = 0
+    small_object_boost: bool = False
     temporal_smoothing: float = 0.
     ltx_compile: bool = True
     mask_review: dict | None = None
@@ -60,6 +61,7 @@ class RemasterConfig:
     checkpoint_interval_s: float = 120.
 
     def __post_init__(self):
+        if not isinstance(self.small_object_boost,bool): raise ValueError('small_object_boost must be boolean')
         if (not isinstance(self.checkpoint,bool) or isinstance(self.checkpoint_interval_s,bool)
                 or not isinstance(self.checkpoint_interval_s,(float,int)) or not math.isfinite(self.checkpoint_interval_s)
                 or not 10<=self.checkpoint_interval_s<=3600):
@@ -966,7 +968,8 @@ def _remaster_once(
             producer.start()
             touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing,
                                      clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=render_history,checkpoint=checkpoint,
-                                     stop_requested=review_stop_requested if os.environ.get('KUKKIRI_REVIEW_STOP_FILE') else None)
+                                     stop_requested=review_stop_requested if os.environ.get('KUKKIRI_REVIEW_STOP_FILE') else None,
+                                     small_object_boost=cfg.small_object_boost)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
