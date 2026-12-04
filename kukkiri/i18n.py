@@ -3,6 +3,22 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Force enlargement for an object period': ('물체 구간 강제 확대', '对象区间强制放大', '物件區間強制放大'),
+    'Source frames (inclusive)': ('원본 프레임 (양 끝 포함)', '源视频帧（包含起止帧）', '來源影格（包含起止影格）'),
+    'Requested extra enlargement': ('요청 추가 확대', '期望额外放大倍数', '期望額外放大倍數'),
+    'Apply to selected object': ('선택 물체에 적용', '应用到所选对象', '套用到所選物件'),
+    'Remove selected enlargement period': ('선택 확대 구간 제거', '移除所选放大区间', '移除所選放大區間'),
+    'Object: {name}': ('물체: {name}', '对象：{name}', '物件：{name}'),
+    'Select a named object first.': ('먼저 이름 있는 물체를 선택하세요.', '请先选择一个命名对象。', '請先選擇一個命名物件。'),
+    'Frames {first}–{last} · requested ×{factor:g}': ('프레임 {first}–{last} · 요청 ×{factor:g}', '第 {first}–{last} 帧 · 期望 ×{factor:g}', '第 {first}–{last} 影格 · 期望 ×{factor:g}'),
+    'The enlargement start must not be after its end.': ('확대 시작이 끝보다 늦을 수 없습니다.', '放大区间起点不能晚于终点。', '放大區間起點不能晚於終點。'),
+    'Object enlargement period saved in this project. Save masks and rerender to apply.': ('물체 확대 구간을 설정했습니다. 마스크 저장 후 다시 렌더링하세요.', '已设置此对象的放大区间。请保存蒙版并重新渲染以应用。', '已設定此物件的放大區間。請儲存遮罩並重新算繪以套用。'),
+    'Forced enlargement is configured, but the complete object and required context already fill the native crop.': ('강제 확대가 설정되었지만 물체와 문맥이 기본 크롭을 채웁니다.', '已设置强制放大，但完整对象及所需背景已经占满原有裁剪区域，无法继续放大。', '已設定強制放大，但完整物件及所需背景已經佔滿原有裁切區域，無法繼續放大。'),
+    'Requested ×{requested:g}; actual extra enlargement ×{gain:.2f}. The full object and context are retained.': ('요청 ×{requested:g}; 실제 추가 확대 ×{gain:.2f}. 물체와 문맥을 보존합니다.', '期望 ×{requested:g}；实际额外放大 ×{gain:.2f}。保留完整对象和必要背景。', '期望 ×{requested:g}；實際額外放大 ×{gain:.2f}。保留完整物件和必要背景。'),
+    'Select a named object, set source-frame start/end and apply. This overrides automatic size eligibility, even with automatic enhancement off, and keeps the selected restoration model including LTX. The crop retains the whole object and context, so actual enlargement may be smaller than requested. Changes split AI clips and can invalidate neighboring cached clips. Saved with the mask project.': (
+        '물체를 선택하고 원본 시작/끝 프레임을 지정하세요. 자동 확대 조건과 무관하게 적용하며 LTX를 포함한 모델을 유지합니다. 물체와 문맥 보존으로 실제 배율은 작을 수 있습니다. 인접 AI 클립 캐시도 무효화될 수 있으며 프로젝트에 저장됩니다.',
+        '先选命名对象，再设置源视频起止帧并应用。即使自动增强关闭，仍会绕过自动尺寸门槛，保留当前修复模型（包括 LTX）。会保留完整对象和必要背景，因此实际倍数可能低于期望。修改会拆分 AI 片段，也可能使相邻片段缓存失效。设置随蒙版项目保存。',
+        '先選命名物件，再設定來源影片起止影格並套用。即使自動增強關閉，仍會略過自動尺寸門檻，保留目前修復模型（包括 LTX）。會保留完整物件和必要背景，因此實際倍數可能低於期望。修改會拆分 AI 片段，也可能使相鄰片段快取失效。設定隨遮罩專案儲存。'),
     'Detection partially completed: kept {read}/{expected} frames. Source frames {first}–{last} remain unscanned; existing masks there were preserved.': (
         '탐지 일부 완료: {read}/{expected}프레임 보존. 원본 {first}–{last}프레임은 미탐지이며 기존 마스크를 유지했습니다.',
         '检测部分完成：已保留 {read}/{expected} 帧的结果。源视频第 {first}–{last} 帧尚未检测，那里原有的蒙版已保留。',

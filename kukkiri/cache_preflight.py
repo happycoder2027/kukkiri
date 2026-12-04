@@ -215,7 +215,7 @@ def _plan(project,frames,cfg,batch):
         pending=[0]*frames.n
         def put(self,job):
             end,tr,span,wts=job
-            lean=Track(tr.track_id,boxes=dict(tr.boxes),mask_padding=tr.mask_padding,object_id=tr.object_id)
+            lean=Track(tr.track_id,boxes=dict(tr.boxes),mask_padding=tr.mask_padding,object_id=tr.object_id,force_zoom=tr.force_zoom)
             lean.review_region_id=getattr(tr,'review_region_id',None)
             captured.append((end,lean,list(span),wts))
         def advance(self,frontier): frames._low=max(frames._low,frontier)
@@ -228,10 +228,14 @@ def _plan(project,frames,cfg,batch):
         small=[i for i,j in enumerate(items) if not (cfg.ltx and routes_to_ltx(j[1],j[2],cfg.ltx_min_size,frames.hw[0]))]
         for index,(_,tr,span,wts) in enumerate(items):
             route='primary' if index in small else 'ltx'
+            force=getattr(tr,'force_zoom',1.)
             if route=='ltx':
                 cc=geometry.fixed_canvas_layout(tr,span,frames.hw,512); policy=None
+                if force>1:
+                    from kukkiri.small_objects import fixed_layout
+                    cc=fixed_layout(tr,span,frames.hw,512)
             else:
-                if cfg.small_object_boost:
+                if cfg.small_object_boost or force>1:
                     from kukkiri.small_objects import layout
                     cc=layout(tr,span,frames.hw,CANVAS_SIZE)
                 else: cc=geometry.clip_canvas_layout(tr,span,frames.hw,CANVAS_SIZE)
@@ -241,12 +245,12 @@ def _plan(project,frames,cfg,batch):
             parent=previous.pop((tr.track_id,span[0]),None) if route=='ltx' else None
             if len(span)<geometry.LEAD: parent=None
             current=len(jobs)
-            normal=geometry.clip_canvas_layout(tr,span,frames.hw,CANVAS_SIZE) if route=='primary' else cc
-            gain=cc.scale_hw[0]/normal.scale_hw[0] if route=='primary' else 1.
+            normal=geometry.clip_canvas_layout(tr,span,frames.hw,CANVAS_SIZE) if route=='primary' else geometry.fixed_canvas_layout(tr,span,frames.hw,512)
+            gain=cc.scale_hw[0]/normal.scale_hw[0]
             largest=max(max(tr.boxes[f][2]-tr.boxes[f][0],tr.boxes[f][3]-tr.boxes[f][1]) for f in span)
-            reason=('disabled' if not cfg.small_object_boost else 'ltx' if route=='ltx' else
+            reason=(('forced' if gain>1.00001 else 'force_limited') if force>1 else 'disabled' if not cfg.small_object_boost else 'ltx' if route=='ltx' else
                     'enhanced' if gain>1.00001 else 'large' if largest>=CANVAS_SIZE/2 else 'context')
-            info={'applied':reason=='enhanced','reason':reason,'gain':gain,'scale':cc.scale_hw[0],
+            info={'applied':reason in ('enhanced','forced'),'reason':reason,'gain':gain,'scale':cc.scale_hw[0],'requested':force,
                   'normal_scale':normal.scale_hw[0],'largest_side':largest,'threshold':CANVAS_SIZE/2,
                   'target_sizes':[[tr.boxes[f][2]-tr.boxes[f][0],tr.boxes[f][3]-tr.boxes[f][1]] for f in span]}
             jobs.append({'spec':describe(cc,route,policy),'parent':parent,'object_id':tr.object_id,

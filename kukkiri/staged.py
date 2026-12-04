@@ -103,7 +103,10 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
         nonlocal k
         while k < len(jobs) and (final or jobs[k][1] < head):
             _, _, tr, sp = jobs[k]
-            cc = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
+            builder=build_fixed_canvas_gpu
+            if getattr(tr,'force_zoom',1.)>1:
+                from kukkiri.small_objects import fixed_build as builder
+            cc = builder(tr, sp, frames, ltx.canvas)
             p = work / f"ltx_{tr.track_id}_{sp[0]}.npz"
             prev = leads.pop((tr.track_id, sp[0]), None)
             parent_key=lead_keys.pop((tr.track_id,sp[0]),None)

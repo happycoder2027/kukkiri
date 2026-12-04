@@ -177,6 +177,16 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
             if 'appearance_anchor' in r:
                 from kukkiri.appearance_anchor import validate as validate_anchor
                 validate_anchor(r['appearance_anchor'],project['frames'])
+            previous=-1
+            if not isinstance(r.get('object_zoom_ranges',[]),list):
+                raise ValueError('Invalid forced object zoom interval list')
+            for interval in r.get('object_zoom_ranges',[]):
+                if (not isinstance(interval,list) or len(interval)!=3 or any(type(v) is not int for v in interval[:2])
+                        or not 0<=interval[0]<=interval[1]<project['frames'] or interval[0]<=previous
+                        or isinstance(interval[2],bool) or not isinstance(interval[2],(int,float))
+                        or not math.isfinite(interval[2]) or not 2<=interval[2]<=4):
+                    raise ValueError('Invalid forced object zoom interval')
+                previous=interval[1]
             slot=r.get('object_slot')
             if slot is not None and (type(slot) is not int or not 1<=slot<=32):
                 raise ValueError('Invalid persistent object slot')
@@ -792,7 +802,7 @@ def apply_period_detection(project,detected,first,stop):
             from kukkiri.mask_instances import rescan_slot_mapping
             mapping=rescan_slot_mapping(project,detected,existing,first,stop)
             detected=copy.deepcopy(detected)
-            keys=('object_id','object_name','object_layer','object_color','object_gap_s','object_slot','slot_group','slot_range')
+            keys=('object_id','object_name','object_layer','object_color','object_gap_s','object_zoom_ranges','object_slot','slot_group','slot_range')
             def remap(regions):
                 for region in regions:
                     old=mapping.get(region.get('object_slot'))
@@ -880,6 +890,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
     from kukkiri.streaming import SpanEmitter
     from kukkiri.tracker import Track
     from kukkiri.remaster import _track_span
+    from kukkiri.small_objects import forced_at
 
     enabled = [r for r in project["regions"] if r["enabled"]]
     object_mode=any(r.get("object_track") for r in enabled)
@@ -926,8 +937,11 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                 recovery_weights=recovery.at(src_frame,detections,tuple(frame.shape[:2])) if recovery is not None else {}
                 for key,det,object_region in detections:
                     present.add(key)
+                    zoom=forced_at(object_region,src_frame) if object_region is not None else 1.
+                    if key in active and active[key].force_zoom!=zoom: close(key)
                     if key not in active:
                         active[key] = Track(next_id, mask_padding=padding)
+                        active[key].force_zoom=zoom
                         active[key].review_region_id=key
                         active[key].render_start=fi
                         if object_region is not None:

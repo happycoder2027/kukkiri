@@ -105,6 +105,19 @@ verification, variant isolation, failed scans, switching and remembered project 
 
 No personal media is used in these tests.
 
+## Long scans ending before the reported frame count
+
+Detection scans retain completed results when the decoder reaches EOF before the container's
+reported frame count. This may be a metadata overestimate or early decoder termination; the
+warning does not guess which. `scan_status` and `scanned_ranges` record the completed prefix.
+The unread tail is explicitly unscanned, not reported as a negative detection. Replacing a
+period changes only successfully read frames and preserves any prior masks in the unread tail.
+Zero readable frames and inconsistent prediction batch lengths still fail visibly.
+
+The editor shows a bounded plain-text status with detailed errors in the tooltip and logs,
+so a long traceback/path cannot expand the window. Older failed scans that discarded all
+results did not save a recoverable mask project; those need to be scanned again.
+
 ## Sources and optional component notices
 
 - [Lada YOLO11 segmentation wrapper](https://github.com/ladaapp/lada/blob/main/lada/models/yolo/yolo11_segmentation_model.py)

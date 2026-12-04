@@ -23,6 +23,56 @@ def paint_object(region,frame,x,y=20,w=20,h=20):
     masks.set_brush(region,frame,add,np.zeros_like(add))
 
 
+def test_absent_objects_do_not_allocate_pixel_buffers(project,monkeypatch):
+    active=objects.create(project,'visible',0,4)
+    paint_object(active,0,10)
+    for i in range(216): objects.create(project,f'absent-{i}',8,16)
+    calls=[]
+    zeros=objects.np.zeros
+    def counted(shape,*args,**kwargs):
+        calls.append(shape)
+        return zeros(shape,*args,**kwargs)
+    monkeypatch.setattr(objects.np,'zeros',counted)
+    result=objects.frame_detections(project,0,(64,96))
+    assert len(result)==1 and result[0][2]['object_id']==active['object_id']
+    assert len(calls)<10
+
+
+def test_hidden_animated_fragment_still_overrides_older_visible_object_part(project):
+    from kukkiri import mask_motion as motion
+    base=masks.add_region(project,0,[[.1,.2],[.3,.2],[.3,.5],[.1,.5]],0,15)
+    obj=objects.create(project,'Generated cup',0,16,[base['id']]); base['enabled']=False
+    animated=copy.deepcopy(obj);animated['id']='generated-animation';project['regions'].append(animated)
+    motion.add(animated,2,(64,96));motion.add(animated,8,(64,96))
+    animated['hidden_ranges']=[[4,6]]
+    assert objects.frame_detections(project,5,(64,96))==[]
+    assert len(objects.frame_detections(project,3,(64,96)))==1
+    assert len(objects.frame_detections(project,10,(64,96)))==1
+
+
+def test_zoom_periods_replace_overlap_share_identity_and_survive_save(project,tmp_path):
+    region=objects.create(project,'Generated cup',0,16)
+    fragment=copy.deepcopy(region);fragment['id']='generated-fragment';project['regions'].append(fragment)
+    oid=region['object_id']
+    objects.set_zoom_range(project,oid,2,12,2.)
+    objects.set_zoom_range(project,oid,5,8,4.)
+    expected=[[2,4,2.],[5,8,4.],[9,12,2.]]
+    assert region['object_zoom_ranges']==fragment['object_zoom_ranges']==expected
+    path=tmp_path/'generated-zoom.json';masks.save(project,path)
+    reopened=masks.load(path)
+    assert reopened['regions'][0]['object_zoom_ranges']==expected
+    objects.remove_zoom_range(reopened,oid,[5,8,4.])
+    assert all(r['object_zoom_ranges']==[[2,4,2.],[9,12,2.]] for r in reopened['regions'])
+    objects.set_zoom_range(project,oid,5,8,2.)
+    assert region['object_zoom_ranges']==[[2,12,2.]]
+
+
+@pytest.mark.parametrize('value',[None,{},[[0,1,True]],[[3,1,2]],[[0,2,2],[2,3,4]],[[0,16,2]],[[0,1,float('nan')]]])
+def test_invalid_object_zoom_intervals_are_rejected(project,value):
+    region=objects.create(project,'Generated cup',0,16);region['object_zoom_ranges']=value
+    with pytest.raises(ValueError,match='forced object zoom'): masks.validate(project)
+
+
 def test_objects_keep_identity_during_overlap_split_and_hidden_frames(project):
     auto=masks.add_region(project,0,[[.05,.2],[.95,.2],[.95,.8],[.05,.8]],0,15)
     a=objects.create(project,"A",0,16)

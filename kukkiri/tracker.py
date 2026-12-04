@@ -176,6 +176,7 @@ class Track:
     object_epoch: int = 0
     object_boxes: dict[int, Box] = field(default_factory=dict,repr=False)
     appearance_anchors: dict[int, dict | None] = field(default_factory=dict,repr=False)
+    force_zoom: float = field(default=1.,repr=False)
 
     @property
     def start(self) -> int:

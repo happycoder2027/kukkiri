@@ -2170,6 +2170,42 @@ def test_selected_mask_explains_ltx_instead_of_claiming_zoom(dialog):
     assert editor.tr('No boost') in d.canvas.region_annotation(region)
 
 
+def test_object_zoom_controls_use_independent_range_save_undo_and_remove(dialog):
+    from kukkiri import mask_objects as objects
+    d=dialog;region=objects.create(d.project,'Generated cup',0,6)
+    d._list();d._select_id(region['id']);d._refresh()
+    assert d.zoom_apply.isEnabled()
+    d.timeline.setValue(2);d.zoom_set_start.click()
+    d.timeline.setValue(4);d.zoom_set_end.click()
+    d.zoom_factor.setCurrentIndex(d.zoom_factor.findData(3.))
+    original=(region['start'],region['end'],d.first_frame,d.stop_frame)
+    d.zoom_apply.click()
+    assert region['object_zoom_ranges']==[[2,4,3.]]
+    assert (region['start'],region['end'],d.first_frame,d.stop_frame)==original
+    d._save();saved=masks.load(d.project_path,d.src)
+    assert saved['regions'][0]['object_zoom_ranges']==[[2,4,3.]]
+    d.zoom_ranges.setCurrentRow(0);d.zoom_remove.click()
+    assert 'object_zoom_ranges' not in region
+    d._undo();assert d._object_region()['object_zoom_ranges']==[[2,4,3.]]
+    d.timeline.setValue(1)
+    assert (d.zoom_start.value(),d.zoom_end.value())==(2,4)  # Seeking does not reset the chosen period.
+
+
+def test_forced_ltx_hint_is_visible_with_automatic_enhancement_off(dialog):
+    from kukkiri import mask_objects as objects
+    d=dialog;region=objects.create(d.project,'Generated cup',0,6)
+    objects.set_zoom_range(d.project,region['object_id'],0,5,4.)
+    d._list();d._select_id(region['id']);d.render_options=['--model','kiyo-ltx-v1']
+    info={'applied':True,'reason':'forced','gain':2.,'scale':4.,'normal_scale':2.,'requested':4.,
+          'largest_side':140,'threshold':128,'target_sizes':[[140,140]]*6}
+    d.small_object_report=({'processing_fps':6.,'jobs':[{'spec':{'frames':list(range(6)),'route':'ltx'},
+        'region_id':'object:'+region['object_id'],'object_id':region['object_id'],'small_object':info}]},0,6)
+    d._small_object_details()
+    assert editor.tr('Planned boost ×{gain:.2f}',gain=2.) in d.small_object_info.text()
+    assert 'ltx' in d.small_object_info.toolTip()
+    assert editor.tr('Requested ×{requested:g}; actual extra enlargement ×{gain:.2f}. The full object and context are retained.',requested=4.,gain=2.) in d.small_object_info.toolTip()
+
+
 def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
     from PySide6.QtWidgets import QApplication
     d=dialog

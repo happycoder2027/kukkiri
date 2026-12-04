@@ -1021,6 +1021,36 @@ class MaskReviewDialog(QDialog):
         coverage_form.addRow(self.small_object_info)
         _help_on(tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged."),
                  self.coverage_group,self.export_preview,self.mask_padding)
+        self.zoom_group=QGroupBox(tr('Force enlargement for an object period'))
+        zoom_form=QFormLayout(self.zoom_group)
+        self.zoom_object=QLabel(); self.zoom_object.setWordWrap(True)
+        zoom_form.addRow(self.zoom_object)
+        self.zoom_start,self.zoom_end=QSpinBox(),QSpinBox()
+        for box,value in ((self.zoom_start,self.first_frame),(self.zoom_end,self.stop_frame-1)):
+            box.setRange(0,self.project['frames']-1); box.setValue(value)
+        zoom_range=QWidget(); zoom_row=QHBoxLayout(zoom_range); zoom_row.setContentsMargins(0,0,0,0)
+        for box in (self.zoom_start,self.zoom_end): zoom_row.addWidget(box)
+        zoom_form.addRow(tr('Source frames (inclusive)'),zoom_range)
+        zoom_here=QWidget(); zoom_here_row=QHBoxLayout(zoom_here); zoom_here_row.setContentsMargins(0,0,0,0)
+        self.zoom_set_start=QPushButton(tr('Set start to current frame'))
+        self.zoom_set_end=QPushButton(tr('Set end to current frame'))
+        self.zoom_set_start.clicked.connect(lambda:self.zoom_start.setValue(self.fi))
+        self.zoom_set_end.clicked.connect(lambda:self.zoom_end.setValue(self.fi))
+        for button in (self.zoom_set_start,self.zoom_set_end): zoom_here_row.addWidget(button)
+        zoom_form.addRow(zoom_here)
+        self.zoom_factor=QComboBox()
+        for factor in (2,3,4): self.zoom_factor.addItem(f'×{factor}',float(factor))
+        zoom_form.addRow(tr('Requested extra enlargement'),self.zoom_factor)
+        self.zoom_apply=QPushButton(tr('Apply to selected object'))
+        self.zoom_apply.clicked.connect(self._apply_object_zoom)
+        zoom_form.addRow(self.zoom_apply)
+        self.zoom_ranges=QListWidget(); self.zoom_ranges.setMaximumHeight(85)
+        self.zoom_ranges.currentItemChanged.connect(lambda item,previous:self._choose_object_zoom(item))
+        zoom_form.addRow(self.zoom_ranges)
+        self.zoom_remove=QPushButton(tr('Remove selected enlargement period'))
+        self.zoom_remove.clicked.connect(self._remove_object_zoom)
+        zoom_form.addRow(self.zoom_remove)
+        _help_on(tr('Select a named object, set source-frame start/end and apply. This overrides automatic size eligibility, even with automatic enhancement off, and keeps the selected restoration model including LTX. The crop retains the whole object and context, so actual enlargement may be smaller than requested. Changes split AI clips and can invalidate neighboring cached clips. Saved with the mask project.'),self.zoom_group,self.zoom_factor,self.zoom_apply)
         self.start, self.end = QSpinBox(), QSpinBox()
         for box in (self.start, self.end):
             box.setRange(0, self.project["frames"] - 1)
@@ -1340,7 +1370,7 @@ class MaskReviewDialog(QDialog):
                ('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
                 (self.confidence_group,self.detect_group,self.detect_frame,self.detect,self.cancel_scan,self.reset_group)),
                ('render','Render','Inspect cached results, render through the cursor and keep object appearance.',
-                (self.render_group,self.coverage_group,self.anchor_group,self.history_group)),
+                (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group)),
                ('project','Project','Switch mask files and manage GPU / system memory.',
                 (self.project_group,open_project,self.model_memory)))
         for key,title,help_text,widgets in pages:
@@ -1706,7 +1736,7 @@ class MaskReviewDialog(QDialog):
                 self.render_worker.errorOccurred.connect(self._render_error)
             self.canvas.read_only=True; self.render_start.setEnabled(False); self.render_stop.setEnabled(True)
             self._render_disabled=[]
-            for widget in (self.project_group,self.coverage_group,self.object_group,self.motion_group,self.confidence_group,
+            for widget in (self.project_group,self.coverage_group,self.zoom_group,self.object_group,self.motion_group,self.confidence_group,
                            self.assignment_group,self.visibility_group,self.history_group,self.anchor_group,
                            self.region_range_group,self.shape_keys_group,
                            self.propagation_group,self.reset_group,self.tool,self.brush_size,self.undo_button,self.redo_button,
@@ -2259,6 +2289,57 @@ class MaskReviewDialog(QDialog):
             self.cache_timeline_timer.start(0)
         worker.deleteLater()
 
+    def _object_zoom_details(self):
+        if not hasattr(self,'zoom_group'): return
+        region=self._object_region()
+        available=region is not None and not self._busy()
+        self.zoom_object.setText(tr('Object: {name}',name=region['object_name']) if region else tr('Select a named object first.'))
+        for widget in (self.zoom_start,self.zoom_end,self.zoom_set_start,self.zoom_set_end,self.zoom_factor,self.zoom_apply,self.zoom_ranges):
+            widget.setEnabled(available)
+        intervals=region.get('object_zoom_ranges',[]) if region else []
+        signature=(region['object_id'] if region else None,tuple(map(tuple,intervals)))
+        if signature!=getattr(self,'_zoom_signature',None):
+            self._zoom_signature=signature
+            previous=self.zoom_ranges.currentItem()
+            selected=previous.data(Qt.ItemDataRole.UserRole) if previous else None
+            self.zoom_ranges.blockSignals(True); self.zoom_ranges.clear()
+            for interval in intervals:
+                first,last,factor=interval
+                item=QListWidgetItem(tr('Frames {first}–{last} · requested ×{factor:g}',first=first,last=last,factor=factor))
+                item.setData(Qt.ItemDataRole.UserRole,list(interval)); self.zoom_ranges.addItem(item)
+                if list(interval)==selected: self.zoom_ranges.setCurrentItem(item)
+            self.zoom_ranges.blockSignals(False)
+        self.zoom_remove.setEnabled(available and self.zoom_ranges.currentItem() is not None)
+
+    def _choose_object_zoom(self,item):
+        if item is not None:
+            first,last,factor=item.data(Qt.ItemDataRole.UserRole)
+            self.zoom_start.setValue(first); self.zoom_end.setValue(last)
+            self.zoom_factor.setCurrentIndex(self.zoom_factor.findData(float(factor)))
+        self.zoom_remove.setEnabled(item is not None and not self._busy())
+
+    def _apply_object_zoom(self):
+        if self._busy(): return
+        region=self._object_region()
+        if region is None: return
+        first,last=self.zoom_start.value(),self.zoom_end.value()
+        if first>last:
+            self.status.setText(tr('The enlargement start must not be after its end.')); return
+        from kukkiri.mask_objects import set_zoom_range
+        self._remember()
+        set_zoom_range(self.project,region['object_id'],first,last,self.zoom_factor.currentData())
+        self.dirty=True; self._list(); self._refresh()
+        self.status.setText(tr('Object enlargement period saved in this project. Save masks and rerender to apply.'))
+
+    def _remove_object_zoom(self):
+        if self._busy(): return
+        region=self._object_region(); item=self.zoom_ranges.currentItem()
+        if region is None or item is None: return
+        from kukkiri.mask_objects import remove_zoom_range
+        self._remember()
+        remove_zoom_range(self.project,region['object_id'],item.data(Qt.ItemDataRole.UserRole))
+        self.dirty=True; self._list(); self._refresh()
+
     def _small_object_details(self):
         if not hasattr(self,'small_object_info'): return
         self.canvas.small_object_badges={}; self.canvas.small_object_badge_frame=self.fi
@@ -2267,7 +2348,7 @@ class MaskReviewDialog(QDialog):
         badge=None; detail=''
         if region is not None:
             if self.render_options is None: text=tr('Small-object enhancement: render settings unavailable.')
-            elif '--small-object-boost' not in self.render_options:
+            elif '--small-object-boost' not in self.render_options and not region.get('object_zoom_ranges'):
                 text=tr('Small-object enhancement: off. Enable it under Advanced in the main window, then reopen this editor.')
                 badge=tr('Enhancement off')
             elif self.small_object_error:
@@ -2294,6 +2375,7 @@ class MaskReviewDialog(QDialog):
                         reasons={'ltx':tr('This clip uses LTX; this enhancement applies only to the primary model.'),
                                  'large':tr('At least one frame in this AI clip reaches {limit:.0f} px on its longer object side.',limit=jobs[0]['small_object']['threshold']),
                                  'context':tr('Context, padding, lookback or source bounds leave no extra enlargement.'),
+                                 'force_limited':tr('Forced enlargement is configured, but the complete object and required context already fill the native crop.'),
                                  'disabled':tr('Enhancement off')}
                         text=tr('Small-object enhancement will not apply.')+' '+reasons.get(jobs[0]['small_object']['reason'],'')
                     lines=[]
@@ -2304,6 +2386,8 @@ class MaskReviewDialog(QDialog):
                         a=first+math.floor(job['spec']['frames'][0]*step+1e-6)
                         b=first+math.floor(job['spec']['frames'][-1]*step+1e-6)
                         lines.append(tr('AI clip: source frames {first}–{last}, route {route}.',first=a,last=b,route=job['spec']['route']))
+                        if info.get('requested',1)>1:
+                            lines.append(tr('Requested ×{requested:g}; actual extra enlargement ×{gain:.2f}. The full object and context are retained.',requested=info['requested'],gain=info['gain']))
                         sampled=first+math.floor(frame*step+1e-6)
                         if sampled!=self.fi:
                             lines.append(tr('This source frame is represented by sampled frame {frame}; keep source FPS to process every frame separately.',frame=sampled))
@@ -2401,8 +2485,8 @@ class MaskReviewDialog(QDialog):
         # Compressed automatic samples are immutable in this editor; share them
         # between undo states instead of copying every frame's mask.
         project = dict(self.project)
-        project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key in ("keyframes","history_breaks") else dict(r[key])
-                                       for key in ("keyframes", "frame_shapes", "brushes", "motion_keys","history_breaks") if key in r})
+        project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key in ("keyframes","history_breaks","object_zoom_ranges") else dict(r[key])
+                                       for key in ("keyframes", "frame_shapes", "brushes", "motion_keys","history_breaks","object_zoom_ranges") if key in r})
                               for r in self.project["regions"]]
         return project
 
@@ -2630,6 +2714,7 @@ class MaskReviewDialog(QDialog):
 
     def _refresh(self):
         self._object_history_details()
+        self._object_zoom_details()
         self._small_object_details()
         obj=self._object_region() if hasattr(self,"object_combo") else None
         self.canvas.locked_region_id=obj["id"] if obj is not None and self.object_edit.isChecked() else None
@@ -3334,6 +3419,7 @@ class MaskReviewDialog(QDialog):
             group.setEnabled(False)
         self.project_group.setEnabled(False)
         self.coverage_group.setEnabled(False)
+        self.zoom_group.setEnabled(False)
         self.detect_frame.setEnabled(False)
         self.detect_group.setEnabled(False)
         self.model_memory.setEnabled(False)
@@ -3429,6 +3515,7 @@ class MaskReviewDialog(QDialog):
             group.setEnabled(True)
         self.project_group.setEnabled(True)
         self.coverage_group.setEnabled(True)
+        self.zoom_group.setEnabled(True)
         self.detect_frame.setEnabled(self.can_detect)
         self.detect_group.setEnabled(True)
         self.model_memory.setEnabled(True); self._model_memory_details()

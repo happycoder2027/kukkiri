@@ -25,7 +25,36 @@ def hidden(region, frame):
 
 def _metadata(region):
     return {key:copy.deepcopy(region[key]) for key in
-            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks","appearance_anchor","object_slot","slot_group","slot_range") if key in region}
+            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks","appearance_anchor","object_zoom_ranges","object_slot","slot_group","slot_range") if key in region}
+
+
+def set_zoom_range(project,object_id,first,last,factor):
+    if (type(first) is not int or type(last) is not int or not 0<=first<=last<project['frames']
+            or isinstance(factor,bool) or not isinstance(factor,(int,float)) or not math.isfinite(factor) or not 2<=factor<=4):
+        raise ValueError('Invalid forced object zoom interval')
+    parts=[r for r in project['regions'] if r.get('object_track') and r.get('object_id')==object_id]
+    if not parts: raise ValueError('Select an object first')
+    intervals={tuple(v) for r in parts for v in r.get('object_zoom_ranges',[])}
+    result=[]
+    for a,b,value in intervals:
+        if b<first or a>last: result.append([a,b,value])
+        else:
+            if a<first: result.append([a,first-1,value])
+            if b>last: result.append([last+1,b,value])
+    result.append([first,last,float(factor)])
+    combined=[]
+    for entry in sorted(result):
+        if combined and entry[0]==combined[-1][1]+1 and entry[2]==combined[-1][2]: combined[-1][1]=entry[1]
+        else: combined.append(entry)
+    for region in parts: region['object_zoom_ranges']=copy.deepcopy(combined)
+
+
+def remove_zoom_range(project,object_id,interval):
+    for region in project['regions']:
+        if region.get('object_track') and region.get('object_id')==object_id:
+            remaining=[list(v) for v in region.get('object_zoom_ranges',[]) if list(v)!=list(interval)]
+            if remaining: region['object_zoom_ranges']=remaining
+            else: region.pop('object_zoom_ranges',None)
 
 
 def layer_order(project):
@@ -189,15 +218,21 @@ def frame_detections(project, frame, hw, regions=None):
         box=(int(x0*hw[1]/grid[1]),int(y0*hw[0]/grid[0]),
              min(hw[1],math.ceil(x1*hw[1]/grid[1])),min(hw[0],math.ceil(y1*hw[0]/grid[0])))
         return Detection(box,1.,0,mask,excluded if excluded is not None and excluded.any() else None)
+    from kukkiri.mask_motion import object_parts
     for oid,parts in sorted(named.items(),key=lambda item:max(r["object_layer"] for r in item[1]),reverse=True):
-        from kukkiri.mask_motion import object_parts
         parts=object_parts(parts,frame)
-        union=np.zeros(grid,bool)
+        # Most identities in a long project are absent from any one frame.
+        # Resolve animation overrides first (including hidden keyed parts), but
+        # allocate pixel buffers only once a part actually contributes pixels.
+        union=None
         representative=None
         for r in parts:
             if not hidden(r,frame) and (d:=masks.region_at(r,frame,hw)) is not None:
-                union|=_mask(d,grid)
+                mask=_mask(d,grid)
+                if union is None: union=mask
+                else: union|=mask
                 if representative is None: representative=r
+        if union is None: continue
         visible=union & ~owned
         det=detection(visible,owned.copy())
         if det is not None:

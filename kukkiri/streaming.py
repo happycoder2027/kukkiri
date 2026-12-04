@@ -551,20 +551,23 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             for slot,k in enumerate(small):
                 if k in skipped: continue
                 _,tr,sp,wts=group[k]
+                builder,primary_layout=_bcc,clip_canvas_layout
+                if getattr(tr,'force_zoom',1.)>1:
+                    from kukkiri.small_objects import build as builder,layout as primary_layout
                 length=len(group[k][2])
                 peers=[i for i in small if len(group[i][2])==length]
                 policy={'group_size':len(small),'slot':slot,'length_group_size':len(peers),
                         'length_slot':peers.index(k),'primary_batch':B}
                 saved=None
                 if checkpoint is not None and resume_frame:
-                    ccs[k]=clip_canvas_layout(tr,sp,frame_hw,CANVAS_SIZE)
+                    ccs[k]=primary_layout(tr,sp,frame_hw,CANVAS_SIZE)
                     saved=checkpoint.lookup(tr.track_id,ccs[k],'primary',CANVAS_SIZE)
                 if saved is not None:
                     record,outs[k]=saved; keys[k]=record['key']; policy=record['spec'].get('group_policy')
                     tstats['checkpoint_clips_reused']=tstats.get('checkpoint_clips_reused',0)+1
                     reuse.record(tstats['reuse'],sp,'checkpoint')
                 else:
-                    ccs[k]=_bcc(tr,sp,frames,CANVAS_SIZE)
+                    ccs[k]=builder(tr,sp,frames,CANVAS_SIZE)
                     keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
                     reuse.record(tstats['reuse'],sp,'cache' if outs[k] is not None else 'generated')
                 if cache_history is not None: cache_history.record(ccs[k],'primary',keys[k],group_policy=policy,job_id=tr.track_id)
@@ -600,12 +603,15 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         for k in (k for k, t in enumerate(to_ltx) if t and k not in skipped):
             started = _time.perf_counter()
             _, tr, sp, wts = group[k]
+            ltx_layout,ltx_build=fixed_canvas_layout,build_fixed_canvas_gpu
+            if getattr(tr,'force_zoom',1.)>1:
+                from kukkiri.small_objects import fixed_layout as ltx_layout,fixed_build as ltx_build
             tr.ltx_frames.update(sp)
             prev = leads.pop((tr.track_id, sp[0]), None)
             parent_key=lead_keys.pop((tr.track_id,sp[0]),None)
             saved=None
             if checkpoint is not None and resume_frame:
-                ccs[k]=fixed_canvas_layout(tr,sp,frame_hw,ltx.canvas)
+                ccs[k]=ltx_layout(tr,sp,frame_hw,ltx.canvas)
                 saved=checkpoint.lookup(tr.track_id,ccs[k],'ltx',ltx.canvas)
             if saved is not None:
                 record,outs[k]=saved; key=record['key']
@@ -617,9 +623,9 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     lead_keys[(tr.track_id,sp[-1]-SEAM+1)]=key
                 continue
             if getattr(ltx, "needs_pixels", True) or getattr(tr, "fisheye", None):
-                ccs[k] = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
+                ccs[k] = ltx_build(tr, sp, frames, ltx.canvas)
             else:
-                ccs[k] = fixed_canvas_layout(tr, sp, frame_hw, ltx.canvas)
+                ccs[k] = ltx_layout(tr, sp, frame_hw, ltx.canvas)
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
                 key,outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'ltx',ltx,lead=lead)

@@ -126,3 +126,88 @@ def test_plan_explains_why_a_small_current_mask_can_be_ineligible(tmp_path):
     info=plan[0]['small_object']
     assert info['reason']=='large' and not info['applied']
     assert info['largest_side']>=128 and max(info['target_sizes'][-1])<128
+
+
+@pytest.mark.parametrize('route',['primary','ltx'])
+def test_forced_period_bypasses_automatic_gate_and_matches_live_model_inputs(tmp_path,monkeypatch,route):
+    from kukkiri import mask_review as masks,mask_objects as objects,cache_preflight,streaming
+    from kukkiri.remaster import RemasterConfig
+    monkeypatch.setenv('KUKKIRI_PRIMARY_BATCH','8')
+    source_path=tmp_path/'generated-meta.mp4'; source_path.write_bytes(b'generated metadata')
+    project=masks.new_project(source_path,640,384,30.,6)
+    auto=masks.add_region(project,0,[[.3,.25],[.52,.25],[.52,.62],[.3,.62]],0,5)
+    obj=objects.create(project,'Generated cup',0,6,[auto['id']]); auto['enabled']=False
+    objects.set_zoom_range(project,obj['object_id'],2,3,3.)
+    cfg=RemasterConfig(small_object_boost=False,ltx=route=='ltx',ltx_min_size=0.)
+    plan=cache_preflight._plan(project,cache_preflight._ShapeFrames(6,(384,640),30.,1,lambda:False,None),cfg,8)
+    assert [j['spec']['frames'] for j in plan]==[[0,1],[2,3],[4,5]]
+    assert all(j['spec']['route']==route for j in plan)
+    assert [j['small_object']['applied'] for j in plan]==[False,True,False]
+    assert plan[1]['small_object']['reason']=='forced' and plan[1]['small_object']['largest_side']>=128
+    class Frames(list):
+        hw=(384,640); fps=30.; device='cpu'
+        def iter_batches(self): yield self
+        def release(self,frame): pass
+        def stop(self): pass
+    frames=Frames([torch.full((384,640,3),80,dtype=torch.uint8) for _ in range(6)])
+    class Source(streaming.JobSource):
+        def __init__(self): super().__init__(6); self.captured=[]
+        def put(self,job): self.captured.append(job); super().put(job)
+    source=Source(); stats={'n_tracks':0,'n_detections':0,'tracks':[]}
+    masks.produce_jobs(project,frames,source,stats)
+    assert 'error' not in stats
+    tracks=[j[1] for j in source.captured]
+    assert [t.force_zoom for t in tracks]==[1.,3.,1.]
+    assert len({(t.object_id,t.object_epoch) for t in tracks})==1  # No temporal reset at zoom boundaries.
+    records=[]
+    class History:
+        def record(self,cc,route,key,**kwargs): records.append(cache_preflight.describe(cc,route,kwargs.get('group_policy')))
+    class Primary:
+        device='cpu'
+        def restore_canvases(self,values): return [v.numpy() if isinstance(v,torch.Tensor) else v for v in values]
+    class LTX:
+        canvas=512
+        def restore_clip(self,tr,sp,cc,lead=None): return cc.crops.numpy()
+    output=[]
+    model=Primary()
+    if route=='ltx': model.ltx=LTX(); model.ltx_min_size=0.
+    streaming.restore_stream(source,frames,model,lambda fi,value:output.append(value),min_ahead=1,
+        small_object_boost=False,cache_history=History())
+    assert len(output)==6 and records==[p['spec'] for p in plan]
+
+
+def test_forced_ltx_crop_preserves_moving_object_padding_and_staged_inputs(tmp_path):
+    from kukkiri import staged
+    class Frames(list):
+        hw=(384,640); device='cpu'
+        def iter_batches(self): yield self
+        def release(self,frame): pass
+    frames=Frames([torch.zeros((384,640,3),dtype=torch.uint8) for _ in range(4)])
+    track=target((200,100,340,240)); track.force_zoom=4.; track.mask_padding=12
+    track.boxes[3]=(260,110,400,250)
+    span=list(range(4)); cc=small_objects.fixed_layout(track,span,frames.hw,512)
+    assert cc.scale_hw[0]>geometry.fixed_canvas_layout(track,span,frames.hw,512).scale_hw[0]
+    for fi,r in enumerate(cc.rects):
+        b=track.boxes[fi]
+        assert r[0]<=b[0]-12 and r[1]<=b[1]-12 and r[2]>=b[2]+12 and r[3]>=b[3]+12
+    expected=small_objects.fixed_build(track,span,frames,512)
+    seen=[]
+    class Model:
+        canvas=512
+        def restore_canvas(self,crops,lead): seen.append(crops); return crops.numpy()
+    result=staged.ltx_pass([('job',(3,track,span,{}))],frames,Model(),0.,tmp_path/'generated-stage')
+    np.testing.assert_array_equal(seen[0].numpy(),expected.crops.numpy())
+    assert (track.track_id,0) in result
+
+
+def test_forced_full_frame_object_reports_the_physical_crop_limit(tmp_path):
+    from kukkiri import mask_review as masks,mask_objects as objects,cache_preflight
+    from kukkiri.remaster import RemasterConfig
+    path=tmp_path/'generated-meta.mp4';path.write_bytes(b'generated metadata')
+    project=masks.new_project(path,640,384,30.,4)
+    auto=masks.add_region(project,0,[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],0,3)
+    obj=objects.create(project,'Generated full frame',0,4,[auto['id']]);auto['enabled']=False
+    objects.set_zoom_range(project,obj['object_id'],0,3,4.)
+    plan=cache_preflight._plan(project,cache_preflight._ShapeFrames(4,(384,640),30.,1,lambda:False,None),RemasterConfig(),8)
+    info=plan[0]['small_object']
+    assert info['requested']==4. and info['gain']==1. and info['reason']=='force_limited' and not info['applied']
