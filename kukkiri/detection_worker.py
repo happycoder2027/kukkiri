@@ -133,7 +133,8 @@ def detect(args,cache,progress=None,*,keep_gpu=False):
         except Exception:
             cache.clear()
             raise
-    return {'reused':reused,'load_s':round(load_s,4),'scan_s':round(scan_s,4),'state':cache.state}
+    return {'reused':reused,'load_s':round(load_s,4),'scan_s':round(scan_s,4),'state':cache.state,
+            'scan_status':project.get('scan_status')}
 
 
 def serve(stream=sys.stdin,emit=None):

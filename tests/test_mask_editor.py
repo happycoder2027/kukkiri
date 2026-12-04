@@ -1968,6 +1968,15 @@ def test_detection_failure_log_survives_editor_closing(dialog, monkeypatch):
     assert path.exists()
 
 
+def test_long_detection_error_cannot_expand_editor(dialog,monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    d=dialog;d.resize(1150,730);QApplication.instance().processEvents()
+    before=d.size()
+    d.status.setText(('unbroken_error_token_'*600)+'\n'+('traceback line\n'*100))
+    QApplication.instance().processEvents()
+    assert d.size()==before and d.status.height()<=d.fontMetrics().lineSpacing()*3+8
+
+
 def test_rendered_preview_anchor_selection_undo_and_save_use_snapshot_ownership(dialog,tmp_path):
     from kukkiri import mask_objects,render_preview,appearance_anchor
     d=dialog

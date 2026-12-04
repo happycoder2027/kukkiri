@@ -135,6 +135,13 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
             raise ValueError(f"Invalid project {name}")
     if not isinstance(project.get("fps"), (int, float)) or not math.isfinite(project["fps"]) or project["fps"] <= 0:
         raise ValueError("Invalid project frame rate")
+    if 'scan_status' in project:
+        status=project['scan_status']
+        if (not isinstance(status,dict) or type(status.get('complete')) is not bool
+                or any(type(status.get(k)) is not int for k in ('first','completed_stop','requested_stop'))
+                or not 0<=status['first']<status['completed_stop']<=status['requested_stop']<=project['frames']
+                or status['complete']!=(status['completed_stop']==status['requested_stop'])):
+            raise ValueError('Invalid detection coverage status')
     ids = set()
     cuts = project.get("cuts", [])
     if any(not isinstance(c, int) or not 0 < c < project["frames"] for c in cuts) or cuts != sorted(set(cuts)):
@@ -592,6 +599,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 timings["cuts_s"] += time.perf_counter() - started
                 started = time.perf_counter()
                 detections = detector.detect_frames(batch, batch_size=batch_size)
+                if len(detections)!=len(batch) or len(cuts)!=len(batch):
+                    raise ValueError('Detector output count does not match decoded frames; refusing misaligned masks')
             elapsed = time.perf_counter() - started
             timings["inference_s"] += elapsed
             if not timings["batches"]:
@@ -625,8 +634,14 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             collect(track)
     finally:
         cap.release()
+    if fi==first:
+        raise ValueError('No frames could be read in the selected detection period')
+    project['scan_status']={'complete':fi==stop,'first':first,'completed_stop':fi,'requested_stop':stop}
     if fi != stop:
-        raise ValueError(f"Detection read {fi - first} frames, expected {stop - first}; no incomplete project was saved")
+        import logging
+        logging.getLogger(__name__).warning('Detection ended early: read %s of %s frames. Preserving masks through source frame %s; the remaining interval is unscanned.',fi-first,stop-first,fi-1)
+        project['scanned_ranges']=[[first,fi]]
+        stop=fi
     if object_slots:
         # Empty slots are intentional editable objects, not invented masks.
         for index in range(object_slots):
@@ -761,6 +776,10 @@ def apply_frame_detection(project, detected, frame):
 
 
 def apply_period_detection(project,detected,first,stop):
+    coverage=detected.get('scan_status')
+    if coverage is not None and not coverage['complete']:
+        first=max(first,coverage['first']); stop=min(stop,coverage['completed_stop'])
+        if first>=stop: raise ValueError('No completed detection frames overlap this period')
     count=detected.get('detector',{}).get('object_slots',0)
     if count:
         groups={}
@@ -787,6 +806,7 @@ def apply_period_detection(project,detected,first,stop):
     result["original_masks"] = original_snapshot(baseline)
     if "detector" in detected: result["detector"]=copy.deepcopy(detected["detector"])
     result["scanned_ranges"]=project.get("scanned_ranges",[])+[[first,stop]]
+    if coverage is not None: result['scan_status']=copy.deepcopy(coverage)
     validate(result)
     return result
 

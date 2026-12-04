@@ -1317,6 +1317,9 @@ class MaskReviewDialog(QDialog):
         open_project.clicked.connect(self._open)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.status.setMaximumHeight(self.fontMetrics().lineSpacing()*3+8)
         mask_help = tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
@@ -3311,6 +3314,7 @@ class MaskReviewDialog(QDialog):
         if self.weights:
             args += ["--weights", str(self.weights)]
         self.scan_text = ""
+        self.status.setToolTip('')
         from datetime import datetime
         from kukkiri import health
 
@@ -3391,20 +3395,30 @@ class MaskReviewDialog(QDialog):
                     options=self.project['detector']
                     self.status.setText(tr('Detection complete: {slots} fixed object slots; {dropped} extra proposals omitted; {estimated} frames have estimated splits. Review before saving.',
                         slots=options['object_slots'],dropped=options.get('dropped_proposals',0),estimated=options.get('estimated_split_frames',0)))
+                coverage=project.get('scan_status',{})
+                if coverage and not coverage['complete']:
+                    read=coverage['completed_stop']-coverage['first']; expected=coverage['requested_stop']-coverage['first']
+                    self.status.setText(tr('Detection partially completed: kept {read}/{expected} frames. Source frames {first}–{last} remain unscanned; existing masks there were preserved.',
+                        read=read,expected=expected,first=coverage['completed_stop'],last=coverage['requested_stop']-1))
+                    self.status.setToolTip(self.status.text()+'\n'+tr('The decoder ended before the reported frame count. Metadata may overestimate frames, or decoding may have stopped early. Completed detection masks were retained.'))
             except Exception as e:
                 import traceback
 
                 failed = True
                 if self.scan_log is not None:
                     self.scan_log.write(traceback.format_exc())
-                self.status.setText(str(e))
+                self.status.setText(str(e)[-350:]); self.status.setToolTip(str(e))
         else:
-            self.status.setText(self.scan_text[-1500:] or tr("Detection was cancelled or failed"))
+            lines=[line.strip() for line in self.scan_text.splitlines() if line.strip() and not line.startswith('kukkiri-warm:')]
+            summary=lines[-1][-350:] if lines else tr('Detection was cancelled or failed')
+            self.status.setText(summary)
+            self.status.setToolTip(self.scan_text[-12000:])
         if self.scan_log is not None:
             self.scan_log.write(f"\nWorker exit code: {code}; review import failed: {failed}\n")
         self._close_scan_log()
         if failed and self.scan_log_path is not None:
             self.status.setText(self.status.text() + "\n" + tr("Detection log: {path}", path=self.scan_log_path))
+            self.status.setToolTip(self.status.toolTip()+'\n'+str(self.scan_log_path))
         if not self.scan_warm: self.worker.deleteLater()
         self.worker = None
         self.scan_temp.cleanup()

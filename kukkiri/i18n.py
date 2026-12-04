@@ -3,6 +3,14 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Detection partially completed: kept {read}/{expected} frames. Source frames {first}–{last} remain unscanned; existing masks there were preserved.': (
+        '탐지 일부 완료: {read}/{expected}프레임 보존. 원본 {first}–{last}프레임은 미탐지이며 기존 마스크를 유지했습니다.',
+        '检测部分完成：已保留 {read}/{expected} 帧的结果。源视频第 {first}–{last} 帧尚未检测，那里原有的蒙版已保留。',
+        '偵測部分完成：已保留 {read}/{expected} 影格的結果。來源影片第 {first}–{last} 影格尚未偵測，那裡原有的遮罩已保留。'),
+    'The decoder ended before the reported frame count. Metadata may overestimate frames, or decoding may have stopped early. Completed detection masks were retained.': (
+        '보고된 프레임 수 전에 디코더가 종료되었습니다. 메타데이터가 과대 추정되거나 디코딩이 일찍 중단되었을 수 있습니다. 완료된 마스크를 보존했습니다.',
+        '解码在文件报告的帧数之前结束，可能是帧数元数据偏大，也可能是解码提前停止；已完成的检测蒙版已保留。',
+        '解碼在檔案報告的影格數之前結束，可能是影格數中繼資料偏大，也可能是解碼提前停止；已完成的偵測遮罩已保留。'),
     'This source frame is represented by sampled frame {frame}; keep source FPS to process every frame separately.': (
         '이 원본 프레임은 샘플 프레임 {frame}으로 표현됩니다. 모든 프레임을 따로 처리하려면 원본 FPS를 유지하세요.',
         '此源帧由采样帧 {frame} 表示；如需逐帧分别处理，请保留源视频帧率。',

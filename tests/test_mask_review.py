@@ -502,6 +502,36 @@ def test_detection_reads_only_the_requested_period_and_keeps_absolute_frames(tmp
     assert progress[-1] == (3, 3)
 
 
+def test_early_decoder_end_keeps_results_and_never_overwrites_unscanned_tail(tmp_path,monkeypatch):
+    import cv2
+    from kukkiri.detector import Detection
+    source=tmp_path/'generated-short-stream.mp4'
+    writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),4,(64,48))
+    assert writer.isOpened()
+    for _ in range(8): writer.write(np.full((48,64,3),40,np.uint8))
+    writer.release()
+    actual=masks.inspect_source(source)
+    declared=dict(actual,frames=234)  # Same 226-frame discrepancy as the real log.
+    monkeypatch.setattr(masks,'inspect_source',lambda src:dict(declared))
+    class Detector:
+        weights='generated-detector'
+        def detect_frames(self,batch,**kw):
+            mask=np.zeros((48,64),bool);mask[10:30,10:30]=True
+            return [[Detection((10,10,30,30),.9,0,mask)] for _ in batch]
+    detected=masks.scan(source,Detector(),object_slots=2)
+    assert detected['frames']==234 and detected['scanned_ranges']==[[0,8]]
+    assert detected['scan_status']=={'complete':False,'first':0,'completed_stop':8,'requested_stop':234}
+    assert all(r['end']==7 for r in detected['regions'])
+    path=tmp_path/'generated-partial.json';masks.save(detected,path)
+    previous=dict(declared,regions=[],cuts=[])
+    tail=masks.add_region(previous,20,[[.6,.6],[.8,.6],[.8,.8],[.6,.8]],20,30)
+    previous['original_masks']=masks.original_snapshot(previous)
+    merged=masks.apply_period_detection(previous,masks.load(path,source),0,234)
+    assert any(r['id']==tail['id'] for r in merged['regions'])
+    assert merged['scanned_ranges']==[[0,8]] and not merged['scan_status']['complete']
+    assert any(masks.region_at(r,3,(48,64)) is not None for r in merged['regions'])
+
+
 def test_review_batches_fill_trt_engine_and_preserve_every_detection(tmp_path, monkeypatch):
     import cv2
     from kukkiri.detector import Detection
