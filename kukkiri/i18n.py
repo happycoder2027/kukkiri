@@ -3,6 +3,26 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Carry mode": ("전달 방식", "沿用方式", "沿用方式"),
+    "Auto (existing behavior)": ("자동 (기존 동작)", "自动（原有行为）", "自動（原有行為）"),
+    "Correction only": ("수동 수정만", "仅沿用手动修正", "僅沿用手動修正"),
+    "Selected mask exactly": ("선택 마스크 그대로", "完整复制所选蒙版", "完整複製所選遮罩"),
+    "Applies to F and Shift+F. Correction only carries drawings/erasures onto the destination mask. Selected mask exactly replaces that region's destination mask. Other regions are kept.": (
+        "F와 Shift+F에 적용합니다. 수동 수정만은 대상 마스크에 그리기/지우기만 전달합니다. 선택 마스크 그대로는 해당 영역의 대상 마스크를 교체합니다. 다른 영역은 유지됩니다.",
+        "适用于 F 和 Shift+F。仅沿用手动修正：将绘制 / 擦除部分叠加到目标帧蒙版。完整复制所选蒙版：替换该区域在目标帧的蒙版。其他区域保留。",
+        "適用於 F 與 Shift+F。僅沿用手動修正：將繪製 / 擦除部分套用至目標影格遮罩。完整複製所選遮罩：替換該區域在目標影格的遮罩。其他區域保留。"),
+    "Carry forward using Carry mode. If already on a later frame, apply here; otherwise advance one frame. Other regions are kept. No motion estimation.": (
+        "선택한 전달 방식으로 앞으로 전달합니다. 이미 나중 프레임이면 현재 프레임에 적용하고, 아니면 한 프레임 진행합니다. 다른 영역은 유지되며 움직임은 추정하지 않습니다.",
+        "按所选沿用方式向后续帧应用。若已前进则应用到当前帧，否则前进一帧。保留其他区域，不估计运动。",
+        "依所選沿用方式向後續影格套用。若已前進則套用至目前影格，否則前進一影格。保留其他區域，不估計移動。"),
+    "Carry backward using Carry mode. If already on an earlier frame, apply here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available.": (
+        "선택한 전달 방식으로 이전에 전달합니다. 이미 앞 프레임이면 현재 프레임에 적용하고, 아니면 한 프레임 뒤로 이동합니다. 다른 영역은 유지되며 움직임은 추정하지 않습니다. 실행 취소할 수 있습니다.",
+        "按所选沿用方式向之前的帧应用。若已后退则应用到当前帧，否则后退一帧。保留其他区域，不估计运动，可以撤销。",
+        "依所選沿用方式向之前的影格套用。若已後退則套用至目前影格，否則後退一影格。保留其他區域，不估計移動，可以復原。"),
+    "No drawing/erasing correction is recorded here. Paint or erase first, or choose Selected mask exactly.": (
+        "기록된 그리기/지우기 수정이 없습니다. 먼저 칠하거나 지우거나, 선택 마스크 그대로를 선택하세요.",
+        "此处没有可沿用的绘制 / 擦除记录。请先画笔修正，或选择“完整复制所选蒙版”。",
+        "此處沒有可沿用的繪製 / 擦除記錄。請先用畫筆修正，或選擇「完整複製所選遮罩」。"),
     "For animated masks, use T to resize or paint to edit a key. Remove animation before clearing the whole silhouette.": (
         "애니메이션 마스크는 T로 크기를 바꾸거나 칠해 키를 편집하세요. 전체 윤곽을 지우려면 먼저 애니메이션을 제거하세요.",
         "动画蒙版可用 T 缩放或用画笔编辑关键帧。若需清空整个轮廓，请先移除动画。", "動畫遮罩可用 T 縮放或用畫筆編輯關鍵影格。若需清空整個輪廓，請先移除動畫。"),

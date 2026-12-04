@@ -46,6 +46,24 @@ def test_intermediate_key_edits_change_neighbouring_tweens_and_can_be_removed(pr
     assert masks.region_at(r,2,(64,96)).box==before
 
 
+def test_motion_keys_keep_drawing_history_when_added_or_interpolated(project):
+    r=project["regions"][0]
+    patch=np.zeros((64,96),bool); patch[20:24,32:36]=True
+    masks.apply_correction(r,0,patch,np.zeros_like(patch),(64,96))
+    motion.add(r,0,(64,96))
+    a,_=masks.carry_correction(r,0,(64,96))
+    np.testing.assert_array_equal(a,patch)
+    old=r["motion_keys"]["0"]
+    box=list(old["box"]); box[0]+=20/96; box[2]+=20/96
+    motion.set_key(r,10,{"box":box,"mask":old["mask"]})
+    motion.add(r,5,(64,96))
+    a,_=masks.carry_correction(r,5,(64,96))
+    assert a[21,43] and not a[21,33]
+    motion.add(r,5,(64,96))
+    b,_=masks.carry_correction(r,5,(64,96))
+    np.testing.assert_array_equal(a,b)
+
+
 def test_clearing_animation_restores_original_ranges_and_masks(project):
     before=copy.deepcopy(project)
     r=animated(project)

@@ -31,6 +31,7 @@ def validate(region, frames):
             raise ValueError("Invalid motion key bounds")
         mask=masks.unpack_mask(key.get("mask"))
         if mask is None or not mask.any(): raise ValueError("Invalid motion key mask")
+        masks.validate_correction(key)
 
 
 def pose(region, frame, *, hold=False):
@@ -88,16 +89,39 @@ def set_key(region,frame,key,*,cuts=()):
     region["start"],region["end"]=min(region["start"],frame),max(region["end"],frame)
 
 
+def correction(region,frame,hw,*,hold=False):
+    from kukkiri import mask_review as masks
+    shape=masks.brush_shape(hw)
+    value=pose(region,frame,hold=hold)
+    if value is None: return np.zeros(shape,bool),np.zeros(shape,bool)
+    box,_,a,_=value
+    record=region["motion_keys"][str(a)]
+    if "carry_add" not in record: return np.zeros(shape,bool),np.zeros(shape,bool)
+    old=record["box"]
+    sx,sy=(box[2]-box[0])/(old[2]-old[0]),(box[3]-box[1])/(old[3]-old[1])
+    h,w=shape
+    matrix=np.float32([[sx,0,(box[0]-sx*old[0])*w+(sx-1)/2],
+                       [0,sy,(box[1]-sy*old[1])*h+(sy-1)/2]])
+    result=[]
+    for name in ("carry_add","carry_erase"):
+        layer=cv2.resize(masks.unpack_mask(record[name]).astype(np.uint8),(w,h),interpolation=cv2.INTER_NEAREST)
+        result.append(cv2.warpAffine(layer,matrix,(w,h),flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT).astype(bool))
+    return tuple(result)
+
+
 def add(region,frame,hw,*,cuts=()):
     from kukkiri import mask_review as masks
     existing=pose(region,frame,hold=True)
     if existing is not None:
+        patch=correction(region,frame,hw,hold=True)
         box,template,_,_=existing
         set_key(region,frame,{"box":box,"mask":template},cuts=cuts)
     else:
+        patch=masks.carry_correction(region,frame,hw)
         det=masks.region_at(region,frame,hw)
         if det is None: raise ValueError("Select a region with a visible mask to start animation")
         set_mask(region,frame,det.mask,hw,cuts=cuts)
+    masks.set_carry_correction(region,frame,*patch)
 
 
 def remove(region,frame):

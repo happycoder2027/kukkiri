@@ -34,7 +34,8 @@ semantic identity. A changed brush silhouette becomes the template at that key a
 next key; this is not a smooth contour-morphing algorithm. Add closer keys for complex motion. Named
 objects still use their hidden intervals and foreground priority. Optical-flow propagation is disabled
 for an animated region to avoid two conflicting motion sources; remove its animation first to use it.
-F/Shift+F on an animated region record another motion key using the copied pose.
+F/Shift+F follow the **Carry mode** dropdown. Exact-mask copies record another motion key using the
+copied pose; Correction only applies the drawing/erasing patch to the destination and records that key.
 Motion keys need a nonempty silhouette; use named-object hidden intervals for full occlusion.
 The whole-silhouette redraw button is disabled during animation; T and brush edits still update keys.
 Remove animation first when you want to clear and restart the silhouette. Underlying pre-animation
@@ -64,3 +65,8 @@ edits, known cuts, reset, all-frame scheduling, save/reload, menus, renaming, de
 Windows validation on 2026-12-03: the full regression run passed 552 tests with 9 skips. The final
 editor/motion checks passed 109 tests after the last UI refinements. Both explicit CUDA parity tests
 passed separately. The Chinese layout was inspected using only the generated geometric clip.
+
+Brush sessions now seed from effective visible coverage, including forwarded full-mask records outside
+an animation's key range. Previously, such a record could have no detector-only base; clearing its brush
+layers lost the loaded coverage at commit. Save/reopen tests verify preview/commit equality, additions,
+navigation, Undo/Redo and another save for ordinary, animated and out-of-span forwarded masks.

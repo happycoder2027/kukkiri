@@ -172,7 +172,7 @@ class MaskCanvas(QWidget):
             outlines.append((region, d))
         if self.stroke is not None:
             s = self.stroke
-            mask = ((s["base"].astype(bool) | s["add"].astype(bool)) & ~s["erase"].astype(bool)).astype(np.uint8)
+            mask = ((s["visible_base"] | s["patch_add"].astype(bool)) & ~s["patch_erase"].astype(bool)).astype(np.uint8)
             mask = cv2.resize(mask, (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
             if s["enabled"]:
                 overlap = overlap or bool(np.logical_and(enabled, mask).any())
@@ -217,6 +217,7 @@ class MaskCanvas(QWidget):
         ph,pw=max(1,round(self.image_rect.height())),max(1,round(self.image_rect.width()))
         self.move_drag={"region_id":region["id"],"frame":self.fi,"start":point,"offset":(0,0),
                         "base":base,"erase":erase,"bounds":bounds,
+                        "correction":masks.carry_correction(region,self.fi,(h,w)),
                         "preview":cv2.resize(base.astype(np.uint8),(pw,ph),interpolation=cv2.INTER_NEAREST),
                         "object_color":region.get("object_color",[80,170,255]) if region.get("object_track") and region["enabled"] else None}
         if corner is not None:
@@ -257,13 +258,18 @@ class MaskCanvas(QWidget):
             add=np.zeros_like(move["base"])
             add[b:d,a:c]=cv2.resize(move["base"][y0:y1,x0:x1].astype(np.uint8),(c-a,d-b),interpolation=cv2.INTER_NEAREST).astype(bool)
             erase=~add
-            self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase})
+            sx,sy=(c-a)/(x1-x0),(d-b)/(y1-y0)
+            matrix=np.float32([[sx,0,a-sx*x0+(sx-1)/2],[0,sy,b-sy*y0+(sy-1)/2]])
+            correction=tuple(cv2.warpAffine(layer.astype(np.uint8),matrix,add.shape[::-1],flags=cv2.INTER_NEAREST,
+                                            borderMode=cv2.BORDER_CONSTANT).astype(bool) for layer in move["correction"])
+            self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase,"correction":correction})
             return
         dx,dy=move["offset"]
         if not (dx or dy): return
         add=self._shift_mask(move["base"],dx,dy)
         erase=self._shift_mask(move["erase"],dx,dy)|(move["base"]&~add)
-        self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase})
+        correction=tuple(self._shift_mask(layer,dx,dy) for layer in move["correction"])
+        self.moved.emit({"region_id":move["region_id"],"frame":move["frame"],"add":add,"erase":erase,"correction":correction})
 
     def _brush_region(self, point, erasing, start=None):
         locked=next((r for r in self.project["regions"] if r["id"]==self.locked_region_id),None)
@@ -309,6 +315,12 @@ class MaskCanvas(QWidget):
 
     def _init_brush(self, region, point, erasing):
         add, erase = masks.brush_layers(region, self.fi, self.frame.shape[:2])
+        visible=masks.region_at(region,self.fi,self.frame.shape[:2]) if region else None
+        visible_base=(np.zeros_like(add,dtype=bool) if visible is None else
+                      cv2.resize(visible.mask.astype(np.uint8),add.shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool))
+        visible_erase=(np.zeros_like(add,dtype=bool) if visible is None or visible.erase_mask is None else
+                       cv2.resize(visible.erase_mask.astype(np.uint8),add.shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool))
+        correction=masks.carry_correction(region,self.fi,self.frame.shape[:2]) if region else (np.zeros_like(add),np.zeros_like(add))
         if region is not None and region.get("motion_keys"):
             add[:]=0; erase[:]=0
         d = masks.region_at(region, self.fi, self.frame.shape[:2], apply_brush=False) if region else None
@@ -316,6 +328,8 @@ class MaskCanvas(QWidget):
                    (add.shape[1], add.shape[0]), interpolation=cv2.INTER_NEAREST)
         self.stroke = {"region_id": region["id"] if region else None, "frame": self.fi,
                        "base": base, "add": add, "erase": erase, "last": point, "erasing": erasing,
+                       "visible_base":visible_base,"visible_erase":visible_erase,"correction":correction,
+                       "patch_add":np.zeros_like(add),"patch_erase":np.zeros_like(add),
                        "enabled": region["enabled"] if region else True}
         if region is not None and region["id"] != self.region_id:
             self.selected.emit(region["id"])
@@ -337,6 +351,8 @@ class MaskCanvas(QWidget):
                 stroke = self.stroke
             masks.brush_line(stroke["add"], stroke["erase"], stroke["last"], point,
                              self.brush_size, self.frame.shape[:2], stroke["erasing"])
+            masks.brush_line(stroke["patch_add"],stroke["patch_erase"],stroke["last"],point,
+                             self.brush_size,self.frame.shape[:2],stroke["erasing"])
             stroke["last"] = point
             self.update()
 
@@ -622,11 +638,19 @@ class MaskReviewDialog(QDialog):
         self.undo_button.setEnabled(False)
         self.redo_button.setEnabled(False)
         self.forward_button = QPushButton(tr("Carry edit forward (F)"))
-        self.forward_button.setToolTip(tr("Carry the selected region forward. Unedited detections copy the full mask; ordinary brush edits carry only corrections. After navigating forward, apply here; otherwise advance one frame. Other regions are kept. No motion estimation."))
+        self.forward_button.setToolTip(tr("Carry forward using Carry mode. If already on a later frame, apply here; otherwise advance one frame. Other regions are kept. No motion estimation."))
         self.forward_button.clicked.connect(self._forward_edit)
         self.backward_button = QPushButton(tr("Carry mask backward (Shift+F)"))
-        self.backward_button.setToolTip(tr("Copy the selected mask backward. After navigating to an earlier frame, apply the last visible selected mask here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available."))
+        self.backward_button.setToolTip(tr("Carry backward using Carry mode. If already on an earlier frame, apply here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available."))
         self.backward_button.clicked.connect(self._backward_mask)
+        self.carry_mode=QComboBox()
+        for text,value in (("Auto (existing behavior)","auto"),("Correction only","correction"),("Selected mask exactly","exact")):
+            self.carry_mode.addItem(tr(text),value)
+        carry_settings=getattr(parent,"settings",None)
+        if carry_settings is not None:
+            self.carry_mode.setCurrentIndex(max(0,self.carry_mode.findData(carry_settings.value("mask_carry_mode","auto"))))
+            self.carry_mode.currentIndexChanged.connect(lambda _:carry_settings.setValue("mask_carry_mode",self.carry_mode.currentData()))
+        self.carry_mode.setToolTip(tr("Applies to F and Shift+F. Correction only carries drawings/erasures onto the destination mask. Selected mask exactly replaces that region's destination mask. Other regions are kept."))
         self.regions = QListWidget()
         self.regions.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.regions.setMinimumHeight(110)
@@ -822,6 +846,8 @@ class MaskReviewDialog(QDialog):
         tools.addWidget(self.redo_button)
         view.addLayout(tools)
         carry_tools=QHBoxLayout()
+        carry_tools.addWidget(QLabel(tr("Carry mode")))
+        carry_tools.addWidget(self.carry_mode)
         carry_tools.addStretch()
         carry_tools.addWidget(self.backward_button)
         carry_tools.addWidget(self.forward_button)
@@ -1488,6 +1514,7 @@ class MaskReviewDialog(QDialog):
             region.get("frame_shapes",{}).pop(str(self.fi),None)
             masks.set_brush(region,self.fi,move["add"],move["erase"])
             region["brushes"][str(self.fi)]["replace_base"]=True
+        if "correction" in move: masks.set_carry_correction(region,self.fi,*move["correction"])
         self.current_id,self.last_edit,self.dirty=region["id"],(region["id"],self.fi),True
         self.navigation_source=None
         self._list()
@@ -1505,14 +1532,22 @@ class MaskReviewDialog(QDialog):
             self.project["regions"].append(region)
         if region.get("motion_keys"):
             from kukkiri.mask_motion import set_mask
-            desired=(stroke["base"].astype(bool)|stroke["add"].astype(bool))&~stroke["erase"].astype(bool)
+            desired=(stroke["visible_base"]|stroke["patch_add"].astype(bool))&~stroke["patch_erase"].astype(bool)
             if not desired.any():
                 self.undo_stack.pop()
                 self.status.setText(tr("A motion key needs a nonempty mask"))
                 return
             set_mask(region,stroke["frame"],desired,self.frame.shape[:2],cuts=self.project["cuts"])
+        elif region.get("brushes",{}).get(str(stroke["frame"]),{}).get("replace_base"):
+            desired=(stroke["visible_base"]|stroke["patch_add"].astype(bool))&~stroke["patch_erase"].astype(bool)
+            erase=(stroke["visible_erase"]|stroke["patch_erase"].astype(bool))&~stroke["patch_add"].astype(bool)
+            masks.set_brush(region,stroke["frame"],desired,erase)
         else:
             masks.set_brush(region, stroke["frame"], stroke["add"], stroke["erase"])
+        old_add,old_erase=stroke["correction"]
+        patch_add=(old_add.astype(bool)&~stroke["patch_erase"].astype(bool))|stroke["patch_add"].astype(bool)
+        patch_erase=(old_erase.astype(bool)&~stroke["patch_add"].astype(bool))|stroke["patch_erase"].astype(bool)
+        masks.set_carry_correction(region,stroke["frame"],patch_add,patch_erase)
         if region.get("object_track"):
             from kukkiri.mask_objects import set_hidden
             set_hidden(self.project,region["object_id"],stroke["frame"],stroke["frame"]+1,False)
@@ -1549,11 +1584,12 @@ class MaskReviewDialog(QDialog):
                     return source,source_frame,detection
         return region,self.fi,detection_at(region,self.fi)
 
-    def _copy_carry_mask(self,region,target,detection):
+    def _copy_carry_mask(self,region,target,detection,correction=None):
         if region.get("motion_keys"):
             from kukkiri.mask_motion import set_mask
             if detection is None: raise ValueError("A motion key needs a nonempty mask")
             set_mask(region,target,detection.mask,self.frame.shape[:2],cuts=self.project["cuts"])
+            if correction is not None: masks.set_carry_correction(region,target,*correction)
             return
         shape=masks.brush_shape(self.frame.shape[:2])
         add=(np.zeros(shape,np.uint8) if detection is None else
@@ -1563,14 +1599,20 @@ class MaskReviewDialog(QDialog):
         region.get("frame_shapes",{}).pop(str(target),None)
         masks.set_brush(region,target,add,erase)
         region["brushes"][str(target)]["replace_base"]=True
+        if correction is not None: masks.set_carry_correction(region,target,*correction)
 
     def _backward_mask(self):
         if self._busy(): return
         self.timer.stop()
         self.canvas.finish_stroke()
         region=self._carry_region()
-        _,origin,detection=self._carry_source(region,-1)
-        if detection is None:
+        source,origin,detection=self._carry_source(region,-1)
+        correction=(masks.carry_correction(source,origin,self.frame.shape[:2]) if source is not None else None)
+        correction_only=self.carry_mode.currentData()=="correction"
+        if correction_only and (correction is None or not any(layer.any() for layer in correction)):
+            self.status.setText(tr("No drawing/erasing correction is recorded here. Paint or erase first, or choose Selected mask exactly."))
+            return
+        if detection is None and not correction_only:
             self.status.setText(tr("Select a region with a mask on this frame before copying backward"))
             return
         target=self.fi if origin>self.fi else self.fi-1
@@ -1578,7 +1620,9 @@ class MaskReviewDialog(QDialog):
             self.status.setText(tr("Already at the first frame of this review period"))
             return
         self._remember()
-        try: self._copy_carry_mask(region,target,detection)
+        try:
+            if correction_only: masks.apply_correction(region,target,*correction,self.frame.shape[:2],cuts=self.project["cuts"])
+            else: self._copy_carry_mask(region,target,detection,correction)
         except ValueError as error:
             self.undo_stack.pop()
             self.status.setText(tr(str(error)))
@@ -1592,7 +1636,9 @@ class MaskReviewDialog(QDialog):
         self._refresh()
         self.navigation_source=(region["id"],target)
         self.canvas.setFocus()
-        self.status.setText(tr("Mask from frame {source} copied to frame {frame}. Adjust for motion; Undo is available.",source=origin,frame=target))
+        message=("Correction from frame {source} applied to frame {frame}; automatic detections and other regions kept." if correction_only else
+                 "Mask from frame {source} copied to frame {frame}. Adjust for motion; Undo is available.")
+        self.status.setText(tr(message,source=origin,frame=target))
 
     def _forward_edit(self):
         if self._busy():
@@ -1616,13 +1662,21 @@ class MaskReviewDialog(QDialog):
             detection=masks.region_at(source,origin,self.frame.shape[:2])
         full_mask=(source.get("motion_keys") or source.get("object_track") or source.get("brushes",{}).get(str(origin),{}).get("replace_base")
                    or not self._has_carry_edit(source,origin))
+        correction=masks.carry_correction(source,origin,self.frame.shape[:2])
+        choice=self.carry_mode.currentData()
+        if choice=="exact": full_mask=True
+        elif choice=="correction":
+            if not any(layer.any() for layer in correction):
+                self.status.setText(tr("No drawing/erasing correction is recorded here. Paint or erase first, or choose Selected mask exactly."))
+                return
+            full_mask=False
         target = self.fi + 1 if self.fi == origin else self.fi
         if target <= origin or target >= self.stop_frame:
             return
         self._remember()
         try:
-            if full_mask: self._copy_carry_mask(region,target,detection)
-            else: masks.carry_edit(source, origin, target, (self.project["height"], self.project["width"]))
+            if full_mask: self._copy_carry_mask(region,target,detection,correction)
+            else: masks.apply_correction(region,target,*correction,self.frame.shape[:2],cuts=self.project["cuts"])
         except ValueError as e:
             self.undo_stack.pop()
             self.status.setText(tr(str(e)))

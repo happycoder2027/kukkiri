@@ -419,6 +419,106 @@ def test_delete_in_motion_key_list_removes_key_instead_of_object(dialog):
     assert len(dialog.project["regions"])==1 and set(dialog._region()["motion_keys"])=={"0"}
 
 
+@pytest.mark.parametrize("named",[False,True])
+def test_explicit_carry_modes_keep_only_drawing_or_copy_whole_selected_mask(dialog,named):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    add_segmented_region(dialog)
+    if named:
+        dialog.object_name.setText("A"); dialog.object_new.click()
+    r=dialog._region()
+    target=np.zeros((64,96),bool); target[5:12,5:12]=True
+    r["samples"]["1"]={"box":[5/96,5/64,12/96,12/64],"mask":masks.pack_mask(target)}
+    r["samples"]["2"]={"box":[5/96,5/64,12/96,12/64],"mask":masks.pack_mask(target)}
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); dialog.brush_size.setValue(6)
+    stroke(dialog,(.7,.7))
+    dialog.carry_mode.setCurrentIndex(dialog.carry_mode.findData("exact"))
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D); QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    exact=masks.region_at(r,1,(64,96)).mask
+    assert exact[30,24] and exact[44,67] and not exact[8,8]
+    dialog.carry_mode.setCurrentIndex(dialog.carry_mode.findData("correction"))
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_D); QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    correction=masks.region_at(r,2,(64,96)).mask
+    assert correction[8,8] and correction[44,67] and not correction[30,24]
+
+
+def test_correction_only_backward_keeps_destination_and_rejects_untouched_detection(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    r,_=add_segmented_region(dialog)
+    dialog.carry_mode.setCurrentIndex(dialog.carry_mode.findData("correction"))
+    dialog.forward_button.click()
+    assert dialog.fi==0 and not dialog.undo_stack
+    dialog.timeline.setValue(2)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); dialog.brush_size.setValue(6)
+    stroke(dialog,(.7,.7))
+    dialog.timeline.setValue(1)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F,Qt.KeyboardModifier.ShiftModifier)
+    assert dialog.fi==1 and masks.region_at(r,1,(64,96)).mask[44,67]
+    assert masks.region_at(r,1,(64,96)).mask[30,24]
+
+
+@pytest.mark.parametrize("scenario",["copied","animation","outside_animation"])
+def test_reopened_forwarded_mask_brush_commit_matches_preview_and_keeps_old_coverage(dialog,scenario):
+    from PySide6.QtCore import Qt,QCoreApplication,QEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from kukkiri import mask_motion
+    r,_=add_segmented_region(dialog)
+    dialog._copy_carry_mask(r,4,masks.region_at(r,0,(64,96)))
+    if scenario!="copied":
+        mask_motion.add(r,0,(64,96))
+        mask_motion.add(r,1 if scenario=="outside_animation" else 5,(64,96))
+    dialog._save()
+    reopened=[]
+    try:
+        d=editor.MaskReviewDialog(None,dialog.src,can_detect=False)
+        reopened.append(d); d.show(); QApplication.processEvents()
+        d._select_id(r["id"]); d.timeline.setValue(4)
+        before=masks.region_at(d._region(),4,(64,96)).mask.copy()
+        d.tool.setCurrentIndex(d.tool.findData("paint")); d.brush_size.setValue(6)
+        position=move_point(d,(.7,.5))
+        QTest.mousePress(d.canvas,Qt.MouseButton.LeftButton,pos=position)
+        s=d.canvas.stroke
+        preview=(s["visible_base"]|s["patch_add"].astype(bool))&~s["patch_erase"].astype(bool)
+        QTest.mouseRelease(d.canvas,Qt.MouseButton.LeftButton,pos=position)
+        after=masks.region_at(d._region(),4,(64,96)).mask.copy()
+        np.testing.assert_array_equal(after,preview)
+        assert after[32,67] and np.all(after[before])
+        d.timeline.setValue(3); d.timeline.setValue(4)
+        np.testing.assert_array_equal(masks.region_at(d._region(),4,(64,96)).mask,after)
+        d._undo(); np.testing.assert_array_equal(masks.region_at(d._region(),4,(64,96)).mask,before)
+        d._redo(); d._save()
+        saved=masks.load(d.project_path,d.src)
+        final=next(part for part in saved["regions"] if part["id"]==r["id"])
+        np.testing.assert_array_equal(masks.region_at(final,4,(64,96)).mask,after)
+        add,_=masks.carry_correction(final,4,(64,96))
+        assert add[32,67] and not add[30,24]
+    finally:
+        for d in reopened:
+            d.dirty=False; d.reject(); d.deleteLater()
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+
+
+def test_drawing_correction_moves_with_the_mask_before_carrying(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    r,_=add_segmented_region(dialog)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); dialog.brush_size.setValue(6)
+    stroke(dialog,(.6,.5))
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    a=move_point(dialog,(.25,.47)); b=move_point(dialog,(.35,.47))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=a)
+    QTest.mouseMove(dialog.canvas,b)
+    dx,dy=dialog.canvas.move_drag["offset"]
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=b)
+    patch,_=masks.carry_correction(r,0,(64,96))
+    assert patch[32+dy,57+dx] and not patch[30,24]
+    dialog.carry_mode.setCurrentIndex(dialog.carry_mode.findData("correction"))
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_F)
+    assert masks.region_at(r,1,(64,96)).mask[32+dy,57+dx]
+
+
 def test_named_object_redrawing_stays_on_same_identity_above_detector_mask(dialog):
     auto,_=add_segmented_region(dialog)
     dialog.object_name.setText("Object A")

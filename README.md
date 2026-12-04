@@ -274,14 +274,27 @@ region list for Delete/Rename. Named objects also have an **Object name / 对象
 temporarily erases. Unfocused numeric inputs and dropdowns now scroll their parent panel instead of
 changing value on hover. Click/focus the input before adjusting it with the wheel.
 
-**F / Carry edit forward** carries the selected region forward. You can select an **unedited automatic
+The **Carry mode / 沿用方式** dropdown beside F/Shift+F selects what to carry in either direction:
+
+- **Correction only / 仅沿用手动修正** applies the recorded drawing/erasing patch to the destination's
+  mask, preserving its automatic coverage. Choose this when you want only your previous drawing part.
+- **Selected mask exactly / 完整复制所选蒙版** replaces that region's destination mask with the complete
+  visible source mask, including its holes. Other regions remain unchanged.
+- **Auto (existing behavior)** retains the previous mix of full-mask copies and ordinary manual corrections.
+
+The main GUI remembers your choice. New brush edits and carries preserve correction history separately
+from full-mask copies, including after save/reload, moving/resizing and linking. Some older flattened
+copies have no recoverable drawing history: Correction only shows a message instead of copying the whole
+region. Editing them now records your new correction without needing to redraw the existing mask.
+
+In Auto/Exact mode, **F / Carry edit forward** carries the selected region forward. You can select an **unedited automatic
 detection**, press **D** to step forward, then press **F** to copy its complete mask onto the displayed
 frame. Pressing F while still on the source frame copies to the next frame and moves there. Repeated F
 continues forward. A complete mask copy replaces only that region's mask on the destination frame;
 other regions are preserved. It keeps the same region/object ID and does not link a different region
 that happens to overlap it. Status text names the source and destination frames.
 
-For ordinary painted/erased corrections or drawn shapes, F retains the existing correction-only behavior:
+In Auto mode, ordinary painted/erased corrections or drawn shapes retain the existing correction-only behavior:
 it applies the selected source's correction to the destination segmentation without copying its automatic
 baseline. Named-object masks and complete mask copies retain their full-mask behavior on subsequent carries.
 Selecting a different region takes priority over an older edit on another region. F does not estimate

@@ -169,6 +169,12 @@ def link(project, object_id, source_ids, first, stop):
         add=masks.unpack_mask(sample["mask"]) if sample else np.zeros(hw,bool)
         masks.set_brush(new,fi,add,np.zeros_like(add))
         new["brushes"][str(fi)]["replace_base"]=True
+        patch_add,patch_erase=np.zeros(hw,bool),np.zeros(hw,bool)
+        for part in targets:
+            if not part["start"]<=fi<=part["end"]: continue
+            a,e=masks.carry_correction(part,fi,hw)
+            patch_add|=a; patch_erase|=e
+        masks.set_carry_correction(new,fi,patch_add,patch_erase&~patch_add)
     old=dict(project,regions=targets)
     replacement=dict(project,regions=[new])
     parts=masks.replace_period(old,replacement,first,stop)["regions"]

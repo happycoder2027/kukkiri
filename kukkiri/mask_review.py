@@ -144,6 +144,7 @@ def validate(project: dict, src: Path | None = None) -> None:
             add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
             if add is None or erase is None or add.shape != erase.shape:
                 raise ValueError("Invalid brush mask layers")
+            validate_correction(edit)
             for flag in ("propagated", "replace_shape", "replace_base"):
                 if flag in edit and not isinstance(edit[flag], bool):
                     raise ValueError("Invalid propagation flag")
@@ -195,6 +196,67 @@ def save(project: dict, path: Path) -> None:
         shutil.copyfile(path, backup_temp)
         os.replace(backup_temp, backup)
     os.replace(temp, path)
+
+
+def validate_correction(record):
+    if "carry_add" not in record and "carry_erase" not in record: return
+    add,erase=unpack_mask(record.get("carry_add")),unpack_mask(record.get("carry_erase"))
+    if add is None or erase is None or add.shape!=erase.shape:
+        raise ValueError("Invalid carry correction layers")
+
+
+def carry_correction(region,frame,hw):
+    """Drawing/erasing provenance, distinct from a copied complete mask."""
+    shape=brush_shape(hw)
+    def resize(mask):
+        return cv2.resize(mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+    from kukkiri.mask_motion import active
+    animated=active(region,frame)
+    if animated:
+        from kukkiri.mask_motion import correction
+        return correction(region,frame,hw)
+    record=region.get("brushes",{}).get(str(frame),{})
+    if "carry_add" in record:
+        return tuple(resize(unpack_mask(record[key])) for key in ("carry_add","carry_erase"))
+    empty=lambda:(np.zeros(shape,bool),np.zeros(shape,bool))
+    if record.get("replace_base"):
+        if region.get("samples"): return empty()  # Old flattened copies have no recoverable stroke history.
+        d=region_at(region,frame,hw)
+        return (np.zeros(shape,bool) if d is None else resize(d.mask)),np.zeros(shape,bool)
+    if polygon_at(region,frame) is not None:
+        d=region_at(region,frame,hw)
+        _,erase=brush_layers(region,frame,hw)
+        return (np.zeros(shape,bool) if d is None else resize(d.mask)),erase.astype(bool)
+    return tuple(layer.astype(bool) for layer in brush_layers(region,frame,hw))
+
+
+def set_carry_correction(region,frame,add,erase):
+    field="motion_keys" if region.get("motion_keys") else "brushes"
+    record=region.get(field,{}).get(str(frame))
+    if record is None: return
+    region[field]=dict(region[field],**{str(frame):dict(record,carry_add=pack_mask(add),carry_erase=pack_mask(erase))})
+
+
+def apply_correction(region,frame,add,erase,hw,*,cuts=()):
+    old_add,old_erase=carry_correction(region,frame,hw)
+    patch_add=(old_add&~erase)|add
+    patch_erase=(old_erase&~add)|erase
+    full=region.get("motion_keys") or region.get("brushes",{}).get(str(frame),{}).get("replace_base")
+    if full:
+        det=region_at(region,frame,hw)
+        base=np.zeros_like(add) if det is None else cv2.resize(det.mask.astype(np.uint8),add.shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+        desired=(base|add)&~erase
+        if region.get("motion_keys"):
+            from kukkiri.mask_motion import set_mask
+            set_mask(region,frame,desired,hw,cuts=cuts)
+        else:
+            inherited=(np.zeros_like(add) if det is None or det.erase_mask is None else
+                       cv2.resize(det.erase_mask.astype(np.uint8),add.shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool))
+            set_brush(region,frame,desired,(inherited|erase)&~add)
+    else:
+        a,e=brush_layers(region,frame,hw)
+        set_brush(region,frame,(a.astype(bool)&~erase)|add,(e.astype(bool)&~add)|erase)
+    set_carry_correction(region,frame,patch_add,patch_erase)
 
 
 def carry_edit(region, source_frame, target_frame, hw):
