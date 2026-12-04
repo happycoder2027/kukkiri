@@ -22,7 +22,8 @@ def test_protocol_handles_multiple_model_actions_without_process_exit(monkeypatc
     assert [e['state'] for e in events if e['event']=='done']==['gpu','cpu','gpu']
 
 
-def test_generated_preview_reuses_model_after_gpu_retention_and_cpu_eject(tmp_path,monkeypatch):
+@pytest.mark.parametrize('recovery',[False,True])
+def test_generated_preview_reuses_model_after_gpu_retention_and_cpu_eject(tmp_path,monkeypatch,recovery):
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'): pytest.skip('needs ffmpeg')
     monkeypatch.setenv('KUKKIRI_DEVICE','cpu'); monkeypatch.setenv('KUKKIRI_PRIMARY_BATCH','1')
     monkeypatch.setenv('KUKKIRI_KEEP_MODELS','1'); monkeypatch.setenv('KUKKIRI_SPLIT','0')
@@ -42,7 +43,18 @@ def test_generated_preview_reuses_model_after_gpu_retention_and_cpu_eject(tmp_pa
     subprocess.run(['ffmpeg','-y','-loglevel','error','-f','lavfi','-i','testsrc2=size=96x64:rate=10:duration=0.6',
                     '-c:v','libx264','-pix_fmt','yuv420p',str(source)],check=True)
     project=masks.new_project(source,96,64,10.,6)
-    masks.add_region(project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
+    ordinary=masks.add_region(project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
+    if recovery:
+        from kukkiri import mask_objects as objects,appearance_anchor as anchors
+        cup=objects.create(project,'Generated cup',0,6,[ordinary['id']]); ordinary['enabled']=False
+        front=objects.create(project,'Generated cover',0,6)
+        for fi in range(6):
+            cover=np.zeros((64,96),bool)
+            if fi in (1,2): cover[12:52,38:58]=True
+            masks.set_brush(front,fi,cover,np.zeros_like(cover))
+        approved=np.full((64,96,3),180,np.uint8)
+        anchors.assign(project,cup['object_id'],anchors.capture(project,cup['object_id'],0,approved,
+                                                             mode='recovery',fade_s=.1,strength=.6))
     path=tmp_path/'generated-masks.json'; masks.save(project,path)
     folder=tmp_path/'weights'; folder.mkdir(); (folder/'primary.pth').write_bytes(b'generated fake weights')
     built=[]; calls=[]

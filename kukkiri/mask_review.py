@@ -863,6 +863,11 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
 
     enabled = [r for r in project["regions"] if r["enabled"]]
     object_mode=any(r.get("object_track") for r in enabled)
+    recovery=None
+    if object_mode and not getattr(source,'geometry_only',False):
+        from kukkiri.anchor_recovery import RecoveryPlanner
+        candidate=RecoveryPlanner(project)
+        if candidate.parts: recovery=candidate
     object_breaks={}
     for region in project["regions"]:
         if region.get("object_track"):
@@ -898,6 +903,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                 else:
                     detections=[(r["id"],det,None) for r in enabled
                                 if (det:=region_at(r,src_frame,tuple(frame.shape[:2]))) is not None]
+                recovery_weights=recovery.at(src_frame,detections,tuple(frame.shape[:2])) if recovery is not None else {}
                 for key,det,object_region in detections:
                     present.add(key)
                     if key not in active:
@@ -917,7 +923,10 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     if object_region is not None:
                         from kukkiri.detector import Detection
                         from kukkiri.appearance_anchor import active as active_anchor
-                        track.appearance_anchors[fi]=active_anchor(project,object_region,src_frame)
+                        anchor=active_anchor(project,object_region,src_frame)
+                        if anchor is not None and anchor.get('mode')=='recovery':
+                            anchor=dict(anchor,_recovery=recovery_weights.get(object_region['object_id']))
+                        track.appearance_anchors[fi]=anchor
                         track.object_boxes[fi]=object_region["object_pose"]
                         # Keep the model crop/routing tied to object extent,
                         # while its mask contains only currently owned pixels.

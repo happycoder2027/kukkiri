@@ -386,3 +386,46 @@ def test_named_object_hidden_return_scene_cut_and_postcut_edit_replay_exactly(tm
     np.testing.assert_array_equal(edited, fresh)
     np.testing.assert_array_equal(edited[:82], cold[:82])
     assert not np.array_equal(edited[82], cold[82])
+
+
+def test_recovery_anchor_pipeline_fades_without_inference_rebuild_and_cold_matches_warm(tmp_path):
+    from kukkiri import mask_review as masks,mask_objects as objects,appearance_anchor as anchors
+    source_path=tmp_path/'generated-metadata.mp4'; source_path.write_bytes(b'generated identity')
+    count=24
+    project=masks.new_project(source_path,160,112,30.,count)
+    obj=objects.create(project,'Generated liquid',0,count)
+    front=objects.create(project,'Generated occluder',0,count)
+    shape=np.zeros((112,160),bool); shape[20:80,20:80]=True
+    for fi in range(count):
+        masks.set_brush(obj,fi,shape,np.zeros_like(shape))
+        cover=np.zeros_like(shape)
+        if 3<=fi<=8: cover[20:80,50:80]=True
+        masks.set_brush(front,fi,cover,np.zeros_like(shape))
+    approved=np.full((112,160,3),230,np.uint8)
+    anchor=anchors.capture(project,obj['object_id'],0,approved,strength=.8,mode='recovery',fade_s=.2)
+    anchors.assign(project,obj['object_id'],anchor)
+    cache=cache_at(tmp_path/'cache')
+    def run(active_cache,fade):
+        for r in project['regions']:
+            if r.get('appearance_anchor'): r['appearance_anchor']['fade_s']=fade
+        frames=GeneratedFrames(count)
+        source=streaming.JobSource(count)
+        stats={'n_tracks':0,'n_detections':0,'tracks':[]}
+        masks.produce_jobs(project,frames,source,stats)
+        assert 'error' not in stats
+        model=DeterministicPrimary(); output=[]
+        streaming.restore_stream(source,frames,model,lambda fi,frame:output.append(frame.numpy().copy()),
+                                 min_ahead=1,temporal_smoothing=.4,clip_cache=active_cache,cache_namespace=NAMESPACE)
+        return np.stack(output),model,source.timing
+    cold,model,timing=run(cache,.2)
+    assert model.calls and timing['appearance_anchors']['recovery_blended_frames']>0
+    warm,model,_=run(cache,.2)
+    assert not model.calls
+    np.testing.assert_array_equal(cold,warm)
+    edited,model,_=run(cache,.1)
+    assert not model.calls  # Fade changes blending, not model inputs.
+    fresh,_,_=run(None,.1)
+    np.testing.assert_array_equal(edited,fresh)
+    np.testing.assert_array_equal(edited[:9],cold[:9])
+    np.testing.assert_array_equal(edited[18:],cold[18:])  # No anchored feedback remains.
+    assert not np.array_equal(edited[10:15],cold[10:15])

@@ -157,7 +157,8 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
         if temporal is not None:
             if tr.object_id:
                 return temporal.apply_object((tr.object_id,tr.object_epoch),crop,alpha,rect,
-                    tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap,finalize=finalize)
+                    tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap,finalize=finalize,
+                    short_history=bool(anchor and anchor.get('mode')=='recovery'))
             result=temporal.apply(tr.track_id,crop,alpha,rect)
             if tr.boxes and fi>=tr.end: temporal.forget(tr.track_id)
             return result

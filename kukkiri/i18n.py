@@ -3,6 +3,18 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Anchor mode': ('앵커 모드', '锚点模式', '錨點模式'),
+    'Recover after occlusion, then fade': ('가림 후 복구하고 페이드', '遮挡恢复后渐退', '遮擋恢復後漸退'),
+    'Keep fixed appearance': ('고정 외형 유지', '持续保留固定外观', '持續保留固定外觀'),
+    'Fade after reappearance': ('재등장 후 페이드 시간', '重新露出后的渐退时间', '重新露出後的漸退時間'),
+    'Recovery mode helps only newly revealed pixels, then fades to current restoration over this many seconds. Continuously visible pixels keep changing. Keep the full object silhouette under a separate foreground object. The short-term history excludes this anchor; no automatic replacement of the chosen reference. Position/scale alignment cannot follow liquid deformation or rotation perfectly.': (
+        '복구 모드는 새로 드러난 픽셀에만 참조를 적용한 뒤 지정 시간에 현재 복원으로 전환합니다. 계속 보이는 픽셀은 계속 변화합니다. 앞 물체 아래 전체 윤곽을 유지하세요. 단기 이력에 앵커를 저장하지 않으며 참조를 자동 교체하지 않습니다. 위치/크기 정렬은 액체 변형이나 회전을 완벽히 추적하지 못합니다.',
+        '仅对重新露出的像素接回所选参考，然后在指定秒数内渐退到当前修复结果；始终可见的部分继续正常变化。请把遮挡物设为独立前景对象，并保留后方对象的完整轮廓。锚点不会写回短期历史，也不会自动更换参考。位置和大小对齐不能精确跟随液体内部变形或旋转。',
+        '僅對重新露出的像素接回所選參考，然後在指定秒數內漸退到目前修復結果；始終可見的部分繼續正常變化。請把遮擋物設為獨立前景物件，並保留後方物件的完整輪廓。錨點不會寫回短期歷史，也不會自動更換參考。位置和大小對齊不能精確跟隨液體內部變形或旋轉。'),
+    'Only newly revealed pixels use the reference, fading over {seconds:.1f}s; other pixels use normal restoration.': (
+        '새로 드러난 픽셀에만 참조를 사용하며 {seconds:.1f}초 동안 페이드합니다. 나머지는 일반 복원입니다.',
+        '仅重新露出的部分使用参考，并在 {seconds:.1f} 秒内渐退；其他部分正常修复。',
+        '僅重新露出的部分使用參考，並在 {seconds:.1f} 秒內漸退；其他部分正常修復。'),
     'Objects': ('물체', '对象', '物件'),
     'Keyframes': ('키프레임', '关键帧', '關鍵影格'),
     'Detect': ('탐지', '检测', '偵測'),

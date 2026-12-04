@@ -19,13 +19,18 @@ MAX_BYTES = 6 * 2**20
 
 
 def validate(anchor, frames):
-    if not isinstance(anchor,dict) or set(anchor)!={"version","frame","pose","png","strength","enabled"}:
+    required={"version","frame","pose","png","strength","enabled"}
+    if not isinstance(anchor,dict) or not required<=set(anchor) or set(anchor)-required-{'mode','fade_s'}:
         raise ValueError("Invalid appearance anchor")
     if (type(anchor['version']) is not int or anchor['version']!=1 or type(anchor['frame']) is not int
             or not 0<=anchor['frame']<frames or type(anchor['enabled']) is not bool
             or isinstance(anchor['strength'],bool) or not isinstance(anchor['strength'],(int,float))
             or not math.isfinite(anchor['strength']) or not 0<=anchor['strength']<=1):
         raise ValueError("Invalid appearance anchor settings")
+    fade=anchor.get('fade_s',1.)
+    if (anchor.get('mode','fixed') not in ('fixed','recovery') or isinstance(fade,bool)
+            or not isinstance(fade,(int,float)) or not math.isfinite(fade) or not .1<=fade<=10.):
+        raise ValueError('Invalid recovery anchor settings')
     pose=anchor['pose']
     if (not isinstance(pose,list) or len(pose)!=4 or any(isinstance(v,bool) or not isinstance(v,(int,float))
             or not math.isfinite(v) for v in pose) or not 0<=pose[0]<pose[2]<=1 or not 0<=pose[1]<pose[3]<=1):
@@ -51,7 +56,7 @@ def _pixels(anchor):
     return data
 
 
-def capture(project, object_id, frame, rendered, *, strength=.9, ownership=None):
+def capture(project, object_id, frame, rendered, *, strength=.9, ownership=None,mode='fixed',fade_s=1.):
     from kukkiri import mask_review as masks
     from kukkiri.mask_objects import frame_detections
     h,w=rendered.shape[:2]
@@ -83,6 +88,7 @@ def capture(project, object_id, frame, rendered, *, strength=.9, ownership=None)
     if not ok: raise ValueError("Could not encode appearance anchor")
     anchor={'version':1,'frame':frame,'pose':[x0/w,y0/h,x1/w,y1/h],
             'png':base64.b64encode(png).decode('ascii'),'strength':strength,'enabled':True}
+    if mode!='fixed': anchor.update(mode=mode,fade_s=fade_s)
     validate(anchor,project['frames'])
     return anchor
 
@@ -135,6 +141,8 @@ class AnchorRenderer:
         import torch
         import torch.nn.functional as F
         if anchor is None or not anchor['enabled'] or not anchor['strength']: return crop
+        recovering=anchor.get('mode')=='recovery'
+        if recovering and anchor.get('_recovery') is None: return crop
         data=self._data(anchor,crop.device)
         x0,y0,x1,y1=rect; bx0,by0,bx1,by1=box
         ah,aw=data.shape[-2:]
@@ -149,12 +157,19 @@ class AnchorRenderer:
         # Shape/pose changes can be inspected by the user; shrinking alone does
         # not weaken a frozen reference. Unknown anchor pixels stay generated.
         weight=anchor['strength']*warped[3:4]*alpha[:1]*inside
+        if recovering:
+            from kukkiri.anchor_recovery import unpack
+            envelope=torch.from_numpy(unpack(anchor['_recovery'])).to(device=crop.device,dtype=torch.float32)[None,None]/255
+            envelope_grid=torch.stack(((xs-bx0+.5)*2/max(1,bx1-bx0)-1,
+                                       (ys-by0+.5)*2/max(1,by1-by0)-1),-1)[None]
+            weight=weight*F.grid_sample(envelope,envelope_grid,mode='bilinear',align_corners=False,padding_mode='zeros')[0]
+            self.stats['recovery_blended_frames']=self.stats.get('recovery_blended_frames',0)+1
         colors=warped[:3]/warped[3:4].clamp_min(1e-6)
         self.stats['anchor_blended_frames']+=1
         return crop*(1-weight)+colors*weight
 
 
-def alignment(project, object_id, frame, background):
+def alignment(project, object_id, frame, background,*,recovery=None):
     """CPU editor preview uses the same warp and visible ownership as export."""
     import torch
     from kukkiri.mask_objects import frame_detections
@@ -163,6 +178,10 @@ def alignment(project, object_id, frame, background):
         if region is None or region['object_id']!=object_id: continue
         anchor=active(project,region,frame)
         if anchor is None: return output
+        if anchor.get('mode')=='recovery':
+            from kukkiri.anchor_recovery import RecoveryPlanner
+            recovery=recovery or RecoveryPlanner(project)
+            anchor=dict(anchor,_recovery=recovery.at(frame).get(object_id))
         alpha=torch.from_numpy(cv2.resize(det.mask.astype(np.float32),(w,h),interpolation=cv2.INTER_NEAREST))[None]
         crop=torch.from_numpy(output.copy()).permute(2,0,1).float()
         result=AnchorRenderer().apply(anchor,crop,alpha,(0,0,w,h),region['object_pose'])

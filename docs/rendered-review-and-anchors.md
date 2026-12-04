@@ -4,6 +4,32 @@ The mask editor can inspect a retained final composited render, overlay/edit its
 approved object's visible texture as a persistent appearance reference. Tests use generated shapes
 and deterministic CPU models. Neural/GPU visual quality still needs user evaluation.
 
+## 遮挡恢复后渐退（搅动的咖啡等动态纹理）
+
+在遮挡前选一帧满意的**已渲染结果**，选中咖啡对象，打开 **渲染 → 外观锚点**，
+点击 **保留此帧的渲染外观**，将 **锚点模式** 设为 **遮挡恢复后渐退**。
+先试外观锚点强度 50–60%、**重新露出后的渐退时间** 1.0 秒；主窗口的时序平滑可继续使用。
+新建锚点默认使用渐退模式；已有未指定模式的旧锚点保持原来的固定模式。
+
+保持咖啡对象的完整轮廓，将纸币设为另一个靠前的对象。系统从已保存的蒙版和图层判断
+哪些像素被遮挡，再在哪些帧重新露出。一直可见的部分不会被锚点覆盖；刚露出的部分
+接回所选参考，然后以平滑曲线将锚点权重降到零。每一部分分别计时，完全遮挡后重现及
+再次遮挡后重现也能重新触发。移动和缩小使用对象完整范围对齐。重新渲染才会更新缓存结果。
+
+短期历史保存未叠加锚点的平滑结果，避免参考纹理反复反馈，渐退后仍停留在液面上。
+它与当前结果和上一帧形成归一化混合；没有相邻有效历史的像素使用当前结果及锚点。
+模式不依赖时序平滑开启，关闭平滑时只有当前结果与渐退参考两路。
+
+这根据蒙版可见性判断遮挡，并非从原视频自动识别真实遮挡关系。丢失的蒙版同样按不可见
+处理；画错的前景蒙版或变化的对象轮廓可能造成误触发。保留完整对象轮廓，按需补关键帧。
+目前只对齐位置、大小，不能精确追踪液面内部变形、旋转或新视角；过强的参考仍可能产生
+短暂贴图感。没有在锚点里出现过的部分继续正常生成。
+
+渐退计时按原视频帧号和 FPS 计算，使用有界的低分辨率对象坐标网格，跳转预览、改变
+采样步长、裁剪及检查点继续时保持一致。重建计时无需读取媒体或运行模型，不增加检查点
+状态；修改渐退时间或强度可以复用输入未变的 AI 片段，但需重新合成/编码。
+原有 **持续保留固定外观** 模式仍适用于杯身图案、标签等需要长期保持的外观。
+
 ## Cup partly covered by a bill
 
 1. Give Cup and Bill separate named identities. Bring Bill to front. Keep Cup's full estimated
@@ -12,6 +38,7 @@ and deterministic CPU models. Neural/GPU visual quality still needs user evaluat
 2. Render a short review through a good pre-coverage frame. Switch **Source / 原视频** to
    **Last rendered result / 已渲染结果**, choose the snapshot, turn off mask overlays if helpful,
    and inspect Cup. Select it, then **Keep this rendered appearance / 保留此帧的渲染外观**.
+   For a continuously fixed printed texture, choose **Keep fixed appearance / 持续保留固定外观**.
 3. The anchor freezes final BGR pixels plus visible ownership from that render, even if current
    masks have since changed. Covered pixels are not approved as cup texture. The reference is
    embedded in the mask project; Save/reopen, linking fragments and Undo/Redo retain it.

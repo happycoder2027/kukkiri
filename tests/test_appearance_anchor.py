@@ -152,3 +152,129 @@ def test_temporal_checkpoint_keeps_anchor_final_pixels_and_exact_continuation(sc
     first=temporal.apply_object(('cup',0),crop,alpha,rect,rect,30,finalize=finalize)
     second=resumed.apply_object(('cup',0),crop,alpha,rect,rect,30,finalize=finalize)
     torch.testing.assert_close(first,second,rtol=0,atol=0)
+
+
+def test_recovery_anchor_leaves_visible_texture_dynamic_and_fades_after_reveal_and_shrink(scene):
+    project,cup,_,rendered=scene
+    anchor=anchors.capture(project,cup['object_id'],0,rendered,strength=1.,mode='recovery',fade_s=.5)
+    anchors.assign(project,cup['object_id'],anchor)
+    background=np.full_like(rendered,210)
+    # Nothing is frozen before coverage. The bill also stays untouched.
+    for fi in (0,1,3,5):
+        np.testing.assert_array_equal(anchors.alignment(project,cup['object_id'],fi,background),background)
+    first=anchors.alignment(project,cup['object_id'],6,background)
+    assert np.all(first[12:44,12:25]==210)
+    np.testing.assert_allclose(first[12:44,30:44],rendered[12:44,30:44],atol=1)
+    # Shrinking aligns the newly revealed half; the other half keeps changing.
+    smaller=cv2.resize(rendered[8:48,8:48],(20,20),interpolation=cv2.INTER_AREA)
+    for fi,factor in ((7,20/27),(8,7/27)):
+        result=anchors.alignment(project,cup['object_id'],fi,background)
+        assert np.all(result[23:37,52:58]==210)
+        expected=210*(1-factor)+smaller[3:17,12:18]*factor
+        np.testing.assert_allclose(result[23:37,62:68],expected,atol=2)
+    np.testing.assert_array_equal(anchors.alignment(project,cup['object_id'],9,background),background)
+
+
+def test_recovery_each_revealed_part_gets_its_own_clock_and_repeated_occlusion_retriggers(scene):
+    from kukkiri.anchor_recovery import RecoveryPlanner,unpack
+    project,cup,bill,rendered=scene
+    shape=np.zeros((64,96),bool); shape[8:48,8:48]=True
+    for fi in range(12):
+        masks.set_brush(cup,fi,shape,np.zeros_like(shape))
+        front=np.zeros_like(shape)
+        if 2<=fi<=4: front[8:48,28:48]=True
+        if 5<=fi<=6: front[8:48,38:48]=True
+        if fi==9: front[8:48,8:48]=True
+        masks.set_brush(bill,fi,front,np.zeros_like(front))
+    anchors.assign(project,cup['object_id'],anchors.capture(project,cup['object_id'],0,rendered,
+                                                         mode='recovery',fade_s=.2))
+    planner=RecoveryPlanner(project)
+    weights=unpack(planner.at(7)[cup['object_id']])
+    assert weights[64,80]==0 and weights[64,112]==255 and weights[64,20]==0
+    assert planner.at(9)[cup['object_id']] is None  # Fully covered: no cup pixels.
+    assert np.all(unpack(planner.at(10)[cup['object_id']])==255)
+
+
+def test_recovery_seek_sampling_and_source_resolution_match_sequential_weights(scene):
+    from kukkiri.anchor_recovery import RecoveryPlanner
+    project,cup,_,rendered=scene
+    anchors.assign(project,cup['object_id'],anchors.capture(project,cup['object_id'],0,rendered,
+                                                         mode='recovery',fade_s=.5))
+    full=RecoveryPlanner(project)
+    for fi in range(9): expected=full.at(fi)
+    direct=RecoveryPlanner(project)
+    assert direct.at(8)==expected
+    assert direct.at(2)==RecoveryPlanner(project).at(2)  # Backward seek resets lookback.
+    stride=RecoveryPlanner(project)
+    for fi in (0,2,4,6,8): actual=stride.at(fi)
+    assert actual==expected
+    scaled=objects.frame_detections(project,8,(128,192))
+    assert RecoveryPlanner(project).at(8,scaled,(128,192))==expected
+
+
+def test_disabled_recovery_has_no_visibility_planning_cost(scene,monkeypatch):
+    from kukkiri.anchor_recovery import RecoveryPlanner
+    project,cup,_,rendered=scene
+    anchor=anchors.capture(project,cup['object_id'],0,rendered,mode='recovery')
+    monkeypatch.setattr(objects,'frame_detections',lambda *a:pytest.fail('Disabled recovery should not evaluate masks'))
+    for update in ({'enabled':False},{'strength':0}):
+        anchors.assign(project,cup['object_id'],dict(anchor,**update))
+        planner=RecoveryPlanner(project)
+        assert not planner.parts and planner.at(8)=={}
+
+
+def test_recovery_does_not_feed_anchor_pixels_back_into_temporal_checkpoint(scene):
+    import zlib
+    from kukkiri.temporal import TemporalStabilizer
+    from kukkiri.anchor_recovery import SIDE
+    project,cup,_,rendered=scene
+    anchor=anchors.capture(project,cup['object_id'],0,rendered,strength=1.,mode='recovery')
+    anchor['_recovery']=zlib.compress(np.full((SIDE,SIDE),255,np.uint8).tobytes())
+    rect=(8,8,48,48); alpha=torch.ones(1,40,40); crop=torch.full((3,40,40),220.)
+    renderer=anchors.AnchorRenderer(); temporal=TemporalStabilizer(.9)
+    temporal.begin_frame(0,np.full_like(rendered,20))
+    output=temporal.apply_object(('cup',0),crop,alpha,rect,rect,30,short_history=True,
+                                finalize=lambda value:renderer.apply(anchor,value,alpha,rect,rect))
+    assert not torch.equal(output,crop)
+    torch.testing.assert_close(temporal.history[('object','cup',0)][2][:3],crop)
+    assert ('object-reference','cup',0) not in temporal.history
+    resumed=TemporalStabilizer(.9).load_state(temporal.export_state())
+    for stabilizer in (temporal,resumed):
+        stabilizer.begin_frame(1,np.full_like(rendered,20))
+        result=stabilizer.apply_object(('cup',0),crop,alpha,rect,rect,30,short_history=True)
+        torch.testing.assert_close(result,crop)
+
+
+def test_recovery_job_weights_keep_original_source_timing_when_cut_starts_after_reveal(scene):
+    from types import SimpleNamespace
+    project,cup,_,rendered=scene
+    anchors.assign(project,cup['object_id'],anchors.capture(project,cup['object_id'],0,rendered,
+                                                         mode='recovery',fade_s=.5))
+    class Frames:
+        fps=6.; stride=1; _low=0
+        def __init__(self,n): self.n=n
+        def iter_batches(self): yield [SimpleNamespace(shape=(64,96,3))]*self.n
+        def stop(self): pass
+    class Sink:
+        def __init__(self,n): self.pending=[0]*n; self.jobs=[]
+        def put(self,job): self.jobs.append(job)
+        def advance(self,frame): pass
+        def close(self,n): pass
+    def run(first):
+        sink=Sink(12-first); stats={'n_tracks':0,'n_detections':0,'tracks':[]}
+        masks.produce_jobs(project,Frames(12-first),sink,stats,offset_s=first/6)
+        assert 'error' not in stats
+        return {fi+first:a['_recovery'] for _,tr,_,_ in sink.jobs if tr.object_id==cup['object_id']
+                for fi,a in tr.appearance_anchors.items() if a is not None}
+    original=run(0)
+    assert run(7)=={fi:a for fi,a in original.items() if fi>=7}
+
+
+@pytest.mark.parametrize('change',[{'mode':'bad'},{'fade_s':0},{'fade_s':True},{'fade_s':float('inf')}])
+def test_recovery_options_are_validated_and_saved_portably(scene,tmp_path,change):
+    project,cup,_,rendered=scene
+    anchor=anchors.capture(project,cup['object_id'],0,rendered,mode='recovery',fade_s=.5)
+    anchors.assign(project,cup['object_id'],anchor)
+    path=tmp_path/'generated-recovery.json'; masks.save(project,path)
+    assert next(r for r in masks.load(path)['regions'] if r.get('object_id')==cup['object_id'])['appearance_anchor']==anchor
+    with pytest.raises(ValueError): anchors.validate(dict(anchor,**change),12)

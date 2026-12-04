@@ -280,7 +280,12 @@ cached review, anchors and history resets under Render; mask files and model mem
 To preserve a cup's chosen texture through partial coverage and shrinking, keep Cup and Bill as separate
 named objects, with Bill in front. Keep Cup's full estimated silhouette underneath it; foreground ownership
 clips covered pixels. On a good pre-coverage rendered frame, select Cup and click **Keep this rendered
-appearance / 保留此帧的渲染外观**. Its frozen, portable reference is applied only to currently visible
+appearance / 保留此帧的渲染外观**. For printed/static appearance choose **Keep fixed appearance**.
+For stirring/changing texture, choose **Recover after occlusion, then fade / 遮挡恢复后渐退**:
+only newly revealed pixels borrow the selected reference, then fade back to normal restoration over
+the configured time (default 1 second). Continuously visible pixels keep changing; the anchor is not
+fed back into short-term history. New anchors default to recovery mode; old anchors retain fixed mode.
+Its frozen, portable reference is applied only to currently visible
 owned pixels and is downsampled when Cup becomes smaller. **Show anchor alignment / 预览锚点对齐**
 previews the current alignment; motion keys correct position/size. Strength defaults to 90%; this works
 even with temporal smoothing off. Disable/remove it or replace it from another rendered frame as needed.

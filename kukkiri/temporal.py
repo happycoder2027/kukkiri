@@ -308,7 +308,7 @@ class TemporalStabilizer:
         else:
             self.stats["history_drops"] += 1
 
-    def apply_object(self, identity, crop, alpha, rect, object_box, max_gap, *, finalize=None):
+    def apply_object(self, identity, crop, alpha, rect, object_box, max_gap, *, finalize=None,short_history=False):
         """User-confirmed identity survives detector split/merge and hidden gaps.
 
         User-defined object extents align translation/scale without following
@@ -316,15 +316,19 @@ class TemporalStabilizer:
         a reappearing object without painting invisible frames. Rotation and
         deformation may need lower weights/new masks; this is an appearance
         prior, not an amodal reconstruction or a learned identity model.
+
+        short_history keeps only the adjacent unanchored result. Its finalizer
+        runs after history storage, so a fading long-term prior cannot feed
+        itself back into subsequent short-term frames.
         """
         import torch
         try:
-            return self._apply_object(identity,crop,alpha,rect,object_box,max_gap,finalize=finalize)
+            return self._apply_object(identity,crop,alpha,rect,object_box,max_gap,finalize=finalize,short_history=short_history)
         except (torch.OutOfMemoryError,cv2.error) as error:
             self._disable(error)
             return crop
 
-    def _apply_object(self,identity,crop,alpha,rect,box,max_gap,*,finalize=None):
+    def _apply_object(self,identity,crop,alpha,rect,box,max_gap,*,finalize=None,short_history=False):
         import torch
         import torch.nn.functional as F
         if not self.strength: return finalize(crop) if finalize is not None else crop
@@ -333,6 +337,9 @@ class TemporalStabilizer:
         previous=self.history.get(key)
         old_box=self.object_boxes.get(key)
         anchor=self.history.get(reference)
+        if short_history:
+            anchor=None
+            if previous is not None and previous[0]!=self.fi-1: previous=None
         if anchor is not None and (previous is None or self.fi-previous[0]>1
                                    or self.object_areas.get(key,0)<.75*self.object_areas.get(reference,0)):
             previous=anchor
@@ -368,17 +375,17 @@ class TemporalStabilizer:
                 actual=float(((weight*(alpha[:1]>.1)).sum()/support).item())
                 self.stats["object_weight_sum"]=round(self.stats.get("object_weight_sum",0.)+actual,5)
                 self.stats["object_mean_weight"]=round(self.stats["object_weight_sum"]/self.stats["object_blended_frames"],5)
-        if finalize is not None: result=finalize(result)
+        if finalize is not None and not short_history: result=finalize(result)
         self._store(key,result,alpha,rect)
         if key in self.history:
             self.object_limits[key]=max(1,max_gap)
             self.object_boxes[key]=tuple(box)
             area=float(alpha[:1].sum().item())
             self.object_areas[key]=area
-            if reference not in self.history or area>=.9*self.object_areas.get(reference,0):
+            if not short_history and (reference not in self.history or area>=.9*self.object_areas.get(reference,0)):
                 self._store(reference,result,alpha,rect)
                 if reference in self.history:
                     self.object_limits[reference]=max(1,max_gap)
                     self.object_boxes[reference]=tuple(box)
                     self.object_areas[reference]=area
-        return result
+        return finalize(result) if finalize is not None and short_history else result

@@ -882,6 +882,7 @@ class MaskReviewDialog(QDialog):
         self.export_temporal_smoothing=temporal_smoothing
         self.preview_runs=[]; self.preview_pixels=None; self.preview_source_frame=None
         self.preview_project_digest=None; self.preview_loaded_key=None
+        self.anchor_recovery_preview=None
         self.preview_timer=QTimer(self); self.preview_timer.setInterval(750)
         self.preview_timer.timeout.connect(self._poll_render)
         self.render_follow_timer=QTimer(self)
@@ -1115,6 +1116,15 @@ class MaskReviewDialog(QDialog):
         self.anchor_enabled.toggled.connect(self._anchor_changed)
         self.anchor_strength=QSpinBox(); self.anchor_strength.setRange(0,100); self.anchor_strength.setSuffix('%')
         self.anchor_strength.setValue(90); self.anchor_strength.valueChanged.connect(self._anchor_changed)
+        self.anchor_mode=QComboBox()
+        self.anchor_mode.addItem(tr('Recover after occlusion, then fade'),'recovery')
+        self.anchor_mode.addItem(tr('Keep fixed appearance'),'fixed')
+        self.anchor_mode.currentIndexChanged.connect(self._anchor_changed)
+        self.anchor_fade=QDoubleSpinBox(); self.anchor_fade.setRange(.1,10.)
+        self.anchor_fade.setDecimals(1); self.anchor_fade.setSingleStep(.1); self.anchor_fade.setSuffix(' s')
+        self.anchor_fade.setValue(1.); self.anchor_fade.valueChanged.connect(self._anchor_changed)
+        _help_on(tr('Recovery mode helps only newly revealed pixels, then fades to current restoration over this many seconds. Continuously visible pixels keep changing. Keep the full object silhouette under a separate foreground object. The short-term history excludes this anchor; no automatic replacement of the chosen reference. Position/scale alignment cannot follow liquid deformation or rotation perfectly.'),
+                 self.anchor_mode,self.anchor_fade,self.anchor_strength)
         self.anchor_remove=QPushButton(tr('Remove appearance anchor'))
         self.anchor_remove.clicked.connect(self._remove_anchor)
         self.anchor_align=QCheckBox(tr('Show anchor alignment'))
@@ -1141,7 +1151,8 @@ class MaskReviewDialog(QDialog):
         self.history_group=form_group('Restoration history',[
             ('',self.object_history_start),('',self.object_history_remove),('',self.object_history_label)])
         self.anchor_group=form_group('Appearance anchor',[
-            ('',self.anchor_set),('',self.anchor_enabled),('Anchor strength',self.anchor_strength),
+            ('',self.anchor_set),('',self.anchor_enabled),('Anchor mode',self.anchor_mode),
+            ('Anchor strength',self.anchor_strength),('Fade after reappearance',self.anchor_fade),
             ('',self.anchor_align),('',self.anchor_remove),('',self.anchor_info)])
         self.region_range_group=form_group('Selected region period',[
             ('Start frame',self.start),('End frame',self.end),('',delete)])
@@ -1483,10 +1494,13 @@ class MaskReviewDialog(QDialog):
         region=self._object_region()
         if self.anchor_align.isChecked() and region is not None:
             from kukkiri.appearance_anchor import alignment
+            if self.anchor_recovery_preview is None:
+                from kukkiri.anchor_recovery import RecoveryPlanner
+                self.anchor_recovery_preview=RecoveryPlanner(self.project)
             background=self.canvas.display_frame if self.canvas.display_frame is not None else self.frame
             h,w=background.shape[:2]; scale=min(1.,1024/max(h,w))
             background=cv2.resize(background,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_AREA)
-            self.canvas.display_frame=alignment(self.project,region['object_id'],self.fi,background)
+            self.canvas.display_frame=alignment(self.project,region['object_id'],self.fi,background,recovery=self.anchor_recovery_preview)
         self._anchor_details(); self.canvas.update()
 
     def _anchor_details(self):
@@ -1495,16 +1509,22 @@ class MaskReviewDialog(QDialog):
         ready=region is not None and not self._busy()
         self.anchor_set.setEnabled(ready and self.preview_view.currentData()=='rendered' and not self.anchor_align.isChecked()
                                    and self.preview_pixels is not None and self.preview_source_frame==self.fi)
-        self.anchor_enabled.blockSignals(True); self.anchor_strength.blockSignals(True)
+        for field in (self.anchor_enabled,self.anchor_strength,self.anchor_mode,self.anchor_fade): field.blockSignals(True)
         self.anchor_enabled.setChecked(bool(anchor and anchor['enabled']))
         self.anchor_strength.setValue(round(anchor['strength']*100) if anchor else 90)
-        self.anchor_enabled.blockSignals(False); self.anchor_strength.blockSignals(False)
+        self.anchor_mode.setCurrentIndex(self.anchor_mode.findData(anchor.get('mode','fixed') if anchor else 'recovery'))
+        self.anchor_fade.setValue(anchor.get('fade_s',1.) if anchor else 1.)
+        for field in (self.anchor_enabled,self.anchor_strength,self.anchor_mode,self.anchor_fade): field.blockSignals(False)
         for field in (self.anchor_enabled,self.anchor_strength,self.anchor_remove,self.anchor_align):
             field.setEnabled(ready and anchor is not None)
+        self.anchor_mode.setEnabled(ready and anchor is not None)
+        self.anchor_fade.setEnabled(ready and anchor is not None and self.anchor_mode.currentData()=='recovery')
         if anchor:
             from kukkiri.appearance_anchor import active
             suffix=tr('Active here') if active(self.project,region,self.fi) else tr('Inactive here: disabled, before anchor, or after history reset / scene cut')
             self.anchor_info.setText(tr('Anchor: source frame {frame} · {state}',frame=anchor['frame'],state=suffix))
+            if anchor.get('mode')=='recovery':
+                self.anchor_info.setText(self.anchor_info.text()+'\n'+tr('Only newly revealed pixels use the reference, fading over {seconds:.1f}s; other pixels use normal restoration.',seconds=anchor['fade_s']))
         else: self.anchor_info.setText(tr('No appearance anchor. Choose a good rendered frame and a named object.'))
 
     def _set_anchor(self):
@@ -1518,7 +1538,8 @@ class MaskReviewDialog(QDialog):
             self.status.setText(tr('This render has no saved visible mask for the selected object. Render it as a named object first.')); return
         try:
             anchor=appearance_anchor.capture(self.project,region['object_id'],self.fi,self.preview_pixels,
-                                             strength=self.anchor_strength.value()/100,ownership=ownership)
+                                             strength=self.anchor_strength.value()/100,ownership=ownership,
+                                             mode=self.anchor_mode.currentData(),fade_s=self.anchor_fade.value())
         except (ValueError,KeyError,cv2.error) as error:
             self.status.setText(str(error)); return
         self._remember(); appearance_anchor.assign(self.project,region['object_id'],anchor)
@@ -1529,7 +1550,8 @@ class MaskReviewDialog(QDialog):
         region=self._object_region()
         if region is None or not region.get('appearance_anchor'): return
         from kukkiri.appearance_anchor import assign
-        anchor=dict(region['appearance_anchor'],enabled=self.anchor_enabled.isChecked(),strength=self.anchor_strength.value()/100)
+        anchor=dict(region['appearance_anchor'],enabled=self.anchor_enabled.isChecked(),strength=self.anchor_strength.value()/100,
+                    mode=self.anchor_mode.currentData(),fade_s=self.anchor_fade.value())
         if anchor==region['appearance_anchor']: return
         self.canvas.finish_stroke(); self._remember(); assign(self.project,region['object_id'],anchor)
         self.dirty=True; self._refresh()
@@ -2311,6 +2333,7 @@ class MaskReviewDialog(QDialog):
 
     def _remember(self):
         self.preview_project_digest=None
+        self.anchor_recovery_preview=None
         self._queue_cache_timeline()
         self.undo_stack.append(self._snapshot())
         self.undo_stack = self.undo_stack[-30:]
@@ -2320,6 +2343,7 @@ class MaskReviewDialog(QDialog):
 
     def _restore_snapshot(self, project):
         self.preview_project_digest=None
+        self.anchor_recovery_preview=None
         self.project, self.dirty = project, True
         self._queue_cache_timeline()
         self.last_edit = None
@@ -3078,6 +3102,7 @@ class MaskReviewDialog(QDialog):
             project=run_project_io(self,load_project,"Loading mask project…")
             self.project, self.project_path, self.current_id = project, Path(path), None
             self.preview_project_digest=None
+            self.anchor_recovery_preview=None
             self._preview_digest_initialized=False
             backend=project.get("detector",{}).get("backend","rfdetr")
             index=self.detector_controls.backend.findData(backend)

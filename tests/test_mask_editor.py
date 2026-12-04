@@ -1986,6 +1986,15 @@ def test_rendered_preview_anchor_selection_undo_and_save_use_snapshot_ownership(
     d.anchor_set.click()
     anchor=obj['appearance_anchor']
     assert anchor['frame']==0 and anchor['strength']==.9
+    assert anchor['mode']=='recovery' and anchor['fade_s']==1.
+    assert d.anchor_fade.isEnabled()
+    d.anchor_fade.setValue(.5)
+    assert obj['appearance_anchor']['fade_s']==.5
+    d.anchor_mode.setCurrentIndex(d.anchor_mode.findData('fixed'))
+    assert obj['appearance_anchor']['mode']=='fixed' and not d.anchor_fade.isEnabled()
+    d._undo()
+    obj=next(r for r in d.project['regions'] if r.get('object_id')==obj['object_id'])
+    assert obj['appearance_anchor']['mode']=='recovery' and d.anchor_fade.isEnabled()
     d.anchor_strength.setValue(100)
     assert obj['appearance_anchor']['strength']==1
     d.anchor_align.setChecked(True)
