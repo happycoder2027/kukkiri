@@ -1,0 +1,422 @@
+{
+  "generated_only": true,
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "source": "generated-detection-stress-1080p60.mp4",
+  "width": 1920,
+  "height": 1080,
+  "frames": 240,
+  "threshold": 0.05,
+  "repeats": 3,
+  "backend": "lada-v4-fast",
+  "results": [
+    {
+      "prefetch": false,
+      "requested_batch": 16,
+      "effective_batch": 16,
+      "seconds": 1.0223546000000283,
+      "fps": 234.7522082846728,
+      "timing": {
+        "batch_size": 16,
+        "batches": 15,
+        "decode_s": 0.4144673999998645,
+        "cuts_s": 0.1601735000000417,
+        "inference_s": 0.3808580000000461,
+        "first_batch_s": 0.0403903999999784,
+        "tracking_s": 0.04409989999993513,
+        "prefetch": false,
+        "decode_wait_s": 0.41449769999991304,
+        "frames": 240,
+        "finalize_s": 0.001964900000018588
+      },
+      "torch_peak_allocated_gib": 0.24961137771606445,
+      "torch_peak_reserved_gib": 0.341796875,
+      "regions": 4,
+      "mask_samples": 19,
+      "telemetry": {
+        "samples": 30,
+        "gpu_util_mean_percent": 18.2,
+        "gpu_util_max_percent": 27,
+        "card_peak_gib": 2.7009201049804688
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "runs": [
+        {
+          "seconds": 1.0223546000000283,
+          "fps": 234.7522082846728,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.4144673999998645,
+            "cuts_s": 0.1601735000000417,
+            "inference_s": 0.3808580000000461,
+            "first_batch_s": 0.0403903999999784,
+            "tracking_s": 0.04409989999993513,
+            "prefetch": false,
+            "decode_wait_s": 0.41449769999991304,
+            "frames": 240,
+            "finalize_s": 0.001964900000018588
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 1.0389319000000228,
+          "fps": 231.0064788654528,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.41821920000001,
+            "cuts_s": 0.15984829999985095,
+            "inference_s": 0.3859759000000622,
+            "first_batch_s": 0.036859499999991385,
+            "tracking_s": 0.052009700000098746,
+            "prefetch": false,
+            "decode_wait_s": 0.4182514999999398,
+            "frames": 240,
+            "finalize_s": 0.0019335000000069158
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 1.0171416000000022,
+          "fps": 235.95534780997994,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.4136211999997954,
+            "cuts_s": 0.15535959999976967,
+            "inference_s": 0.3820163000000889,
+            "first_batch_s": 0.0383539999999698,
+            "tracking_s": 0.04409400000002961,
+            "prefetch": false,
+            "decode_wait_s": 0.41365139999993517,
+            "frames": 240,
+            "finalize_s": 0.0019138999999768203
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        }
+      ]
+    },
+    {
+      "prefetch": true,
+      "requested_batch": 16,
+      "effective_batch": 16,
+      "seconds": 0.7717625999999882,
+      "fps": 310.97645830466996,
+      "timing": {
+        "batch_size": 16,
+        "batches": 15,
+        "decode_s": 0.4928849000000355,
+        "cuts_s": 0.18546529999986205,
+        "inference_s": 0.4707364999999868,
+        "first_batch_s": 0.046294799999998304,
+        "tracking_s": 0.04607249999992291,
+        "prefetch": true,
+        "decode_wait_s": 0.044801499999948646,
+        "frames": 240,
+        "finalize_s": 0.002136500000005981
+      },
+      "torch_peak_allocated_gib": 0.24961137771606445,
+      "torch_peak_reserved_gib": 0.341796875,
+      "regions": 4,
+      "mask_samples": 19,
+      "telemetry": {
+        "samples": 22,
+        "gpu_util_mean_percent": 26.318181818181817,
+        "gpu_util_max_percent": 36,
+        "card_peak_gib": 2.7213668823242188
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "runs": [
+        {
+          "seconds": 0.7717625999999882,
+          "fps": 310.97645830466996,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.4928849000000355,
+            "cuts_s": 0.18546529999986205,
+            "inference_s": 0.4707364999999868,
+            "first_batch_s": 0.046294799999998304,
+            "tracking_s": 0.04607249999992291,
+            "prefetch": true,
+            "decode_wait_s": 0.044801499999948646,
+            "frames": 240,
+            "finalize_s": 0.002136500000005981
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7658184999999662,
+          "fps": 313.39018318310485,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.4905142999999157,
+            "cuts_s": 0.17972240000000284,
+            "inference_s": 0.47087930000009237,
+            "first_batch_s": 0.04454769999995278,
+            "tracking_s": 0.048024199999986195,
+            "prefetch": true,
+            "decode_wait_s": 0.04370570000008911,
+            "frames": 240,
+            "finalize_s": 0.0019064999999613974
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7727112000000034,
+          "fps": 310.5946956637861,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.49769739999987905,
+            "cuts_s": 0.18167189999996936,
+            "inference_s": 0.476770199999919,
+            "first_batch_s": 0.043825800000036,
+            "tracking_s": 0.04618670000002112,
+            "prefetch": true,
+            "decode_wait_s": 0.04412950000005367,
+            "frames": 240,
+            "finalize_s": 0.001899799999989682
+          },
+          "torch_peak_allocated_gib": 0.24961137771606445,
+          "torch_peak_reserved_gib": 0.341796875,
+          "regions": 4,
+          "mask_samples": 19
+        }
+      ]
+    },
+    {
+      "prefetch": true,
+      "requested_batch": 32,
+      "effective_batch": 32,
+      "seconds": 0.7442465999999968,
+      "fps": 322.4737607131844,
+      "timing": {
+        "batch_size": 32,
+        "batches": 8,
+        "decode_s": 0.49848349999996344,
+        "cuts_s": 0.18062699999984488,
+        "inference_s": 0.42381309999990435,
+        "first_batch_s": 0.06778989999997975,
+        "tracking_s": 0.044801799999902414,
+        "prefetch": true,
+        "decode_wait_s": 0.07114729999989322,
+        "frames": 240,
+        "finalize_s": 0.0019196000000079039
+      },
+      "torch_peak_allocated_gib": 0.44713258743286133,
+      "torch_peak_reserved_gib": 0.80859375,
+      "regions": 4,
+      "mask_samples": 19,
+      "telemetry": {
+        "samples": 22,
+        "gpu_util_mean_percent": 26,
+        "gpu_util_max_percent": 38,
+        "card_peak_gib": 3.1881637573242188
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 1,
+        "minimum_mask_iou": 0.9973890339425587,
+        "exact_boxes_and_masks": false,
+        "detections": 19
+      },
+      "runs": [
+        {
+          "seconds": 0.7545177999999737,
+          "fps": 318.08394712491656,
+          "timing": {
+            "batch_size": 32,
+            "batches": 8,
+            "decode_s": 0.48720220000006975,
+            "cuts_s": 0.19040270000004966,
+            "inference_s": 0.4242686000000049,
+            "first_batch_s": 0.0688686999999959,
+            "tracking_s": 0.04530990000006341,
+            "prefetch": true,
+            "decode_wait_s": 0.07083999999991875,
+            "frames": 240,
+            "finalize_s": 0.0019047999999770582
+          },
+          "torch_peak_allocated_gib": 0.44713258743286133,
+          "torch_peak_reserved_gib": 0.80859375,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7442465999999968,
+          "fps": 322.4737607131844,
+          "timing": {
+            "batch_size": 32,
+            "batches": 8,
+            "decode_s": 0.49848349999996344,
+            "cuts_s": 0.18062699999984488,
+            "inference_s": 0.42381309999990435,
+            "first_batch_s": 0.06778989999997975,
+            "tracking_s": 0.044801799999902414,
+            "prefetch": true,
+            "decode_wait_s": 0.07114729999989322,
+            "frames": 240,
+            "finalize_s": 0.0019196000000079039
+          },
+          "torch_peak_allocated_gib": 0.44713258743286133,
+          "torch_peak_reserved_gib": 0.80859375,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7398074999999835,
+          "fps": 324.40871442909855,
+          "timing": {
+            "batch_size": 32,
+            "batches": 8,
+            "decode_s": 0.49337339999999585,
+            "cuts_s": 0.1781917000000135,
+            "inference_s": 0.42027960000001485,
+            "first_batch_s": 0.06957310000001371,
+            "tracking_s": 0.04521540000001778,
+            "prefetch": true,
+            "decode_wait_s": 0.07262809999997444,
+            "frames": 240,
+            "finalize_s": 0.0019010999999977685
+          },
+          "torch_peak_allocated_gib": 0.44713258743286133,
+          "torch_peak_reserved_gib": 0.80859375,
+          "regions": 4,
+          "mask_samples": 19
+        }
+      ]
+    },
+    {
+      "prefetch": true,
+      "requested_batch": 64,
+      "effective_batch": 64,
+      "seconds": 0.7726912999999627,
+      "fps": 310.60269476311123,
+      "timing": {
+        "batch_size": 64,
+        "batches": 4,
+        "decode_s": 0.4869162000001097,
+        "cuts_s": 0.16778759999999693,
+        "inference_s": 0.40737930000000233,
+        "first_batch_s": 0.12553950000000214,
+        "tracking_s": 0.04604440000002796,
+        "prefetch": true,
+        "decode_wait_s": 0.1266781000000492,
+        "frames": 240,
+        "finalize_s": 0.0020809999999755746
+      },
+      "torch_peak_allocated_gib": 0.8398079872131348,
+      "torch_peak_reserved_gib": 1.240234375,
+      "regions": 4,
+      "mask_samples": 19,
+      "telemetry": {
+        "samples": 22,
+        "gpu_util_mean_percent": 24.818181818181817,
+        "gpu_util_max_percent": 36,
+        "card_peak_gib": 3.6190719604492188
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 1,
+        "minimum_mask_iou": 0.9967532192297585,
+        "exact_boxes_and_masks": false,
+        "detections": 19
+      },
+      "runs": [
+        {
+          "seconds": 0.7873888999999963,
+          "fps": 304.80490644458047,
+          "timing": {
+            "batch_size": 64,
+            "batches": 4,
+            "decode_s": 0.46197309999996605,
+            "cuts_s": 0.1698321999999166,
+            "inference_s": 0.4279434999999694,
+            "first_batch_s": 0.11875919999999951,
+            "tracking_s": 0.04434469999995372,
+            "prefetch": true,
+            "decode_wait_s": 0.11712540000002036,
+            "frames": 240,
+            "finalize_s": 0.002127599999994345
+          },
+          "torch_peak_allocated_gib": 0.8391079902648926,
+          "torch_peak_reserved_gib": 1.240234375,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7721501999999987,
+          "fps": 310.82035593593116,
+          "timing": {
+            "batch_size": 64,
+            "batches": 4,
+            "decode_s": 0.4851600000000076,
+            "cuts_s": 0.16800690000002305,
+            "inference_s": 0.40299139999996214,
+            "first_batch_s": 0.12274809999996705,
+            "tracking_s": 0.045265099999937775,
+            "prefetch": true,
+            "decode_wait_s": 0.12894170000004124,
+            "frames": 240,
+            "finalize_s": 0.0020946000000208187
+          },
+          "torch_peak_allocated_gib": 0.8398079872131348,
+          "torch_peak_reserved_gib": 1.240234375,
+          "regions": 4,
+          "mask_samples": 19
+        },
+        {
+          "seconds": 0.7726912999999627,
+          "fps": 310.60269476311123,
+          "timing": {
+            "batch_size": 64,
+            "batches": 4,
+            "decode_s": 0.4869162000001097,
+            "cuts_s": 0.16778759999999693,
+            "inference_s": 0.40737930000000233,
+            "first_batch_s": 0.12553950000000214,
+            "tracking_s": 0.04604440000002796,
+            "prefetch": true,
+            "decode_wait_s": 0.1266781000000492,
+            "frames": 240,
+            "finalize_s": 0.0020809999999755746
+          },
+          "torch_peak_allocated_gib": 0.8398079872131348,
+          "torch_peak_reserved_gib": 1.240234375,
+          "regions": 4,
+          "mask_samples": 19
+        }
+      ]
+    }
+  ],
+  "note": "Warmed complete detection scans, including decoding, scene cuts, tracking, compression and finalization. NVML utilization is sampled and time-windowed; stage times overlap."
+}
