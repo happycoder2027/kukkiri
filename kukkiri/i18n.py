@@ -362,10 +362,10 @@ _STRINGS = {
     "New region": ("새 영역", "新区域", "新區域"),
     "Save recovery checkpoints": ("복구 체크포인트 저장", "保存恢复检查点", "儲存復原檢查點"),
     "Recovery interval": ("복구 저장 간격", "恢复保存间隔", "復原儲存間隔"),
-    "Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Recovery files are stored beside the source video and survive Clear render cache.": (
+    "Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Restoration recovery files are stored beside the source video and kept when clearing caches.": (
         "원본, 마스크, 설정이 일치하는 중단 작업을 자동으로 이어갑니다. AI 클립 캐시를 사용하는 검토된 평면 영상만 지원하며 자동 탐지, 분할 작업, 단계별 LTX는 제외됩니다. 복구 파일은 원본 영상 옆에 저장되며 캐시 지우기로 삭제되지 않습니다.",
-        "源文件、蒙版和设置一致时自动继续中断的任务。适用于启用 AI 片段缓存、使用已检查蒙版的普通视频；不支持自动检测、分段任务及分阶段 LTX。恢复文件保存在源视频旁，清空修复缓存时会保留。",
-        "來源檔案、遮罩與設定一致時自動繼續中斷的工作。適用於啟用 AI 片段快取、使用已檢查遮罩的一般影片；不支援自動偵測、分段工作及分階段 LTX。復原檔案儲存在來源影片旁，清除修復快取時會保留。"),
+        "源文件、蒙版和设置一致时自动继续中断的任务。适用于启用 AI 片段缓存、使用已检查蒙版的普通视频；不支持自动检测、分段任务及分阶段 LTX。修复任务的恢复文件保存在源视频旁，清空缓存时会保留。",
+        "來源檔案、遮罩與設定一致時自動繼續中斷的工作。適用於啟用 AI 片段快取、使用已檢查遮罩的一般影片；不支援自動偵測、分段工作及分階段 LTX。修復工作的復原檔案儲存在來源影片旁，清除快取時會保留。"),
     "Save recovery progress at safe frame boundaries near this interval.": (
         "이 처리 시간 간격에 가까운 안전한 프레임 경계에서 복구 진행 상황을 저장합니다.",
         "按此处理时间间隔，在安全的帧边界附近保存恢复进度。",
@@ -463,9 +463,17 @@ _STRINGS = {
         "已將 {count} 條偵測軌跡關聯至「{name}」，合為一個可編輯物件；本時段內的獨立來源列已移除。缺失 / 隱藏影格仍為空，可復原。"),
     "Reuse restored AI clips": ("복원된 AI 클립 재사용", "复用已修复的 AI 片段", "重用已修復的 AI 片段"),
     "Render cache budget": ("복원 캐시 용량", "修复缓存容量", "修復快取容量"),
-    "Clear render cache": ("복원 캐시 지우기", "清空修复缓存", "清除修復快取"),
-    "Clearing render cache…": ("복원 캐시 지우는 중…", "正在清空修复缓存…", "正在清除修復快取…"),
-    "Render cache cleared.": ("복원 캐시를 지웠습니다.", "修复缓存已清空。", "修復快取已清除。"),
+    "Clear render and detection caches": ("복원 및 탐지 캐시 지우기", "清空修复与检测缓存", "清除修復與偵測快取"),
+    "Clearing render and detection caches…": ("복원 및 탐지 캐시 지우는 중…", "正在清空修复与检测缓存…", "正在清除修復與偵測快取…"),
+    "Render and detection caches cleared.": ("복원 및 탐지 캐시를 지웠습니다.", "修复与检测缓存已清空。", "修復與偵測快取已清除。"),
+    "Clear cached AI clips and detection progress for selected videos. Detection will recompute cleared progress. Saved masks and exported videos are kept.": (
+        "선택한 영상의 AI 클립 캐시와 탐지 진행 기록을 지웁니다. 지운 구간은 다시 탐지됩니다. 저장한 마스크와 내보낸 영상은 유지됩니다.",
+        "清空所选视频的 AI 片段缓存和检测续扫记录。再次检测时会重新计算已清空的进度。已保存的蒙版和导出视频会保留。",
+        "清除所選影片的 AI 片段快取和偵測續掃記錄。再次偵測時會重新計算已清除的進度。已儲存的遮罩和匯出影片會保留。"),
+    "Some caches could not be cleared. Finish any active scans and check folder permissions, then try again.": (
+        "일부 캐시를 지울 수 없습니다. 실행 중인 탐지를 끝내고 폴더 권한을 확인한 후 다시 시도하세요.",
+        "部分缓存未能清空。请等正在运行的检测结束，检查文件夹权限后重试。",
+        "部分快取未能清除。請等正在執行的偵測結束，檢查資料夾權限後重試。"),
     "Reuse unchanged AI results after editing masks. Blending is replayed in order to preserve temporal history. Cached clips use the selected disk budget.": (
         "마스크 편집 후 바뀌지 않은 AI 결과를 재사용합니다. 시간 이력을 유지하도록 혼합을 순서대로 다시 수행합니다. 선택한 디스크 용량을 사용합니다.",
         "编辑蒙版后复用未改变的 AI 结果。按顺序重新混合以保持时序历史。缓存片段使用所设磁盘容量。",

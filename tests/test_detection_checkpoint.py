@@ -52,6 +52,27 @@ def test_changed_confidence_invalidates_checkpoint(video,tmp_path):
     assert changed.frames==12 and len(list(root.glob('*.sqlite3')))==2
 
 
+def test_clear_source_cache_skips_active_journal_and_removes_idle_database_and_sidecars(tmp_path):
+    source=tmp_path/'generated-identity.mp4'
+    source.write_bytes(b'Generated identity only')
+    root=checkpoint.default_dir(source)
+    project=masks.new_project(source,96,64,6.,12)
+    journal=checkpoint.Journal(root,project,Detector(),0,12,gap=6,threshold=.2,
+                               separate_instances=False,object_slots=0)
+    idle=root/('detection-'+'f'*64+'.sqlite3')
+    managed=[idle]+[idle.with_name(idle.name+suffix) for suffix in ('-wal','-shm','-journal')]
+    unrelated=root/'keep.txt'
+    try:
+        for path in [*managed,unrelated]: path.write_bytes(b'Generated checkpoint fixture')
+        assert not checkpoint.clear_source_cache(source)
+        assert journal.path.is_file() and all(not path.exists() for path in managed)
+        assert unrelated.is_file() and source.is_file()
+    finally:
+        journal.close()
+    assert checkpoint.clear_source_cache(source)
+    assert not journal.path.exists() and unrelated.is_file()
+
+
 def test_fixed_slots_keep_identity_across_resume_boundary(video,tmp_path):
     root=tmp_path/'progress'
     with pytest.raises(RuntimeError): masks.scan(video,Detector(fail=3),checkpoint_dir=root,object_slots=2)

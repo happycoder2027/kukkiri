@@ -6,12 +6,13 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import struct
 import time
 import zlib
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 # Raw detections/cuts retain the semantics of the last source-hash namespace.
 # Performance-only edits must not discard an interrupted scan. Bump this value
@@ -79,6 +80,47 @@ def default_dir(source):
     return source.with_name(source.name+'.kukkiri-cache')/'detection-progress-v1'
 
 
+def _journal_root(root):
+    root = Path(root).absolute()
+    if os.name == 'nt' and not str(root).startswith('\\\\?\\'):
+        value = str(root)
+        root = Path('\\\\?\\UNC\\' + value[2:] if value.startswith('\\\\') else '\\\\?\\' + value)
+    return root
+
+
+_JOURNAL_FILE = re.compile(r'(detection-[0-9a-f]{64}\.sqlite3)(?:-wal|-shm|-journal)?')
+
+
+def clear_source_cache(source):
+    """Clear managed, idle journals for one source. Return False if incomplete."""
+    root = _journal_root(default_dir(source))
+    for folder in (root, root.parent):
+        if folder.is_symlink() or getattr(folder, 'is_junction', lambda: False)():
+            return False
+    try:
+        names = sorted({match[1] for path in root.iterdir() if (match := _JOURNAL_FILE.fullmatch(path.name))})
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+    complete = True
+    for name in names:
+        lock_path = root / (name + '.lock')
+        files = [root / (name + suffix) for suffix in ('', '-wal', '-shm', '-journal')]
+        if lock_path.is_symlink() or any(path.is_symlink() for path in files):
+            complete = False
+            continue
+        try:
+            # Match the worker's lock, including its long-path prefix on Windows.
+            with FileLock(str(lock_path), timeout=0):
+                for path in files:
+                    path.unlink(missing_ok=True)
+        except (OSError, Timeout):
+            complete = False
+    return complete
+
+
 class Journal:
     def __init__(self,root,project,detector,first,stop,*,gap,threshold,separate_instances,object_slots,restart=False,decoder='opencv'):
         weights=Path(detector.weights)
@@ -89,9 +131,7 @@ class Journal:
             gap=gap,threshold=threshold,separate_instances=separate_instances,object_slots=object_slots,decoder=decoder,code=RAW_REVISION)
         namespace.update(device=str(getattr(detector,'device','cpu')),batch=getattr(detector,'review_batch_size',4),trt=getattr(detector,'trt',False))
         key=hashlib.sha256(json.dumps(namespace,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        root=Path(root).absolute()
-        if os.name=='nt' and not str(root).startswith('\\\\?\\'):
-            value=str(root);root=Path('\\\\?\\UNC\\'+value[2:] if value.startswith('\\\\') else '\\\\?\\'+value)
+        root=_journal_root(root)
         root.mkdir(parents=True,exist_ok=True)
         self.path=root/f'detection-{key}.sqlite3';self.first=first;self.stop=stop
         self.lock=FileLock(str(self.path)+'.lock',timeout=2);self.lock.acquire()

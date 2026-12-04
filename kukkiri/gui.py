@@ -524,8 +524,8 @@ class MainWindow(QMainWindow):
         self.render_cache.toggled.connect(lambda on:(self.settings.setValue("render_cache","true" if on else "false"),self._restore_cache_controls()))
         self.render_cache_gb.valueChanged.connect(lambda value:self.settings.setValue("render_cache_gb",value))
         self.clear_render_cache=QPushButton()
-        self._t(self.clear_render_cache.setText,"Clear render cache")
-        self._t(self.clear_render_cache.setToolTip,"Delete cached AI clips for selected videos. Saved masks and exported videos are kept.")
+        self._t(self.clear_render_cache.setText,"Clear render and detection caches")
+        self._t(self.clear_render_cache.setToolTip,"Clear cached AI clips and detection progress for selected videos. Detection will recompute cleared progress. Saved masks and exported videos are kept.")
         self.clear_render_cache.clicked.connect(self._clear_render_cache)
         cache_row=QWidget()
         cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
@@ -533,7 +533,7 @@ class MainWindow(QMainWindow):
         self.checkpoint=QCheckBox()
         self._t(self.checkpoint.setText,"Save recovery checkpoints")
         self.checkpoint.setChecked(self.settings.value("checkpoint","true")=="true")
-        self._t(self.checkpoint.setToolTip,"Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Recovery files are stored beside the source video and survive Clear render cache.")
+        self._t(self.checkpoint.setToolTip,"Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Restoration recovery files are stored beside the source video and kept when clearing caches.")
         self.checkpoint_seconds=QSpinBox()
         self.checkpoint_seconds.setRange(10,3600)
         self.checkpoint_seconds.setSingleStep(10)
@@ -1131,7 +1131,7 @@ class MainWindow(QMainWindow):
         available=not self.full_frame.isChecked() and not self.vr.currentData()
         self.render_cache.setEnabled(available)
         self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
-        self.clear_render_cache.setEnabled(available and self.proc is None and bool(self._cache_clear_sources()))
+        self.clear_render_cache.setEnabled(self.proc is None and bool(self._cache_clear_sources()))
         checkpoint_available=available and self.render_cache.isChecked() and self.proc is None
         self.checkpoint.setEnabled(checkpoint_available)
         self.checkpoint_seconds.setEnabled(checkpoint_available and self.checkpoint.isChecked())
@@ -1182,11 +1182,13 @@ class MainWindow(QMainWindow):
     def _clear_render_cache(self):
         if self.proc is not None: return
         sources=self._cache_clear_sources()
-        if not sources or self.full_frame.isChecked() or self.vr.currentData(): return
+        if not sources: return
+        from kukkiri.detection_checkpoint import clear_source_cache
         from kukkiri.render_cache import ClipCache,default_dir as cache_dir
         from kukkiri.project_io import run_project_io
         try:
             roots={os.path.normcase(str(cache_dir(source).absolute())):cache_dir(source) for source in sources}
+            detection_sources = {os.path.normcase(str(source.absolute())): source for source in sources}
             budget=int(self.render_cache_gb.value()*2**30)
             def clear():
                 errors=False
@@ -1194,14 +1196,16 @@ class MainWindow(QMainWindow):
                     cache=ClipCache(root,max_bytes=budget)
                     cache.clear()
                     errors=bool(cache.stats.get("errors")) or errors
+                for source in detection_sources.values():
+                    errors = not clear_source_cache(source) or errors
                 return errors
-            errors=run_project_io(self,clear,"Clearing render cache…")
+            errors=run_project_io(self,clear,"Clearing render and detection caches…")
             if errors:
-                QMessageBox.warning(self,tr("Clear render cache"),tr("Some cached clips could not be removed. Check folder permissions and try again."))
+                QMessageBox.warning(self,tr("Clear render and detection caches"),tr("Some caches could not be cleared. Finish any active scans and check folder permissions, then try again."))
             else:
-                self._status("Render cache cleared.")
+                self._status("Render and detection caches cleared.")
         except Exception as error:
-            QMessageBox.warning(self,tr("Clear render cache"),str(error))
+            QMessageBox.warning(self,tr("Clear render and detection caches"),str(error))
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
         row = QHBoxLayout()

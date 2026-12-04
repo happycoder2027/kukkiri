@@ -56,7 +56,7 @@ def test_cache_controls_disable_for_full_frame_and_vr(window,tmp_path):
     assert window.clear_render_cache.isEnabled()
     window.model.setCurrentIndex(window.model.findData("kiyo-ltx-v1"))
     window.full_frame.setChecked(True)
-    assert not window.render_cache.isEnabled() and not window.clear_render_cache.isEnabled()
+    assert not window.render_cache.isEnabled() and window.clear_render_cache.isEnabled()
     window.full_frame.setChecked(False)
     window.vr.setCurrentIndex(window.vr.findData("sbs"))
     assert not window.render_cache.isEnabled() and not window.render_cache_gb.isEnabled()
@@ -81,18 +81,25 @@ def test_clear_uses_managed_cache_and_refuses_during_render(window,tmp_path,monk
     monkeypatch.setitem(sys.modules,"kukkiri.render_cache",fake)
     monkeypatch.setattr(project_io,"run_project_io",lambda parent,operation,message:operation())
     window._clear_render_cache()
-    assert calls==["clear"] and window._status_key=="Render cache cleared."
+    assert calls==["clear"] and window._status_key=="Render and detection caches cleared."
     window.proc=object(); window._update_requeue()
     window._clear_render_cache()
     assert calls==["clear"] and not window.clear_render_cache.isEnabled()
 
 
 def test_clear_only_selected_source_caches_and_deduplicates_override(window,tmp_path,monkeypatch):
-    from kukkiri import project_io,render_cache
+    from kukkiri import detection_checkpoint,project_io,render_cache
     roots=[]
+    databases=[]
     for name in ('a.mp4','b.mp4','c.mp4'):
         source=tmp_path/name; source.write_bytes(b'Generated identity only')
         window.add_files([str(source)])
+        directory=detection_checkpoint.default_dir(source)
+        directory.mkdir(parents=True)
+        database=directory/('detection-'+'a'*64+'.sqlite3')
+        database.write_bytes(b'Generated detection cache')
+        databases.append(database)
+    masks=tmp_path/'a.kukkiri-masks.json'; masks.write_bytes(b'Saved edits')
     monkeypatch.delenv('KUKKIRI_RENDER_CACHE_DIR',raising=False)
     monkeypatch.setattr(render_cache.ClipCache,'clear',lambda cache:roots.append(cache.root))
     monkeypatch.setattr(project_io,'run_project_io',lambda parent,operation,message:operation())
@@ -100,10 +107,14 @@ def test_clear_only_selected_source_caches_and_deduplicates_override(window,tmp_
     window.table.selectRow(0); window.table.selectRow(2)
     window._clear_render_cache()
     assert roots==[tmp_path/'a.mp4.kukkiri-cache',tmp_path/'c.mp4.kukkiri-cache']
+    assert [p.exists() for p in databases]==[False,True,False]
+    assert masks.read_bytes()==b'Saved edits'
     roots.clear()
     monkeypatch.setenv('KUKKIRI_RENDER_CACHE_DIR',str(tmp_path/'override'))
+    databases[0].write_bytes(b'Generated detection cache')
     window._clear_render_cache()
     assert roots==[tmp_path/'override']
+    assert [p.exists() for p in databases]==[False,True,False]
     window.table.clearSelection(); window._clear_render_cache()
     assert roots==[tmp_path/'override'] and not window.clear_render_cache.isEnabled()
 

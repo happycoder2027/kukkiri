@@ -163,8 +163,7 @@ share its cache. After editing masks,
 save and process again: unchanged AI clip outputs are reused, while refinement, overlap and temporal
 blending replay in order to rebuild the correct history. Changing crops or LTX reference pixels causes
 the affected model jobs to be computed again. This works in both normal and staged LTX restoration;
-whole-picture and VR runs currently bypass it. **Clear render cache** deletes selected videos' managed cache entries
-without deleting masks or exported videos. Finished rows can use **Queue again** to retain their cuts
+whole-picture and VR runs currently bypass it. **Clear render and detection caches** deletes the selected videos' cached AI clips and detection progress. Saved masks and exported videos are kept. Finished rows can use **Queue again** to retain their cuts
 and reviewed masks. Before Start, select one reviewed video and click **Check cache reuse / 检查缓存复用**
 to estimate reusable, new and unknown AI clips and processing frames from saved masks. The check uses
 CPU metadata planning without decoding video or loading models. Existing caches need one render with
@@ -178,7 +177,7 @@ the actual dependencies, cache location, validation and remaining work.
 **Save recovery checkpoints / 保存恢复检查点** keeps interrupted reviewed-mask runs recoverable.
 In Advanced, **Recovery interval** defaults to 120 seconds of processing time. Resume with the same
 source, cut, saved masks and render settings; the log shows the saved frame boundary. Recovery files
-live beside the source in `<filename>.kukkiri-checkpoints/` and survive **Clear render cache**.
+live beside the source in `<filename>.kukkiri-checkpoints/` and are kept when clearing caches.
 Completed encoded segments, exact smoothing state and protected boundary AI clips are retained; a
 damaged newest checkpoint falls back to the previous valid one. Large recovery data is removed only
 after final output verification. This initial feature requires reviewed flat video, AI caching,

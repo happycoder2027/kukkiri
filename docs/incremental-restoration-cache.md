@@ -22,9 +22,10 @@ source's location, including when processing uses a temporary trimmed or repaire
 The small shared model-weight fingerprint index stays in the per-user cache (or environment override)
 to avoid hashing multi-gigabyte weights again for every new video. AI clip payloads and layout manifests
 are stored in the sibling folder.
-**Clear render cache** removes managed AI clips and plan metadata for the selected queue videos,
-without removing masks, source files or exported videos. Select a row first; clearing is disabled
-while processing. If several selected videos use an explicit shared cache, it is cleared once.
+**Clear render and detection caches** removes managed AI clips, plan metadata and detection progress
+for the selected queue videos. Saved masks, source files and exported videos are kept. The button is
+disabled during restoration, and detection journals in use are skipped. An explicit shared render cache
+is cleared once. Detection progress is always cleared per selected source.
 
 `KUKKIRI_RENDER_CACHE_DIR` or the CLI `--render-cache-dir` option can override the location; the CLI
 option takes precedence. Previously cached files in `%LOCALAPPDATA%\kukkiri\render-cache` remain there;
@@ -73,7 +74,7 @@ available cache header is an estimated hit; changed layouts and missing entries 
 Batch changes, unrecorded/partial histories and changed LTX predecessors can leave reuse unknown.
 Old cache entries still work, but the report cannot classify them until a render records their layouts.
 Manifests are bounded in memory and on disk; omitted layouts remain unknown rather than false misses.
-**Clear render cache** also removes these managed manifests.
+**Clear render and detection caches** also removes these managed manifests.
 
 An empty folder is reported as new AI work rather than unknown reuse, and the report shows the cache
 folder path. Rendering also logs **Restored-clip cache folder** before its final hit/miss counters.
@@ -244,7 +245,7 @@ run; old unfinished recovery files are retained. These checkpoints recover a fix
 or smoothing still use the ordinary AI cache and replay output rather than patching a completed prefix.
 
 Files are stored beside the source in `<filename>.kukkiri-checkpoints/<run-id>/`, separately from
-`<filename>.kukkiri-cache/`. **Clear render cache never deletes recovery jobs.** A job contains:
+`<filename>.kukkiri-cache/`. Clearing caches keeps restoration recovery jobs. A job contains:
 
 - Independently encoded H.264/HEVC segments for the completed prefix.
 - Two generations of lossless current smoothing state: region RGB/alpha tensors, guides, hidden-object

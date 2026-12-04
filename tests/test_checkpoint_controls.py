@@ -84,4 +84,4 @@ def test_checkpoint_flags_are_not_sent_for_unsupported_jobs(window,tmp_path,monk
 def test_checkpoint_tooltip_explains_matching_resume_and_cache_clear_protection(window):
     text=window.checkpoint.toolTip()
     assert "matching source, masks and settings" in text
-    assert "survive Clear render cache" in text and "staged LTX" in text
+    assert "kept when clearing caches" in text and "staged LTX" in text
