@@ -3480,6 +3480,11 @@ class MaskReviewDialog(QDialog):
         self.scan_text = ""
         self.scan_line_buffer=''
         self.scan_progress=None
+        if not hasattr(self, 'scan_fps_timer'):
+            self.scan_fps_timer = QTimer(self)
+            self.scan_fps_timer.setSingleShot(True)
+            self.scan_fps_timer.setInterval(1500)
+            self.scan_fps_timer.timeout.connect(self._detection_fps_stale)
         self.warm_last_report=None
         self.status.setToolTip('')
         from datetime import datetime
@@ -3537,8 +3542,21 @@ class MaskReviewDialog(QDialog):
 
     def _detection_progress(self,data):
         self.scan_progress=data
-        done,total=data['done'],data['total'];fps=data.get('fps')
-        self.status.setText(tr('Detection {percent:.1f}% ({done}/{total}) · {fps} fps · elapsed {elapsed} · remaining {eta} · restored {cached} frames',
+        self._display_detection_progress(data,data.get('fps'))
+        if hasattr(self,'scan_fps_timer'):
+            if data['done']<data['total'] and data.get('fps') is not None:
+                self.scan_fps_timer.start()
+            else:
+                self.scan_fps_timer.stop()
+
+    def _detection_fps_stale(self):
+        data=self.scan_progress
+        if self.worker is not None and data and data['done']<data['total']:
+            self._display_detection_progress(data,None)
+
+    def _display_detection_progress(self,data,fps):
+        done,total=data['done'],data['total']
+        self.status.setText(tr('Detection {percent:.1f}% ({done}/{total}) · recent {fps} fps · elapsed {elapsed} · remaining {eta} · restored {cached} frames',
             percent=done/max(1,total)*100,done=done,total=total,fps=f'{fps:.1f}' if fps is not None else '—',
             elapsed=_duration_text(data.get('elapsed_s')),eta=_duration_text(data.get('eta_s')),cached=data.get('cached',0)))
         if done==total:
@@ -3555,6 +3573,7 @@ class MaskReviewDialog(QDialog):
         if self.worker is None:
             return
         self._scan_read()
+        if hasattr(self,'scan_fps_timer'): self.scan_fps_timer.stop()
         failed = code != 0
         if code == 0:
             try:
@@ -3613,8 +3632,8 @@ class MaskReviewDialog(QDialog):
         stats=getattr(self,'scan_progress',None)
         if code==0 and stats and 'elapsed_s' in stats:
             elapsed=(getattr(self,'warm_last_report',None) or {}).get('scan_s',stats['elapsed_s'])
-            fps=stats.get('fps')
-            self.status.setText(self.status.text()+'\n'+tr('Detection speed {fps} fps · elapsed {elapsed} · restored {cached} frames',
+            fps=stats.get('average_fps',stats.get('fps'))
+            self.status.setText(self.status.text()+'\n'+tr('Average detection speed {fps} fps · elapsed {elapsed} · restored {cached} frames',
                 fps=f'{fps:.1f}' if fps is not None else '—',elapsed=_duration_text(elapsed),cached=stats.get('cached',0)))
         if self.scan_log is not None:
             self.scan_log.write(f"\nWorker exit code: {code}; review import failed: {failed}\n")

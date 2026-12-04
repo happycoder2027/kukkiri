@@ -1,6 +1,7 @@
 """Durable, ordered detection batches. No media pixels or pickle are stored."""
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import logging
@@ -188,19 +189,37 @@ class Journal:
 
 
 class Progress:
+    RECENT_SECONDS = 1.0
+    EVENT_SECONDS = .2
+
     def __init__(self,callback=None,event=None):
         self.callback=callback;self.event=event;self.started=time.perf_counter();self.updated=self.started
         self.cached=0;self.generated=0;self.active_s=0.;self.last=-float('inf')
+        self.recent=deque()
 
     def restored(self,count):
         self.cached+=count
+        if count:
+            self.recent.clear()
 
     def __call__(self,done,total):
         now=time.perf_counter();generated=max(0,done-self.cached)
-        if generated>self.generated: self.active_s+=now-self.updated
+        if generated>self.generated:
+            self.active_s+=now-self.updated
+            if not self.recent:
+                self.recent.append((self.updated,self.generated))
+            self.recent.append((now,generated))
+            cutoff=now-self.RECENT_SECONDS
+            while len(self.recent)>2 and self.recent[1][0]<=cutoff:
+                self.recent.popleft()
         self.generated=generated;self.updated=now
-        fps=generated/max(.001,self.active_s) if generated else None
-        data=dict(done=done,total=total,elapsed_s=now-self.started,fps=fps,
-                  eta_s=(total-done)/fps if fps else None,cached=self.cached)
         if self.callback: self.callback(done,total)
-        if self.event and (now-self.last>=.2 or done==total): self.event(data);self.last=now
+        if self.event and (now-self.last>=self.EVENT_SECONDS or done==total):
+            average_fps=generated/max(.001,self.active_s) if generated else None
+            fps=None
+            if self.recent:
+                start,first=self.recent[0]
+                fps=(generated-first)/max(.001,now-start)
+            self.event(dict(done=done,total=total,elapsed_s=now-self.started,fps=fps,average_fps=average_fps,
+                            eta_s=(total-done)/average_fps if average_fps else None,cached=self.cached))
+            self.last=now

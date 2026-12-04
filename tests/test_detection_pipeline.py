@@ -118,6 +118,55 @@ def test_background_consumer_overlaps_next_detection_but_progress_is_committed(t
     assert observed==[2,4,6,8,10,12] and actual['scan_status']['complete'] and detector.closed
 
 
+def test_checkpoint_write_and_tracking_overlap_before_progress(tmp_path,monkeypatch):
+    from kukkiri.tracker import GappedTracker
+    video=generated_video(tmp_path)
+    root=tmp_path/'progress'
+    write_started,track_started=threading.Event(),threading.Event()
+    append=checkpoint.Journal.append
+    push=GappedTracker.push
+
+    def concurrent_append(journal,first,*args):
+        if first==0:
+            write_started.set()
+            assert track_started.wait(2), 'Tracking waited for the checkpoint write'
+        append(journal,first,*args)
+
+    def concurrent_push(tracker,frame,detections):
+        if frame==0:
+            track_started.set()
+            assert write_started.wait(2), 'Writing waited for tracking'
+        return push(tracker,frame,detections)
+
+    monkeypatch.setattr(checkpoint.Journal,'append',concurrent_append)
+    monkeypatch.setattr(GappedTracker,'push',concurrent_push)
+    detector=Detector(background=True)
+    result=masks.scan(video,detector,checkpoint_dir=root)
+    assert result==masks.scan(video,Detector())
+    assert detector.last_scan_timing['checkpoint_wait_s']>=0
+
+
+def test_background_checkpoint_failure_preserves_last_durable_progress(tmp_path,monkeypatch):
+    video=generated_video(tmp_path)
+    root=tmp_path/'progress'
+    append=checkpoint.Journal.append
+
+    def fail_second(journal,first,*args):
+        if first==2:
+            raise OSError('generated checkpoint write failure')
+        append(journal,first,*args)
+
+    monkeypatch.setattr(checkpoint.Journal,'append',fail_second)
+    done=[]
+    with pytest.raises(OSError,match='checkpoint write failure'):
+        masks.scan(video,Detector(background=True),checkpoint_dir=root,progress=lambda frame,total:done.append(frame))
+    assert done==[2]
+    monkeypatch.setattr(checkpoint.Journal,'append',append)
+    resumed=Detector(background=True)
+    assert masks.scan(video,resumed,checkpoint_dir=root)==masks.scan(video,Detector())
+    assert resumed.frames==10
+
+
 def test_background_callback_failure_propagates_and_retains_resumable_prefix(tmp_path):
     video=generated_video(tmp_path);root=tmp_path/'progress';detector=Detector(background=True)
     def fail(done,total): raise RuntimeError('generated callback failure')

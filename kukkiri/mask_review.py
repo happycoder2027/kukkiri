@@ -5,6 +5,7 @@ import base64
 import copy
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
@@ -562,12 +563,15 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             cap.release()
             if preparer is not None: preparer.close()
             raise
-    timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.)
+    timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.,result_wait_s=0.,checkpoint_wait_s=0.)
     coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
+    checkpoint_writer=None
     if preparer is not None:
         from concurrent.futures import ThreadPoolExecutor
         coordinator=ThreadPoolExecutor(1,thread_name_prefix='detection-results')
         mask_encoder=ThreadPoolExecutor(2,thread_name_prefix='detection-mask-encode')
+        if journal is not None:
+            checkpoint_writer=ThreadPoolExecutor(1,thread_name_prefix='detection-checkpoints')
     timings['mask_encode_s']=0.
     # TensorRT's default stream adds implicit synchronizations. Reuse one
     # non-default stream; detection returns CPU results before leaving it.
@@ -626,15 +630,30 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 encoded[track.track_id]={f:value for f,value in encoded.get(track.track_id,{}).items() if f>=keep}
             fi+=1
 
+    def write_checkpoint(first,cuts,detections,histogram):
+        saved=time.perf_counter()
+        journal.append(first,cuts,detections,histogram)
+        timings['checkpoint_s']+=time.perf_counter()-saved
+
     def consume(first,cuts,detections,histogram):
+        nonlocal ready
         if first!=fi: raise ValueError('Detection result queue is out of order')
-        if journal is not None:
-            saved=time.perf_counter();journal.append(first,cuts,detections,histogram)
-            timings['checkpoint_s']+=time.perf_counter()-saved
+        saved=None
+        if checkpoint_writer is not None:
+            # Both workers read the same raw detections. Tracking owns the
+            # project and only the checkpoint worker owns the SQL connection.
+            saved=checkpoint_writer.submit(write_checkpoint,first,cuts,detections,histogram)
+        elif journal is not None:
+            write_checkpoint(first,cuts,detections,histogram)
         started=time.perf_counter()
         accept(cuts,detections)
         flush_masks()
         timings['tracking_s']+=time.perf_counter()-started
+        if saved is not None:
+            started=time.perf_counter()
+            saved.result()
+            timings['checkpoint_wait_s']+=time.perf_counter()-started
+        ready=fi
         # Report only durable batches. Worker errors are rethrown on the main
         # scan thread before successful completion can be emitted.
         if progress: progress(fi-first_frame,stop-first_frame)
@@ -651,13 +670,24 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             timings['mask_encode_s']+=elapsed
         pending_masks.clear()
 
-    first_frame=first
+    first_frame=ready=first
+    scan_started=time.perf_counter()
+    next_snapshot_s=10.
+    logger=logging.getLogger(__name__)
+    log_snapshots=logger.isEnabledFor(logging.INFO)
+
+    def wait_for_results(future):
+        started=time.perf_counter()
+        future.result()
+        timings['result_wait_s']+=time.perf_counter()-started
+
     try:
         if journal is not None:
             started=time.perf_counter()
             for a,b,cuts,detections,histogram in journal.replay():
                 accept(cuts,detections)
                 flush_masks()
+                ready=fi
                 prev=torch.tensor(histogram,dtype=torch.float32)
                 timings['checkpoint_frames']+=b-a
                 if on_resume: on_resume(b-a)
@@ -702,13 +732,22 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 timings["first_batch_s"] = elapsed
             timings["batches"] += 1
             if coordinator is not None:
-                if pending is not None: pending.result()
+                if pending is not None: wait_for_results(pending)
                 # Copy just the small histogram before handing off CPU work;
                 # the background worker never initializes or synchronizes CUDA.
                 pending=coordinator.submit(consume,produced,cuts,detections,prev.detach().cpu())
             else: consume(produced,cuts,detections,prev)
             produced+=len(batch)
-        if pending is not None: pending.result();pending=None
+            if log_snapshots:
+                elapsed_scan=time.perf_counter()-scan_started
+                if elapsed_scan>=next_snapshot_s:
+                    logger.info('detection stage snapshot: %s',json.dumps(dict(
+                        timings,elapsed_s=round(elapsed_scan,3),frames_submitted=produced-first,
+                        frames_ready=ready-first,decode_s=reader.decode_s,prepare_s=reader.prepare_s,
+                        decode_wait_s=reader.wait_s,backend=project['detector']['backend'],decoder=decoder,
+                        object_slots=object_slots,threshold=threshold)))
+                    next_snapshot_s=elapsed_scan+10.
+        if pending is not None: wait_for_results(pending);pending=None
         for track in tracker.finish():
             collect(track)
         flush_masks()
@@ -722,8 +761,11 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 try:
                     if mask_encoder is not None: mask_encoder.shutdown(wait=True,cancel_futures=True)
                 finally:
-                    if preparer is not None: preparer.close()
-                    if journal is not None: journal.close()
+                    try:
+                        if checkpoint_writer is not None: checkpoint_writer.shutdown(wait=True,cancel_futures=False)
+                        if preparer is not None: preparer.close()
+                    finally:
+                        if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
     timings['decode_wait_s']=reader.wait_s
     timings['prepare_s']=reader.prepare_s
@@ -736,8 +778,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         raise NoDetectionFrames('No frames could be read in the selected detection period')
     project['scan_status']={'complete':fi==stop,'first':first,'completed_stop':fi,'requested_stop':stop}
     if fi != stop:
-        import logging
-        logging.getLogger(__name__).warning('Detection ended early: read %s of %s frames. Preserving masks through source frame %s; the remaining interval is unscanned.',fi-first,stop-first,fi-1)
+        logger.warning('Detection ended early: read %s of %s frames. Preserving masks through source frame %s; the remaining interval is unscanned.',fi-first,stop-first,fi-1)
         project['scanned_ranges']=[[first,fi]]
         stop=fi
     if object_slots:
@@ -765,8 +806,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     project["original_masks"] = original_snapshot(project)
     validate(project)
     timings['finalize_s']=time.perf_counter()-finalize_started
-    import logging
-    logging.getLogger(__name__).info("mask detection timing: %s", json.dumps(timings))
+    logger.info("mask detection timing: %s", json.dumps(timings))
     detector.last_scan_timing=timings
     return project
 

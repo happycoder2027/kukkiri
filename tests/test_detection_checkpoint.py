@@ -144,3 +144,25 @@ def test_progress_excludes_replayed_frames_from_inference_fps(monkeypatch):
     assert events[-1]['cached']==80 and events[-1]['fps'] is None
     clock[0]=12.;progress(90,100)
     assert events[-1]['fps']==5. and events[-1]['eta_s']==2.
+
+
+def test_recent_fps_reacts_to_speed_changes_without_moving_cumulative_eta(monkeypatch):
+    clock=[0.]
+    monkeypatch.setattr(checkpoint.time,'perf_counter',lambda:clock[0])
+    events=[]
+    progress=checkpoint.Progress(event=events.append)
+    for second in range(1,11):
+        clock[0]=float(second)
+        progress(400*second,10000)
+    assert events[-1]['fps']==400 and events[-1]['average_fps']==400
+    clock[0]=11.
+    progress(4200,10000)
+    assert events[-1]['fps']==200 and events[-1]['average_fps']==4200/11
+    assert events[-1]['eta_s']==5800/(4200/11)
+    progress.restored(4000)
+    clock[0]=20.
+    progress(8200,10000)
+    assert events[-1]['fps'] is None and events[-1]['average_fps']==4200/11
+    clock[0]=21.
+    progress(8650,10000)
+    assert events[-1]['fps']==450 and events[-1]['average_fps']==4650/12
