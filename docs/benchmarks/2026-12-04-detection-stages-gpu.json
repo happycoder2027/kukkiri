@@ -1,0 +1,1278 @@
+{
+  "generated_only": true,
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "batch": 16,
+  "frames": 240,
+  "source": "generated-detection-stress-1080p60.mp4",
+  "decode_once_s": 0.4163872999997693,
+  "ram_frames_bytes": 1492992000,
+  "results": [
+    {
+      "dataset": "generated_sparse",
+      "mode": "full_scan_opencv",
+      "seconds": 0.7633605999999418,
+      "fps": 314.3992498434139,
+      "runs": [
+        {
+          "seconds": 0.8199359000000186,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.48361559999830206,
+            "cuts_s": 0.24384870000085357,
+            "inference_s": 0.4599629999984245,
+            "first_batch_s": 0.039015599999402184,
+            "tracking_s": 0.045100000001184526,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.04074940000100469,
+            "frames": 240,
+            "finalize_s": 0.003231700000469573
+          }
+        },
+        {
+          "seconds": 0.7633605999999418,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.4881414000010409,
+            "cuts_s": 0.185482799998681,
+            "inference_s": 0.4653565000007802,
+            "first_batch_s": 0.04497510000055627,
+            "tracking_s": 0.04415880000033212,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.04415210000024672,
+            "frames": 240,
+            "finalize_s": 0.001958899999408459
+          }
+        },
+        {
+          "seconds": 0.7628320000003441,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.48754400000052556,
+            "cuts_s": 0.18363869999939197,
+            "inference_s": 0.4678272000010111,
+            "first_batch_s": 0.04345000000012078,
+            "tracking_s": 0.04442049999943265,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.04291259999718022,
+            "frames": 240,
+            "finalize_s": 0.0019057999998040032
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "full_scan_ffmpeg",
+      "seconds": 1.1523060999998052,
+      "fps": 208.27799141221294,
+      "runs": [
+        {
+          "seconds": 1.1523060999998052,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 1.0917180999986158,
+            "cuts_s": 0.17230970000218804,
+            "inference_s": 0.46556690000033996,
+            "first_batch_s": 0.048282100000506034,
+            "tracking_s": 0.04814619999979186,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.45543330000054993,
+            "frames": 240,
+            "finalize_s": 0.0019133999994664919
+          }
+        },
+        {
+          "seconds": 1.1707418999994843,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 1.113109599999916,
+            "cuts_s": 0.1768391999994492,
+            "inference_s": 0.4673940999991828,
+            "first_batch_s": 0.04746960000011313,
+            "tracking_s": 0.04972959999849991,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.4660796999987724,
+            "frames": 240,
+            "finalize_s": 0.00195739999981015
+          }
+        },
+        {
+          "seconds": 1.1363021999995908,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 1.0752534000002925,
+            "cuts_s": 0.17219260000092618,
+            "inference_s": 0.46092980000048556,
+            "first_batch_s": 0.04601760000059585,
+            "tracking_s": 0.0484199999982593,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.4445692999979656,
+            "frames": 240,
+            "finalize_s": 0.0019088999997620704
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "full_scan_decoded_ram",
+      "seconds": 0.5573615999992398,
+      "fps": 430.6001705182548,
+      "runs": [
+        {
+          "seconds": 0.5577488999997513,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.600000001024455e-05,
+            "cuts_s": 0.14962930000001506,
+            "inference_s": 0.35200820000045496,
+            "first_batch_s": 0.03765410000050906,
+            "tracking_s": 0.045495700001083605,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.00035120000029564835,
+            "frames": 240,
+            "finalize_s": 0.0019572999999581953
+          }
+        },
+        {
+          "seconds": 0.5573615999992398,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.949999846663559e-05,
+            "cuts_s": 0.15245209999920917,
+            "inference_s": 0.3504044999999678,
+            "first_batch_s": 0.03578399999969406,
+            "tracking_s": 0.04435359999843058,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.0003542000004017609,
+            "frames": 240,
+            "finalize_s": 0.0019047999994654674
+          }
+        },
+        {
+          "seconds": 0.5537715999998909,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.909999814932235e-05,
+            "cuts_s": 0.15325249999841617,
+            "inference_s": 0.34682150000026013,
+            "first_batch_s": 0.03520649999973102,
+            "tracking_s": 0.04413859999840497,
+            "prefetch": true,
+            "checkpoint_s": 0.0,
+            "checkpoint_frames": 0,
+            "replay_s": 0.0,
+            "decode_wait_s": 0.0003530000012688106,
+            "frames": 240,
+            "finalize_s": 0.0019302999999126769
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "full_scan_decoded_ram_disk_journal",
+      "seconds": 0.7233046999999715,
+      "fps": 331.8103698206433,
+      "runs": [
+        {
+          "seconds": 0.7246328999999605,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 9.239999781129882e-05,
+            "cuts_s": 0.14995420000013837,
+            "inference_s": 0.34943489999932353,
+            "first_batch_s": 0.03736269999990327,
+            "tracking_s": 0.04478679999920132,
+            "prefetch": true,
+            "checkpoint_s": 0.1353546999998798,
+            "checkpoint_frames": 0,
+            "replay_s": 5.090000013296958e-05,
+            "decode_wait_s": 0.00039420000121026533,
+            "frames": 240,
+            "finalize_s": 0.001944999999977881
+          }
+        },
+        {
+          "seconds": 0.7233046999999715,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 9.73999985944829e-05,
+            "cuts_s": 0.15046840000013617,
+            "inference_s": 0.35085520000302495,
+            "first_batch_s": 0.036077199999454024,
+            "tracking_s": 0.04526320000059059,
+            "prefetch": true,
+            "checkpoint_s": 0.1452155999986644,
+            "checkpoint_frames": 0,
+            "replay_s": 5.400000009103678e-05,
+            "decode_wait_s": 0.0003747000000657863,
+            "frames": 240,
+            "finalize_s": 0.0019109999993816018
+          }
+        },
+        {
+          "seconds": 0.7012436999993952,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 0.00010400000064691994,
+            "cuts_s": 0.15005440000095405,
+            "inference_s": 0.35047680000297987,
+            "first_batch_s": 0.03723919999993086,
+            "tracking_s": 0.04504279999855498,
+            "prefetch": true,
+            "checkpoint_s": 0.1255873000000065,
+            "checkpoint_frames": 0,
+            "replay_s": 0.00010829999973793747,
+            "decode_wait_s": 0.00035650000245368574,
+            "frames": 240,
+            "finalize_s": 0.0018948000006275834
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "full_scan_decoded_ram_memory_journal",
+      "seconds": 0.5943172999996023,
+      "fps": 403.824690952393,
+      "runs": [
+        {
+          "seconds": 0.6099435999994967,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.760000037000282e-05,
+            "cuts_s": 0.14857390000179294,
+            "inference_s": 0.3512046999994709,
+            "first_batch_s": 0.03654079999978421,
+            "tracking_s": 0.049388999997063365,
+            "prefetch": true,
+            "checkpoint_s": 0.022218799999791372,
+            "checkpoint_frames": 0,
+            "replay_s": 4.470000021683518e-05,
+            "decode_wait_s": 0.00031680000029155053,
+            "frames": 240,
+            "finalize_s": 0.0022560000006706105
+          }
+        },
+        {
+          "seconds": 0.5821198000003278,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.960000013757963e-05,
+            "cuts_s": 0.14890639999794075,
+            "inference_s": 0.35010690000217437,
+            "first_batch_s": 0.0363084999999046,
+            "tracking_s": 0.044115400000009686,
+            "prefetch": true,
+            "checkpoint_s": 0.016681199998856755,
+            "checkpoint_frames": 0,
+            "replay_s": 7.980000009411015e-05,
+            "decode_wait_s": 0.000339299998813658,
+            "frames": 240,
+            "finalize_s": 0.002079500000036205
+          }
+        },
+        {
+          "seconds": 0.5943172999996023,
+          "timing": {
+            "batch_size": 16,
+            "batches": 15,
+            "decode_s": 8.589999833930051e-05,
+            "cuts_s": 0.1503684000008434,
+            "inference_s": 0.3575096000013218,
+            "first_batch_s": 0.03922650000004069,
+            "tracking_s": 0.046219099999689206,
+            "prefetch": true,
+            "checkpoint_s": 0.01797690000057628,
+            "checkpoint_frames": 0,
+            "replay_s": 5.9899999541812576e-05,
+            "decode_wait_s": 0.00033799999982875306,
+            "frames": 240,
+            "finalize_s": 0.0018927999999505118
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "ram_default",
+      "seconds": 0.3459744000001592,
+      "fps": 693.6929437550568,
+      "predict_s": 0.32362879999982397,
+      "adapter_s": 0.022345600000335253,
+      "letterbox_s": 0.10226089999832766,
+      "native_stages_s": {
+        "preprocess": 0.19284959999822604,
+        "inference": 0.09729279999919527,
+        "postprocess": 0.031134400002883922
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 10,
+        "gpu_util_mean_percent": 23,
+        "gpu_util_max_percent": 23,
+        "card_peak_gib": 3.2691650390625
+      },
+      "runs": [
+        {
+          "seconds": 0.3459744000001592,
+          "fps": 693.6929437550568,
+          "predict_s": 0.32362879999982397,
+          "adapter_s": 0.022345600000335253,
+          "letterbox_s": 0.10226089999832766,
+          "native_stages_s": {
+            "preprocess": 0.19284959999822604,
+            "inference": 0.09729279999919527,
+            "postprocess": 0.031134400002883922
+          }
+        },
+        {
+          "seconds": 0.35708270000031916,
+          "fps": 672.1132107486178,
+          "predict_s": 0.3345792000018264,
+          "adapter_s": 0.02250349999849277,
+          "letterbox_s": 0.10446440000032453,
+          "native_stages_s": {
+            "preprocess": 0.19838159999926575,
+            "inference": 0.10139380000055098,
+            "postprocess": 0.03229909999845404
+          }
+        },
+        {
+          "seconds": 0.3442409999997835,
+          "fps": 697.1859830762487,
+          "predict_s": 0.32185129999743367,
+          "adapter_s": 0.022389700002349855,
+          "letterbox_s": 0.09990349999679893,
+          "native_stages_s": {
+            "preprocess": 0.18955300000015995,
+            "inference": 0.09654570000020612,
+            "postprocess": 0.03345489999992424
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "ram_no_profile_sync",
+      "seconds": 0.35493679999945016,
+      "fps": 676.1767165319905,
+      "predict_s": 0.3320986999988236,
+      "adapter_s": 0.022838100000626582,
+      "letterbox_s": 0.10438109999995504,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 11,
+        "gpu_util_mean_percent": 20.363636363636363,
+        "gpu_util_max_percent": 24,
+        "card_peak_gib": 3.2691650390625
+      },
+      "runs": [
+        {
+          "seconds": 0.3402451000001747,
+          "fps": 705.373861371925,
+          "predict_s": 0.3181767999985823,
+          "adapter_s": 0.022068300001592434,
+          "letterbox_s": 0.09977850000086619
+        },
+        {
+          "seconds": 0.35493679999945016,
+          "fps": 676.1767165319905,
+          "predict_s": 0.3320986999988236,
+          "adapter_s": 0.022838100000626582,
+          "letterbox_s": 0.10438109999995504
+        },
+        {
+          "seconds": 0.3812336000000869,
+          "fps": 629.535277058332,
+          "predict_s": 0.358824500000992,
+          "adapter_s": 0.022409099999094906,
+          "letterbox_s": 0.10909809999702702
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "ram_batched_download",
+      "seconds": 0.3425597999994352,
+      "fps": 700.60760194394,
+      "predict_s": 0.32087030000002414,
+      "adapter_s": 0.021689499999411055,
+      "letterbox_s": 0.10102650000044378,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 10,
+        "gpu_util_mean_percent": 23,
+        "gpu_util_max_percent": 23,
+        "card_peak_gib": 3.2694091796875
+      },
+      "runs": [
+        {
+          "seconds": 0.3425597999994352,
+          "fps": 700.60760194394,
+          "predict_s": 0.32087030000002414,
+          "adapter_s": 0.021689499999411055,
+          "letterbox_s": 0.10102650000044378
+        },
+        {
+          "seconds": 0.3382082000007358,
+          "fps": 709.6220612021762,
+          "predict_s": 0.3189505999989706,
+          "adapter_s": 0.01925760000176524,
+          "letterbox_s": 0.10118599999987055
+        },
+        {
+          "seconds": 0.3475766999999905,
+          "fps": 690.4950763385651,
+          "predict_s": 0.3273989999997866,
+          "adapter_s": 0.020177700000203913,
+          "letterbox_s": 0.10474199999953271
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "ram_cached_preprocess_no_profile_sync",
+      "seconds": 0.14355040000009467,
+      "fps": 1671.8866683746037,
+      "predict_s": 0.12256990000150836,
+      "adapter_s": 0.02098049999858631,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 5,
+        "gpu_util_mean_percent": 38,
+        "gpu_util_max_percent": 48,
+        "card_peak_gib": 3.26971435546875
+      },
+      "runs": [
+        {
+          "seconds": 0.14427859999977954,
+          "fps": 1663.448356169014,
+          "predict_s": 0.12315480000142998,
+          "adapter_s": 0.02112379999834957,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.14338779999980034,
+          "fps": 1673.7825672779288,
+          "predict_s": 0.12239269999918179,
+          "adapter_s": 0.02099510000061855,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.14355040000009467,
+          "fps": 1671.8866683746037,
+          "predict_s": 0.12256990000150836,
+          "adapter_s": 0.02098049999858631,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "ram_cached_preprocess_batched_download",
+      "seconds": 0.14506859999983135,
+      "fps": 1654.3897163154468,
+      "predict_s": 0.12472999999954482,
+      "adapter_s": 0.020338600000286533,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 5,
+        "gpu_util_mean_percent": 30,
+        "gpu_util_max_percent": 46,
+        "card_peak_gib": 3.26983642578125
+      },
+      "runs": [
+        {
+          "seconds": 0.14506859999983135,
+          "fps": 1654.3897163154468,
+          "predict_s": 0.12472999999954482,
+          "adapter_s": 0.020338600000286533,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.14581159999943338,
+          "fps": 1645.9595807256255,
+          "predict_s": 0.1261066999995819,
+          "adapter_s": 0.019704899999851477,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.13975610000034067,
+          "fps": 1717.2774569368705,
+          "predict_s": 0.12061079999875801,
+          "adapter_s": 0.019145300001582655,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "ram_default",
+      "seconds": 0.7700056999992739,
+      "fps": 311.686004402599,
+      "predict_s": 0.4994355999997424,
+      "adapter_s": 0.2705700999995315,
+      "letterbox_s": 0.10412760000053822,
+      "native_stages_s": {
+        "preprocess": 0.19289549999848532,
+        "inference": 0.09859609999875829,
+        "postprocess": 0.20535199999812903
+      },
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 25,
+        "gpu_util_mean_percent": 17.08,
+        "gpu_util_max_percent": 23,
+        "card_peak_gib": 3.33807373046875
+      },
+      "runs": [
+        {
+          "seconds": 0.805239100000108,
+          "fps": 298.0481201173264,
+          "predict_s": 0.5346693999972558,
+          "adapter_s": 0.2705697000028522,
+          "letterbox_s": 0.11023029999705614,
+          "native_stages_s": {
+            "preprocess": 0.20193120000112685,
+            "inference": 0.1123680000027889,
+            "postprocess": 0.21744159999798285
+          }
+        },
+        {
+          "seconds": 0.7700056999992739,
+          "fps": 311.686004402599,
+          "predict_s": 0.4994355999997424,
+          "adapter_s": 0.2705700999995315,
+          "letterbox_s": 0.10412760000053822,
+          "native_stages_s": {
+            "preprocess": 0.19289549999848532,
+            "inference": 0.09859609999875829,
+            "postprocess": 0.20535199999812903
+          }
+        },
+        {
+          "seconds": 0.7625504999996338,
+          "fps": 314.73325373219905,
+          "predict_s": 0.49983419999989565,
+          "adapter_s": 0.2627162999997381,
+          "letterbox_s": 0.10291679999863845,
+          "native_stages_s": {
+            "preprocess": 0.19243250000090484,
+            "inference": 0.0996082000019669,
+            "postprocess": 0.20524189999741793
+          }
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "ram_no_profile_sync",
+      "seconds": 0.7612325999998575,
+      "fps": 315.2781423181889,
+      "predict_s": 0.4968114000030255,
+      "adapter_s": 0.264421199996832,
+      "letterbox_s": 0.10439149999820074,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 25,
+        "gpu_util_mean_percent": 18,
+        "gpu_util_max_percent": 23,
+        "card_peak_gib": 3.3321533203125
+      },
+      "runs": [
+        {
+          "seconds": 0.7662849999996979,
+          "fps": 313.1993970912841,
+          "predict_s": 0.4986017000010179,
+          "adapter_s": 0.26768329999868,
+          "letterbox_s": 0.10179789999801869
+        },
+        {
+          "seconds": 0.7612325999998575,
+          "fps": 315.2781423181889,
+          "predict_s": 0.4968114000030255,
+          "adapter_s": 0.264421199996832,
+          "letterbox_s": 0.10439149999820074
+        },
+        {
+          "seconds": 0.7586499999997613,
+          "fps": 316.3514136954795,
+          "predict_s": 0.4922034999972311,
+          "adapter_s": 0.26644650000253023,
+          "letterbox_s": 0.10225980000177515
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "ram_batched_download",
+      "seconds": 0.7358892000002015,
+      "fps": 326.136054177632,
+      "predict_s": 0.49348310000186757,
+      "adapter_s": 0.24240609999833396,
+      "letterbox_s": 0.09928979999949661,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 24,
+        "gpu_util_mean_percent": 23.333333333333332,
+        "gpu_util_max_percent": 26,
+        "card_peak_gib": 3.3321533203125
+      },
+      "runs": [
+        {
+          "seconds": 0.7432542000005924,
+          "fps": 322.90433071190006,
+          "predict_s": 0.4984533000006195,
+          "adapter_s": 0.2448008999999729,
+          "letterbox_s": 0.10229989999970712
+        },
+        {
+          "seconds": 0.7333730999998807,
+          "fps": 327.2549811276676,
+          "predict_s": 0.4938782999997784,
+          "adapter_s": 0.23949480000010226,
+          "letterbox_s": 0.10392070000034437
+        },
+        {
+          "seconds": 0.7358892000002015,
+          "fps": 326.136054177632,
+          "predict_s": 0.49348310000186757,
+          "adapter_s": 0.24240609999833396,
+          "letterbox_s": 0.09928979999949661
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "ram_cached_preprocess_no_profile_sync",
+      "seconds": 0.5604197000002387,
+      "fps": 428.25047013853685,
+      "predict_s": 0.2969810000004145,
+      "adapter_s": 0.26343869999982417,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 20,
+        "gpu_util_mean_percent": 21,
+        "gpu_util_max_percent": 28,
+        "card_peak_gib": 3.331298828125
+      },
+      "runs": [
+        {
+          "seconds": 0.5830018999995445,
+          "fps": 411.66246628044865,
+          "predict_s": 0.30903639999814914,
+          "adapter_s": 0.2739655000013954,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.5576470000005429,
+          "fps": 430.3797922337363,
+          "predict_s": 0.2972933999999441,
+          "adapter_s": 0.2603536000005988,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.5604197000002387,
+          "fps": 428.25047013853685,
+          "predict_s": 0.2969810000004145,
+          "adapter_s": 0.26343869999982417,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "ram_cached_preprocess_batched_download",
+      "seconds": 0.5410704000005353,
+      "fps": 443.56519964825753,
+      "predict_s": 0.29658289999861154,
+      "adapter_s": 0.24448750000192376,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 19,
+        "gpu_util_mean_percent": 25.94736842105263,
+        "gpu_util_max_percent": 28,
+        "card_peak_gib": 3.331298828125
+      },
+      "runs": [
+        {
+          "seconds": 0.5410704000005353,
+          "fps": 443.56519964825753,
+          "predict_s": 0.29658289999861154,
+          "adapter_s": 0.24448750000192376,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.5468139999993582,
+          "fps": 438.9060996980357,
+          "predict_s": 0.3066054999981134,
+          "adapter_s": 0.24020850000124483,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.5283911000005901,
+          "fps": 454.20901298248964,
+          "predict_s": 0.29248630000165576,
+          "adapter_s": 0.23590479999893432,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "prototype_reference",
+      "seconds": 0.3380270000006931,
+      "fps": 710.0024554237026,
+      "predict_s": 0.3165848000016922,
+      "adapter_s": 0.021442199999000877,
+      "letterbox_s": 0.10060790000170527,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 10,
+        "gpu_util_mean_percent": 22.6,
+        "gpu_util_max_percent": 25,
+        "card_peak_gib": 3.239990234375
+      },
+      "runs": [
+        {
+          "seconds": 0.33029090000036376,
+          "fps": 726.6321899868742,
+          "predict_s": 0.30837869999868417,
+          "adapter_s": 0.021912200001679594,
+          "letterbox_s": 0.0969375000013315
+        },
+        {
+          "seconds": 0.3408288000000539,
+          "fps": 704.165845139736,
+          "predict_s": 0.3191880000003948,
+          "adapter_s": 0.021640799999659066,
+          "letterbox_s": 0.10089690000040719
+        },
+        {
+          "seconds": 0.3380270000006931,
+          "fps": 710.0024554237026,
+          "predict_s": 0.3165848000016922,
+          "adapter_s": 0.021442199999000877,
+          "letterbox_s": 0.10060790000170527
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "prototype_integer_masks",
+      "seconds": 0.31983930000023975,
+      "fps": 750.376829863685,
+      "predict_s": 0.3103451999995741,
+      "adapter_s": 0.00949410000066564,
+      "letterbox_s": 0.09734709999793267,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 10,
+        "gpu_util_mean_percent": 24.5,
+        "gpu_util_max_percent": 26,
+        "card_peak_gib": 3.2384033203125
+      },
+      "runs": [
+        {
+          "seconds": 0.31983930000023975,
+          "fps": 750.376829863685,
+          "predict_s": 0.3103451999995741,
+          "adapter_s": 0.00949410000066564,
+          "letterbox_s": 0.09734709999793267
+        },
+        {
+          "seconds": 0.31950870000036957,
+          "fps": 751.1532549809203,
+          "predict_s": 0.3101427000001422,
+          "adapter_s": 0.009366000000227359,
+          "letterbox_s": 0.10038079999867477
+        },
+        {
+          "seconds": 0.32139079999979003,
+          "fps": 746.7544186086124,
+          "predict_s": 0.31212350000078004,
+          "adapter_s": 0.009267299999009992,
+          "letterbox_s": 0.09802910000053089
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "prototype_batched_native",
+      "seconds": 0.3166713999999047,
+      "fps": 757.8834084798067,
+      "predict_s": 0.3074383000002854,
+      "adapter_s": 0.009233099999619299,
+      "letterbox_s": 0.09641360000023269,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 10,
+        "gpu_util_mean_percent": 24.3,
+        "gpu_util_max_percent": 27,
+        "card_peak_gib": 3.39404296875
+      },
+      "runs": [
+        {
+          "seconds": 0.3152464000004329,
+          "fps": 761.3092488912496,
+          "predict_s": 0.3063157000024148,
+          "adapter_s": 0.008930699998018099,
+          "letterbox_s": 0.09742439999990893
+        },
+        {
+          "seconds": 0.3166713999999047,
+          "fps": 757.8834084798067,
+          "predict_s": 0.3074383000002854,
+          "adapter_s": 0.009233099999619299,
+          "letterbox_s": 0.09641360000023269
+        },
+        {
+          "seconds": 0.32128219999958674,
+          "fps": 747.0068369810364,
+          "predict_s": 0.3121361000003162,
+          "adapter_s": 0.009146099999270518,
+          "letterbox_s": 0.09790700000212382
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "prototype_cached_preprocess_batched_native",
+      "seconds": 0.12792239999998856,
+      "fps": 1876.137408303952,
+      "predict_s": 0.11881609999909415,
+      "adapter_s": 0.009106300000894407,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 4,
+        "gpu_util_mean_percent": 22.75,
+        "gpu_util_max_percent": 25,
+        "card_peak_gib": 3.3934326171875
+      },
+      "runs": [
+        {
+          "seconds": 0.12677200000052835,
+          "fps": 1893.1625279951388,
+          "predict_s": 0.11812300000019604,
+          "adapter_s": 0.008649000000332308,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.12987710000015795,
+          "fps": 1847.9008231605735,
+          "predict_s": 0.12061089999951946,
+          "adapter_s": 0.009266200000638491,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.12792239999998856,
+          "fps": 1876.137408303952,
+          "predict_s": 0.11881609999909415,
+          "adapter_s": 0.009106300000894407,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_sparse",
+      "mode": "prototype_threaded_preprocess_batched_native",
+      "seconds": 0.1825618000002578,
+      "fps": 1314.623322073189,
+      "predict_s": 0.16706970000177535,
+      "adapter_s": 0.015492099998482445,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 19
+      },
+      "telemetry": {
+        "samples": 6,
+        "gpu_util_mean_percent": 27,
+        "gpu_util_max_percent": 29,
+        "card_peak_gib": 3.3936767578125
+      },
+      "runs": [
+        {
+          "seconds": 0.18163869999989402,
+          "fps": 1321.3043255657524,
+          "predict_s": 0.16967890000250918,
+          "adapter_s": 0.011959799997384835,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.18915569999990112,
+          "fps": 1268.7960235939254,
+          "predict_s": 0.17398930000035762,
+          "adapter_s": 0.0151663999995435,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.1825618000002578,
+          "fps": 1314.623322073189,
+          "predict_s": 0.16706970000177535,
+          "adapter_s": 0.015492099998482445,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "prototype_reference",
+      "seconds": 0.7683200999999826,
+      "fps": 312.3698052413381,
+      "predict_s": 0.5014054000002943,
+      "adapter_s": 0.2669146999996883,
+      "letterbox_s": 0.10343240000111109,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 25,
+        "gpu_util_mean_percent": 17.92,
+        "gpu_util_max_percent": 23,
+        "card_peak_gib": 3.40643310546875
+      },
+      "runs": [
+        {
+          "seconds": 0.7798051999998279,
+          "fps": 307.76917106997104,
+          "predict_s": 0.5085863000022073,
+          "adapter_s": 0.2712188999976206,
+          "letterbox_s": 0.10430710000127874
+        },
+        {
+          "seconds": 0.7683200999999826,
+          "fps": 312.3698052413381,
+          "predict_s": 0.5014054000002943,
+          "adapter_s": 0.2669146999996883,
+          "letterbox_s": 0.10343240000111109
+        },
+        {
+          "seconds": 0.7588633000004847,
+          "fps": 316.26249418023866,
+          "predict_s": 0.4899712999977055,
+          "adapter_s": 0.26889200000277924,
+          "letterbox_s": 0.10108889999992243
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "prototype_integer_masks",
+      "seconds": 0.6144293000006655,
+      "fps": 390.60637244958866,
+      "predict_s": 0.5004780000026585,
+      "adapter_s": 0.11395129999800702,
+      "letterbox_s": 0.1023709000000963,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 21,
+        "gpu_util_mean_percent": 22.714285714285715,
+        "gpu_util_max_percent": 30,
+        "card_peak_gib": 3.4093017578125
+      },
+      "runs": [
+        {
+          "seconds": 0.6144293000006655,
+          "fps": 390.60637244958866,
+          "predict_s": 0.5004780000026585,
+          "adapter_s": 0.11395129999800702,
+          "letterbox_s": 0.1023709000000963
+        },
+        {
+          "seconds": 0.6205053000003318,
+          "fps": 386.78154723234707,
+          "predict_s": 0.507972500001415,
+          "adapter_s": 0.11253279999891674,
+          "letterbox_s": 0.1084352999987459
+        },
+        {
+          "seconds": 0.6037950999998429,
+          "fps": 397.48583584077187,
+          "predict_s": 0.493575200000123,
+          "adapter_s": 0.11021989999971993,
+          "letterbox_s": 0.10126919999947859
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "prototype_batched_native",
+      "seconds": 0.5674349999999322,
+      "fps": 422.95593327875207,
+      "predict_s": 0.45595329999923706,
+      "adapter_s": 0.11148170000069513,
+      "letterbox_s": 0.10690299999987474,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 20,
+        "gpu_util_mean_percent": 24.3,
+        "gpu_util_max_percent": 28,
+        "card_peak_gib": 3.6488037109375
+      },
+      "runs": [
+        {
+          "seconds": 0.5613961999997628,
+          "fps": 427.50556558826264,
+          "predict_s": 0.4508301999994728,
+          "adapter_s": 0.11056600000028993,
+          "letterbox_s": 0.10044940000261704
+        },
+        {
+          "seconds": 0.5838252999992619,
+          "fps": 411.08187671946285,
+          "predict_s": 0.47265880000031757,
+          "adapter_s": 0.11116649999894435,
+          "letterbox_s": 0.1106644999999844
+        },
+        {
+          "seconds": 0.5674349999999322,
+          "fps": 422.95593327875207,
+          "predict_s": 0.45595329999923706,
+          "adapter_s": 0.11148170000069513,
+          "letterbox_s": 0.10690299999987474
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "prototype_cached_preprocess_batched_native",
+      "seconds": 0.36805460000050516,
+      "fps": 652.0771646371777,
+      "predict_s": 0.25446889999966515,
+      "adapter_s": 0.11358570000084,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 14,
+        "gpu_util_mean_percent": 20,
+        "gpu_util_max_percent": 37,
+        "card_peak_gib": 3.6488037109375
+      },
+      "runs": [
+        {
+          "seconds": 0.3575771999994686,
+          "fps": 671.1837331920399,
+          "predict_s": 0.2487620000001698,
+          "adapter_s": 0.10881519999929878,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.36805460000050516,
+          "fps": 652.0771646371777,
+          "predict_s": 0.25446889999966515,
+          "adapter_s": 0.11358570000084,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.3683842000000368,
+          "fps": 651.4937394165548,
+          "predict_s": 0.25440550000166695,
+          "adapter_s": 0.11397869999836985,
+          "letterbox_s": 0.0
+        }
+      ]
+    },
+    {
+      "dataset": "generated_dense",
+      "mode": "prototype_threaded_preprocess_batched_native",
+      "seconds": 0.42609689999972034,
+      "fps": 563.2521616565564,
+      "predict_s": 0.30384959999992134,
+      "adapter_s": 0.122247299999799,
+      "letterbox_s": 0.0,
+      "validation": {
+        "same_detection_counts_and_classes": true,
+        "max_box_difference_px": 0,
+        "minimum_mask_iou": 1.0,
+        "exact_boxes_and_masks": true,
+        "detections": 240
+      },
+      "telemetry": {
+        "samples": 16,
+        "gpu_util_mean_percent": 28.3125,
+        "gpu_util_max_percent": 39,
+        "card_peak_gib": 3.6468505859375
+      },
+      "runs": [
+        {
+          "seconds": 0.42534929999965243,
+          "fps": 564.2421416943583,
+          "predict_s": 0.30918389999897045,
+          "adapter_s": 0.11616540000068198,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.42609689999972034,
+          "fps": 563.2521616565564,
+          "predict_s": 0.30384959999992134,
+          "adapter_s": 0.122247299999799,
+          "letterbox_s": 0.0
+        },
+        {
+          "seconds": 0.4367188000005626,
+          "fps": 549.5527098895005,
+          "predict_s": 0.318347200000062,
+          "adapter_s": 0.11837160000050062,
+          "letterbox_s": 0.0
+        }
+      ]
+    }
+  ],
+  "note": "Medians of warmed runs. No production code changed. Cached GPU preprocessing is an upper-bound experiment. Native timings require normal synchronized Profile; disabled in no_sync cases.",
+  "positive_source_frames": 19
+}
