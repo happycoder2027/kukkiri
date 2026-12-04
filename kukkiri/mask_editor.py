@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import uuid
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QEvent, QThread, QItemSelectionModel
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QProcessEnvironment, QEvent, QThread, QItemSelectionModel
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
@@ -48,6 +49,8 @@ class MaskCanvas(QWidget):
         super().__init__(parent)
         self.setMinimumSize(480, 270)
         self.frame = self.project = None
+        self.display_frame=None
+        self.read_only=False
         self.fi, self.region_id, self.mode = 0, None, "edit"
         self.selected_ids = set()
         self.locked_region_id = None
@@ -177,10 +180,11 @@ class MaskCanvas(QWidget):
         painter.fillRect(self.rect(), QColor("#181818"))
         if self.frame is None:
             return
-        rgb = np.ascontiguousarray(self.frame[..., ::-1])
-        h, w = rgb.shape[:2]
+        rgb = np.ascontiguousarray((self.display_frame if self.display_frame is not None else self.frame)[..., ::-1])
+        ih, iw = rgb.shape[:2]
+        h,w=self.frame.shape[:2]
         self._update_view()
-        painter.drawImage(self.image_rect, QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888))
+        painter.drawImage(self.image_rect, QImage(rgb.data, iw, ih, rgb.strides[0], QImage.Format.Format_RGB888))
         if self.overlays or self.stroke is not None:
             enabled, excluded, overlap, outlines = self.overlay_layers((h, w))
             if self.preview_export and self.stroke is None and self.move_drag is None:
@@ -586,6 +590,7 @@ class MaskCanvas(QWidget):
             event.accept(); return
         if self.frame is None or not self.image_rect.contains(event.position()):
             return
+        if self.read_only: event.accept(); return
         self.interaction.emit()
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         point = self._normal(event.position())
@@ -664,6 +669,7 @@ class MaskCanvas(QWidget):
         self._update_view(); self.update()
 
     def _right_click(self, position, global_position):
+        if self.read_only: return
         if not self.image_rect.contains(position): return
         if self.mode=="polygon" and self.draft:
             if len(self.draft)>=3: self.edited.emit(self.draft)
@@ -806,7 +812,8 @@ class PropagationWorker(QThread):
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
-                 detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None):
+                 detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None,
+                 render_options=None):
         super().__init__(parent)
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
@@ -831,6 +838,17 @@ class MaskReviewDialog(QDialog):
         self.last_edit = None
         self.navigation_source = None  # Region/frame reference, not a cached video frame.
         self.worker = self.scan_temp = None
+        self.render_worker=self.render_temp=None
+        self.render_options=render_options
+        self.render_stopping=False
+        self.export_temporal_smoothing=temporal_smoothing
+        self.preview_runs=[]; self.preview_pixels=None; self.preview_source_frame=None
+        self.preview_project_digest=None; self.preview_loaded_key=None
+        self.preview_timer=QTimer(self); self.preview_timer.setInterval(750)
+        self.preview_timer.timeout.connect(self._poll_render)
+        self.render_follow_timer=QTimer(self)
+        self.render_follow_timer.setInterval(max(1,round(1000/self.project['fps'])))
+        self.render_follow_timer.timeout.connect(self._advance_render_preview)
         self.propagation_worker = self.propagation_progress = None
         self.continuity_worker = None
         self.continuity_revision, self.continuity_closed = 0, False
@@ -873,6 +891,11 @@ class MaskReviewDialog(QDialog):
         self.overlay = QCheckBox(tr("Show masks"))
         self.overlay.setChecked(True)
         self.overlay.toggled.connect(lambda on: (setattr(self.canvas, "overlays", on), self.canvas.update()))
+        self.preview_view=QComboBox()
+        self.preview_view.addItem(tr('Source'),'source')
+        self.preview_view.addItem(tr('Last rendered result'),'rendered')
+        self.preview_view.currentIndexChanged.connect(self._update_rendered_view)
+        self.preview_view.setToolTip(tr('Switch source / final rendered pixels. Masks remain editable in source coordinates. Older render snapshots are labelled; AI clip cache entries alone are not final previews.'))
         self.tool = QComboBox()
         for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
                             ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
@@ -1038,13 +1061,28 @@ class MaskReviewDialog(QDialog):
         self.object_history_remove.clicked.connect(lambda:self._set_object_history(False))
         self.object_history_label=QLabel()
         self.object_history_label.setWordWrap(True)
+        self.anchor_set=QPushButton(tr('Keep this rendered appearance'))
+        self.anchor_set.clicked.connect(self._set_anchor)
+        self.anchor_enabled=QCheckBox(tr('Use appearance anchor'))
+        self.anchor_enabled.toggled.connect(self._anchor_changed)
+        self.anchor_strength=QSpinBox(); self.anchor_strength.setRange(0,100); self.anchor_strength.setSuffix('%')
+        self.anchor_strength.setValue(90); self.anchor_strength.valueChanged.connect(self._anchor_changed)
+        self.anchor_remove=QPushButton(tr('Remove appearance anchor'))
+        self.anchor_remove.clicked.connect(self._remove_anchor)
+        self.anchor_align=QCheckBox(tr('Show anchor alignment'))
+        self.anchor_align.toggled.connect(self._update_rendered_view)
+        self.anchor_info=QLabel(); self.anchor_info.setWordWrap(True)
+        _help_on(tr('Choose a good rendered frame before coverage, select its named object, then keep its appearance. Keep the full cup silhouette under the bill and give the bill foreground priority: only visible owned pixels are restored. The frozen reference survives partial/full coverage and shrinking. Motion keys align its extent; rotation needs a new anchor. History resets and scene cuts stop an older anchor. Works independently of temporal smoothing.'),
+                 self.anchor_set,self.anchor_enabled,self.anchor_strength,self.anchor_align,self.anchor_info)
         for label,field in ((tr("Selected object"),self.object_combo),(tr("New object name"),self.object_name),
                             (tr("Object name"),self.object_rename),("",self.object_rename_button),
                             ("",self.object_new),("",self.object_edit),("",self.object_redraw),("",self.object_link),
                             (tr("Retain appearance across hidden gaps"),self.object_gap),
                             (tr("Hidden interval end frame (included)"),self.object_hide_end),
                             ("",self.object_hide),("",self.object_show),("",self.object_front),
-                            ("",self.object_history_start),("",self.object_history_remove),("",self.object_history_label)):
+                            ("",self.object_history_start),("",self.object_history_remove),("",self.object_history_label),
+                            ('',self.anchor_set),('',self.anchor_enabled),(tr('Anchor strength'),self.anchor_strength),
+                            ('',self.anchor_align),('',self.anchor_remove),('',self.anchor_info)):
             object_form.addRow(label,field)
         _help_on(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."),
                  self.object_group,self.object_combo,self.object_new,self.object_edit,self.object_gap,self.object_hide,self.object_show,self.object_front)
@@ -1119,6 +1157,26 @@ class MaskReviewDialog(QDialog):
         self.cancel_scan = QPushButton(tr("Cancel detection"))
         self.cancel_scan.setEnabled(False)
         self.cancel_scan.clicked.connect(self._cancel_scan)
+        self.render_group=QGroupBox(tr('Rendered review'))
+        render_form=QFormLayout(self.render_group)
+        render_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.preview_run=QComboBox()
+        self.preview_run.currentIndexChanged.connect(self._preview_run_changed)
+        self.preview_info=QLabel(); self.preview_info.setWordWrap(True)
+        self.render_through=QSpinBox(); self.render_through.setRange(self.first_frame,self.stop_frame-1)
+        self.render_through.setValue(self.stop_frame-1)
+        self.render_start=QPushButton(tr('Render review through this frame'))
+        self.render_start.clicked.connect(self._render_review)
+        self.render_stop=QPushButton(tr('Stop review render')); self.render_stop.setEnabled(False)
+        self.render_stop.clicked.connect(self._stop_review_render)
+        self.render_follow=QCheckBox(tr('Follow rendered frames')); self.render_follow.setChecked(True)
+        self.render_start.setEnabled(render_options is not None)
+        _help_on(tr('Uses current export settings and saves masks before rendering. Always starts at the review period start to rebuild exact blending history; cached AI clips can be reused. Set an inclusive end frame or stop after the current AI batch. Completed preview frames and cache are kept. Preview pixels are bounded and may be evicted; approved anchors are embedded in the mask file.'),
+                 self.render_start,self.render_through,self.render_stop,self.preview_run,self.preview_info)
+        for label,widget in ((tr('Render snapshot'),self.preview_run),('',self.preview_info),
+                             (tr('Render through source frame'),self.render_through),('',self.render_start),
+                             ('',self.render_stop),('',self.render_follow)):
+            render_form.addRow(label,widget)
         open_project = QPushButton(tr("Open mask project"))
         open_project.clicked.connect(self._open)
         self.status = QLabel()
@@ -1128,7 +1186,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
         _help_on(mask_help,self.overlay,self.regions)
         sidebar = QVBoxLayout()
-        for widget in (self.project_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.merge_selection_label,self.merge_button,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, QLabel(tr("Start frame")),
+        for widget in (self.project_group,self.render_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.merge_selection_label,self.merge_button,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -1152,7 +1210,7 @@ class MaskReviewDialog(QDialog):
         view.addWidget(self.continuity_bar)
         view.addWidget(self.timeline)
         bar = QHBoxLayout()
-        for widget in (prev, self.play, nxt, self.frame_box, self.position, self.overlay):
+        for widget in (prev, self.play, nxt, self.frame_box, self.position, self.preview_view,self.overlay):
             bar.addWidget(widget,1 if widget is self.position else 0)
         view.addLayout(bar)
         tools = QHBoxLayout()
@@ -1217,8 +1275,207 @@ class MaskReviewDialog(QDialog):
         layout.addWidget(self.buttons)
         self._list()
         self._seek(self.first_frame)
+        self._load_preview_runs()
         QApplication.instance().installEventFilter(self)
         self.canvas.setFocus()
+
+    def _load_preview_runs(self, preferred=None):
+        from kukkiri import render_preview
+        selected=preferred or self.preview_run.currentData()
+        self.preview_runs=render_preview.runs(self.src)
+        self.preview_run.blockSignals(True); self.preview_run.clear()
+        for run in self.preview_runs:
+            label=tr('Frame {frame} · {state}',frame=int(math.floor(run['offset']+run['latest']*run['step']+1e-6)),
+                     state=tr('Complete') if run.get('complete') else tr('Partial render'))
+            self.preview_run.addItem(label,run['run'])
+        index=self.preview_run.findData(selected)
+        if index>=0: self.preview_run.setCurrentIndex(index)
+        self.preview_run.blockSignals(False)
+        if self.preview_runs and not getattr(self,'_preview_digest_initialized',False):
+            self.preview_project_digest=run_project_io(self,lambda:render_preview.mask_digest(self.project),'Checking rendered snapshot…')
+            self._preview_digest_initialized=True
+        self._update_rendered_view()
+
+    def _selected_preview(self):
+        return next((r for r in self.preview_runs if r['run']==self.preview_run.currentData()),None)
+
+    def _preview_run_changed(self):
+        self.preview_loaded_key=None
+        self._update_rendered_view()
+
+    def _update_rendered_view(self, *unused):
+        if not hasattr(self,'preview_info') or self.frame is None: return
+        from kukkiri import render_preview
+        run=self._selected_preview()
+        key=(run['run'],self.fi,run['latest']) if run else None
+        if key!=self.preview_loaded_key:
+            result=render_preview.read_frame(self.src,run,self.fi) if run else None
+            self.preview_pixels,self.preview_source_frame=result if result is not None else (None,None)
+            self.preview_loaded_key=key
+        rendered=self.preview_view.currentData()=='rendered'
+        self.canvas.display_frame=self.preview_pixels if rendered else None
+        if self.preview_pixels is None:
+            text=tr('No cached final frame here; showing source. Render this review period first, or choose another snapshot. Older cached frames may have been evicted.')
+        else:
+            state=(tr('Saved masks match') if self.preview_project_digest is not None and run['mask_digest']==self.preview_project_digest
+                   else tr('Earlier mask snapshot'))
+            text=tr('Rendered source frame {frame} · {state}. Export settings may differ.',frame=self.preview_source_frame,state=state)
+        self.preview_info.setText(text)
+        self.preview_view.setToolTip(text+'\n\n'+tr('Switch source / final rendered pixels. Masks remain editable in source coordinates. Older render snapshots are labelled; AI clip cache entries alone are not final previews.'))
+        region=self._object_region()
+        if self.anchor_align.isChecked() and region is not None:
+            from kukkiri.appearance_anchor import alignment
+            background=self.canvas.display_frame if self.canvas.display_frame is not None else self.frame
+            h,w=background.shape[:2]; scale=min(1.,1024/max(h,w))
+            background=cv2.resize(background,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_AREA)
+            self.canvas.display_frame=alignment(self.project,region['object_id'],self.fi,background)
+        self._anchor_details(); self.canvas.update()
+
+    def _anchor_details(self):
+        if not hasattr(self,'anchor_set'): return
+        region=self._object_region(); anchor=region.get('appearance_anchor') if region else None
+        ready=region is not None and not self._busy()
+        self.anchor_set.setEnabled(ready and self.preview_view.currentData()=='rendered' and not self.anchor_align.isChecked()
+                                   and self.preview_pixels is not None and self.preview_source_frame==self.fi)
+        self.anchor_enabled.blockSignals(True); self.anchor_strength.blockSignals(True)
+        self.anchor_enabled.setChecked(bool(anchor and anchor['enabled']))
+        self.anchor_strength.setValue(round(anchor['strength']*100) if anchor else 90)
+        self.anchor_enabled.blockSignals(False); self.anchor_strength.blockSignals(False)
+        for field in (self.anchor_enabled,self.anchor_strength,self.anchor_remove,self.anchor_align):
+            field.setEnabled(ready and anchor is not None)
+        if anchor:
+            from kukkiri.appearance_anchor import active
+            suffix=tr('Active here') if active(self.project,region,self.fi) else tr('Inactive here: disabled, before anchor, or after history reset / scene cut')
+            self.anchor_info.setText(tr('Anchor: source frame {frame} · {state}',frame=anchor['frame'],state=suffix))
+        else: self.anchor_info.setText(tr('No appearance anchor. Choose a good rendered frame and a named object.'))
+
+    def _set_anchor(self):
+        if self._busy(): return
+        self.timer.stop(); self.canvas.finish_stroke()
+        region=self._object_region(); run=self._selected_preview()
+        if region is None or run is None or self.preview_pixels is None or self.preview_source_frame!=self.fi: return
+        from kukkiri import appearance_anchor,render_preview
+        ownership=render_preview.read_ownership(self.src,run,self.fi,region['object_id'])
+        if ownership is None:
+            self.status.setText(tr('This render has no saved visible mask for the selected object. Render it as a named object first.')); return
+        try:
+            anchor=appearance_anchor.capture(self.project,region['object_id'],self.fi,self.preview_pixels,
+                                             strength=self.anchor_strength.value()/100,ownership=ownership)
+        except (ValueError,KeyError,cv2.error) as error:
+            self.status.setText(str(error)); return
+        self._remember(); appearance_anchor.assign(self.project,region['object_id'],anchor)
+        self.dirty=True; self._refresh()
+
+    def _anchor_changed(self, *unused):
+        if self._busy(): return
+        region=self._object_region()
+        if region is None or not region.get('appearance_anchor'): return
+        from kukkiri.appearance_anchor import assign
+        anchor=dict(region['appearance_anchor'],enabled=self.anchor_enabled.isChecked(),strength=self.anchor_strength.value()/100)
+        if anchor==region['appearance_anchor']: return
+        self.canvas.finish_stroke(); self._remember(); assign(self.project,region['object_id'],anchor)
+        self.dirty=True; self._refresh()
+
+    def _remove_anchor(self):
+        if self._busy(): return
+        region=self._object_region()
+        if region is None or not region.get('appearance_anchor'): return
+        from kukkiri.appearance_anchor import assign
+        self._remember(); assign(self.project,region['object_id'],None)
+        self.dirty=True; self.anchor_align.setChecked(False); self._refresh()
+
+    def _render_review(self):
+        if self._busy() or self.render_options is None: return
+        self.timer.stop(); self.canvas.finish_stroke()
+        try:
+            from kukkiri import render_preview,health
+            def save():
+                masks.save(self.project,self.project_path)
+                return masks.fingerprint(self.project),render_preview.mask_digest(self.project)
+            self.saved_fingerprint,self.preview_project_digest=run_project_io(self,save,'Saving mask project…')
+            self._preview_digest_initialized=True; self.dirty=False
+            self.render_temp=tempfile.TemporaryDirectory(prefix='kukkiri_review_render_')
+            directory=Path(self.render_temp.name)
+            self.render_run_id=uuid.uuid4().hex; self.render_stopping=False
+            self.render_stop_path=directory/'stop-requested'
+            self.render_log_path=health.log_dir()/f'review-render-{self.render_run_id}.log'
+            self.render_log_path.parent.mkdir(parents=True,exist_ok=True)
+            self.render_log=self.render_log_path.open('w',encoding='utf-8')
+            args=['-m','kukkiri','restore',str(self.src),'-o',str(directory/'review.mp4'),
+                  '--mask-project',str(self.project_path),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
+                  '--no-checkpoints',
+                  '--start',str(self.first_frame/self.project['fps']),
+                  '--duration',str((self.render_through.value()+1-self.first_frame)/self.project['fps'])]
+            self.render_log.write(' '.join(args)+'\n'); self.render_log.flush()
+            self.render_worker=QProcess(self)
+            env=QProcessEnvironment.systemEnvironment()
+            env.insert('KUKKIRI_REVIEW_PREVIEW_RUN',self.render_run_id)
+            env.insert('KUKKIRI_REVIEW_STOP_FILE',str(self.render_stop_path))
+            env.insert('KUKKIRI_SPLIT','0')
+            env.insert('PYTHONWARNINGS','ignore')
+            self.render_worker.setProcessEnvironment(env)
+            self.render_worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.render_worker.readyReadStandardOutput.connect(self._render_read)
+            self.render_worker.finished.connect(self._render_finished)
+            self.render_worker.errorOccurred.connect(self._render_error)
+            self.canvas.read_only=True; self.render_start.setEnabled(False); self.render_stop.setEnabled(True)
+            self._render_disabled=[]
+            for widget in (self.project_group,self.coverage_group,self.object_group,self.motion_group,self.confidence_group,
+                           self.propagation_group,self.reset_group,self.tool,self.brush_size,self.undo_button,self.redo_button,
+                           self.detect,self.detect_frame,self.render_through,self.start,self.end,self.regions):
+                self._render_disabled.append((widget,widget.isEnabled())); widget.setEnabled(False)
+            self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
+            self.preview_view.setCurrentIndex(self.preview_view.findData('rendered'))
+            self.timeline.setValue(self.first_frame)
+            self.preview_timer.start(); self.render_follow_timer.start(); self._anchor_details()
+            self.status.setText(tr('Rendering saved masks. Stop keeps completed preview frames; editing resumes when rendering stops.'))
+            self.render_worker.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),args)
+        except Exception as error:
+            self.status.setText(str(error)); self._render_finished(1)
+
+    def _render_read(self):
+        if self.render_worker is None: return
+        text=bytes(self.render_worker.readAllStandardOutput()).decode(errors='replace')
+        if getattr(self,'render_log',None): self.render_log.write(text); self.render_log.flush()
+        lines=text.replace('\r','\n').strip().splitlines()
+        if lines and not self.render_stopping: self.status.setText(lines[-1][-240:])
+
+    def _render_error(self,error):
+        if error==QProcess.ProcessError.FailedToStart: self._render_finished(1)
+
+    def _poll_render(self):
+        self._load_preview_runs(preferred=getattr(self,'render_run_id',None))
+
+    def _advance_render_preview(self):
+        run=self._selected_preview()
+        if self.render_worker is not None and self.render_follow.isChecked() and run is not None and run['run']==self.render_run_id:
+            latest=int(math.floor(run['offset']+run['latest']*run['step']+1e-6))
+            first=int(math.floor(run['offset']+(run.get('first') or 0)*run['step']+1e-6))
+            frame=max(self.fi+1,first)
+            if frame<=latest: self.timeline.setValue(min(self.stop_frame-1,max(self.first_frame,frame)))
+
+    def _stop_review_render(self):
+        if self.render_worker is None: return
+        self.render_stop_path.touch(); self.render_stopping=True
+        self.render_stop.setEnabled(False)
+        self.status.setText(tr('Stopping after the current AI batch; completed preview frames and cache will be kept.'))
+
+    def _render_finished(self,code,*unused):
+        self._render_read(); self.preview_timer.stop(); self.render_follow_timer.stop()
+        worker,self.render_worker=self.render_worker,None
+        if worker is not None: worker.deleteLater()
+        if getattr(self,'render_log',None): self.render_log.close(); self.render_log=None
+        if self.render_temp is not None: self.render_temp.cleanup(); self.render_temp=None
+        self.canvas.read_only=False; self.render_stop.setEnabled(False)
+        for widget,enabled in getattr(self,'_render_disabled',[]): widget.setEnabled(enabled)
+        self._render_disabled=[]
+        self.render_start.setEnabled(self.render_options is not None)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
+        self._load_preview_runs(preferred=getattr(self,'render_run_id',None))
+        self._refresh()
+        message=tr('Review render stopped; completed frames are available.') if self.render_stopping else (
+            tr('Review render complete. Switch source / rendered result to compare.') if code==0 else tr('Review render failed. Completed frames remain available.'))
+        self.status.setText(message+' '+str(getattr(self,'render_log_path','')))
 
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
@@ -1669,7 +1926,7 @@ class MaskReviewDialog(QDialog):
         self._set_continuity_hint(region.get('object_name',name)+" · "+summary,tag+"\n"+text)
 
     def _busy(self):
-        return self.worker is not None or self.propagation_worker is not None
+        return self.worker is not None or self.propagation_worker is not None or self.render_worker is not None
 
     def _snapshot(self):
         # Compressed automatic samples are immutable in this editor; share them
@@ -1681,6 +1938,7 @@ class MaskReviewDialog(QDialog):
         return project
 
     def _remember(self):
+        self.preview_project_digest=None
         self.undo_stack.append(self._snapshot())
         self.undo_stack = self.undo_stack[-30:]
         self.redo_stack.clear()
@@ -1688,6 +1946,7 @@ class MaskReviewDialog(QDialog):
         self.redo_button.setEnabled(False)
 
     def _restore_snapshot(self, project):
+        self.preview_project_digest=None
         self.project, self.dirty = project, True
         self.last_edit = None
         self.navigation_source = None
@@ -1892,6 +2151,7 @@ class MaskReviewDialog(QDialog):
                     tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
         self.tool.setToolTip(self.tool_help+"\n\n"+brush_help)
         self.brush_size.setToolTip(self.brush_size_help+"\n\n"+brush_help)
+        self._update_rendered_view()
 
     def _next_frame(self):
         if self._busy():
@@ -2240,6 +2500,7 @@ class MaskReviewDialog(QDialog):
         self.status.setText(tr(message,source=origin,frame=target))
 
     def _range(self):
+        if self._busy(): return
         region = self._region()
         if region is None:
             return
@@ -2421,6 +2682,8 @@ class MaskReviewDialog(QDialog):
                 return project
             project=run_project_io(self,load_project,"Loading mask project…")
             self.project, self.project_path, self.current_id = project, Path(path), None
+            self.preview_project_digest=None
+            self._preview_digest_initialized=False
             backend=project.get("detector",{}).get("backend","rfdetr")
             index=self.detector_controls.backend.findData(backend)
             if index>=0: self.detector_controls.backend.setCurrentIndex(index)
@@ -2627,6 +2890,9 @@ class MaskReviewDialog(QDialog):
 
     def done(self, result):
         self.canvas.cancel_move()
+        if self.render_worker is not None:
+            self._stop_review_render()
+            return
         if self.propagation_worker is not None:
             self._cancel_propagation()
             self.status.setText(tr("Cancelling propagation; wait for it to finish before closing"))

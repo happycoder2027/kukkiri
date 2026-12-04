@@ -3,6 +3,69 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Source': ('원본', '原视频', '原影片'),
+    'Last rendered result': ('렌더 결과', '已渲染结果', '已算繪結果'),
+    'Rendered review': ('렌더 결과 검토', '渲染结果检查', '算繪結果檢查'),
+    'Render snapshot': ('렌더 스냅샷', '渲染快照', '算繪快照'),
+    'Render through source frame': ('원본 종료 프레임', '渲染至源视频帧', '算繪至來源影格'),
+    'Render review through this frame': ('이 프레임까지 검토 렌더', '渲染检查片段至此帧', '算繪檢查片段至此影格'),
+    'Stop review render': ('검토 렌더 중지', '停止检查渲染', '停止檢查算繪'),
+    'Follow rendered frames': ('렌더된 프레임 따라가기', '跟随已渲染帧播放', '跟隨已算繪影格播放'),
+    'Keep this rendered appearance': ('이 렌더 외형 유지', '保留此帧的渲染外观', '保留此影格的算繪外觀'),
+    'Use appearance anchor': ('외형 앵커 사용', '启用外观锚点', '啟用外觀錨點'),
+    'Anchor strength': ('앵커 강도', '外观锚点强度', '外觀錨點強度'),
+    'Remove appearance anchor': ('외형 앵커 제거', '移除外观锚点', '移除外觀錨點'),
+    'Show anchor alignment': ('앵커 정렬 미리보기', '预览锚点对齐', '預覽錨點對齊'),
+    'Partial render': ('부분 렌더', '部分渲染', '部分算繪'),
+    'Complete': ('완료', '已完成', '已完成'),
+    'Frame {frame} · {state}': ('프레임 {frame} · {state}', '第 {frame} 帧 · {state}', '第 {frame} 影格 · {state}'),
+    'Saved masks match': ('저장 마스크 일치', '与已保存蒙版一致', '與已儲存遮罩一致'),
+    'Earlier mask snapshot': ('이전 마스크 스냅샷', '较早的蒙版快照', '較早的遮罩快照'),
+    'Rendered source frame {frame} · {state}. Export settings may differ.': (
+        '렌더된 원본 프레임 {frame} · {state}. 내보내기 설정은 다를 수 있습니다.',
+        '渲染对应源帧 {frame} · {state}。导出设置可能不同。',
+        '算繪對應來源影格 {frame} · {state}。匯出設定可能不同。'),
+    'No cached final frame here; showing source. Render this review period first, or choose another snapshot. Older cached frames may have been evicted.': (
+        '이 위치에 최종 프레임 캐시가 없어 원본을 표시합니다. 검토 구간을 렌더하거나 다른 스냅샷을 선택하세요. 오래된 캐시는 삭제되었을 수 있습니다.',
+        '此处没有缓存的最终帧，当前显示原视频。请先渲染此检查区间，或选择其他快照；较早的缓存帧可能已被清理。',
+        '此處沒有快取的最終影格，目前顯示原影片。請先算繪此檢查區間，或選擇其他快照；較早的快取影格可能已被清理。'),
+    'Active here': ('현재 활성', '当前生效', '目前生效'),
+    'Inactive here: disabled, before anchor, or after history reset / scene cut': (
+        '현재 비활성: 꺼짐, 앵커 이전 또는 기록 초기화/장면 전환 이후',
+        '当前未生效：已关闭、位于锚点之前，或经过历史重置 / 场景切换',
+        '目前未生效：已關閉、位於錨點之前，或經過歷史重設 / 場景切換'),
+    'Anchor: source frame {frame} · {state}': ('앵커: 원본 프레임 {frame} · {state}', '外观锚点：源帧 {frame} · {state}', '外觀錨點：來源影格 {frame} · {state}'),
+    'No appearance anchor. Choose a good rendered frame and a named object.': (
+        '외형 앵커 없음. 좋은 렌더 프레임과 이름 있는 물체를 선택하세요.',
+        '尚无外观锚点。请切换到满意的已渲染帧并选择一个命名对象。',
+        '尚無外觀錨點。請切換到滿意的已算繪影格並選擇一個命名物件。'),
+    'This render has no saved visible mask for the selected object. Render it as a named object first.': (
+        '이 렌더에 선택한 물체의 가시 마스크가 없습니다. 먼저 이름 있는 물체로 렌더하세요.',
+        '此渲染没有保存所选对象的可见蒙版。请先将其设为命名对象并渲染。',
+        '此算繪沒有儲存所選物件的可見遮罩。請先將其設為命名物件並算繪。'),
+    'Rendering saved masks. Stop keeps completed preview frames; editing resumes when rendering stops.': (
+        '저장 마스크 렌더 중. 중지해도 완료된 미리보기는 유지됩니다. 중지 후 편집할 수 있습니다.',
+        '正在渲染已保存蒙版。停止后保留完成的预览帧，渲染停止后可继续编辑。',
+        '正在算繪已儲存遮罩。停止後保留完成的預覽影格，算繪停止後可繼續編輯。'),
+    'Stopping after the current AI batch; completed preview frames and cache will be kept.': (
+        '현재 AI 배치 후 중지합니다. 완료된 미리보기와 캐시는 유지됩니다.',
+        '当前 AI 批次完成后停止，已完成的预览帧和缓存将被保留。',
+        '目前 AI 批次完成後停止，已完成的預覽影格和快取將被保留。'),
+    'Review render stopped; completed frames are available.': ('검토 렌더 중지. 완료된 프레임은 볼 수 있습니다.', '检查渲染已停止，已完成的帧仍可查看。', '檢查算繪已停止，已完成的影格仍可查看。'),
+    'Review render complete. Switch source / rendered result to compare.': ('검토 렌더 완료. 원본/결과를 전환해 비교하세요.', '检查渲染完成。可切换原视频 / 已渲染结果进行比较。', '檢查算繪完成。可切換原影片 / 已算繪結果進行比較。'),
+    'Review render failed. Completed frames remain available.': ('검토 렌더 실패. 완료된 프레임은 유지됩니다.', '检查渲染失败，已完成的帧仍可查看。', '檢查算繪失敗，已完成的影格仍可查看。'),
+    'Switch source / final rendered pixels. Masks remain editable in source coordinates. Older render snapshots are labelled; AI clip cache entries alone are not final previews.': (
+        '원본/최종 렌더 전환. 마스크는 원본 좌표로 편집됩니다. 이전 결과는 표시되며 AI 클립 캐시만으로는 최종 미리보기가 아닙니다.',
+        '切换原视频 / 最终渲染像素，蒙版仍按源视频坐标编辑。旧渲染快照会有标记；仅有 AI 片段缓存不能作为最终预览。',
+        '切換原影片 / 最終算繪像素，遮罩仍按來源影片座標編輯。舊算繪快照會有標記；僅有 AI 片段快取不能作為最終預覽。'),
+    'Choose a good rendered frame before coverage, select its named object, then keep its appearance. Keep the full cup silhouette under the bill and give the bill foreground priority: only visible owned pixels are restored. The frozen reference survives partial/full coverage and shrinking. Motion keys align its extent; rotation needs a new anchor. History resets and scene cuts stop an older anchor. Works independently of temporal smoothing.': (
+        '가리기 전 좋은 렌더 프레임과 이름 있는 물체를 선택해 외형을 저장하세요. 지폐 아래에도 컵의 전체 윤곽을 유지하고 지폐를 앞으로 배치하면 보이는 픽셀만 복원합니다. 고정 참조는 부분/전체 가림과 축소에도 유지됩니다. 모션 키로 위치/크기를 맞추고 회전 시 새 앵커를 사용하세요. 기록 초기화/장면 전환 후 이전 앵커는 중지됩니다. 시간 평활화와 독립적입니다.',
+        '选择遮挡前满意的已渲染帧和命名对象，然后保留外观。杯子在纸币下面仍保留完整轮廓，并将纸币置于前景：只修复当前可见且归属该对象的像素。冻结的参考可跨越部分 / 完全遮挡和缩小。用运动关键帧对齐位置与大小，明显旋转时需新锚点。历史重置和场景切换会停止旧锚点；不依赖时序平滑开关。',
+        '選擇遮擋前滿意的已算繪影格和命名物件，然後保留外觀。杯子在紙幣下面仍保留完整輪廓，並將紙幣置於前景：只修復目前可見且歸屬該物件的像素。凍結的參考可跨越部分 / 完全遮擋和縮小。用移動關鍵影格對齊位置與大小，明顯旋轉時需新錨點。歷史重設和場景切換會停止舊錨點；不依賴時序平滑開關。'),
+    'Uses current export settings and saves masks before rendering. Always starts at the review period start to rebuild exact blending history; cached AI clips can be reused. Set an inclusive end frame or stop after the current AI batch. Completed preview frames and cache are kept. Preview pixels are bounded and may be evicted; approved anchors are embedded in the mask file.': (
+        '현재 내보내기 설정으로 마스크를 저장하고 렌더합니다. 정확한 혼합 기록을 위해 구간 처음부터 시작하며 AI 클립 캐시를 재사용할 수 있습니다. 종료 프레임은 포함됩니다. 현재 AI 배치 후 중지할 수 있고 완료된 미리보기/캐시는 유지됩니다. 미리보기 용량은 제한되어 오래된 프레임이 삭제될 수 있지만 승인한 앵커는 마스크 파일에 저장됩니다.',
+        '使用当前导出设置，渲染前保存蒙版。始终从检查区间起点重建准确的混合历史，可复用 AI 片段缓存。结束帧包含在内，也可在当前 AI 批次后停止。完成的预览帧和缓存会保留。预览有容量上限，旧帧可能被清理；批准的外观锚点嵌入蒙版文件中。',
+        '使用目前匯出設定，算繪前儲存遮罩。始終從檢查區間起點重建準確的混合歷史，可重用 AI 片段快取。結束影格包含在內，也可在目前 AI 批次後停止。完成的預覽影格和快取會保留。預覽有容量上限，舊影格可能被清理；核准的外觀錨點嵌入遮罩檔案中。'),
     "Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object.": (
         "Ctrl+휠: 브러시 지름을 5px씩 변경. 캔버스에서 Tab / Shift+Tab: 다음 / 이전의 보이는 물체.",
         "Ctrl+滚轮：每格调整画笔直径 5 px。在画布上按 Tab / Shift+Tab：切换下一个 / 上一个可见对象。",

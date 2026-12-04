@@ -175,6 +175,7 @@ class Track:
     object_max_gap: int = 1
     object_epoch: int = 0
     object_boxes: dict[int, Box] = field(default_factory=dict,repr=False)
+    appearance_anchors: dict[int, dict | None] = field(default_factory=dict,repr=False)
 
     @property
     def start(self) -> int:

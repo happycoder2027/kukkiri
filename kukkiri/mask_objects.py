@@ -25,7 +25,7 @@ def hidden(region, frame):
 
 def _metadata(region):
     return {key:copy.deepcopy(region[key]) for key in
-            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks") if key in region}
+            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks","appearance_anchor") if key in region}
 
 
 def set_history_break(project,object_id,frame,enabled=True):

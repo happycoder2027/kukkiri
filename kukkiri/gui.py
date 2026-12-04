@@ -1363,6 +1363,7 @@ class MainWindow(QMainWindow):
                                       detector_weights=self.detector_controls.weights.text(),
                                       mask_padding=self.mask_padding.value(),
                                       processing_max_pixels=1920*1088 if self.max_1080p.isChecked() else None,
+                                      render_options=self._review_render_options() if self.proc is None else None,
                                       gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
@@ -1389,6 +1390,24 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
         except Exception as e:
             QMessageBox.warning(self, tr("Review masks"), str(e))
+
+    def _review_render_options(self):
+        """Freeze the active export controls for an editor review subprocess."""
+        args=['--weights',self.weights.text(),'--model',self.model.currentData(),
+              '--temporal-smoothing',str(self.temporal_smoothing.value()/100),
+              '--render-cache-gb',str(self.render_cache_gb.value())]
+        if not self.render_cache.isChecked(): args.append('--no-render-cache')
+        if not self.compile_ltx.isChecked(): args.append('--no-ltx-compile')
+        if self.max_1080p.isChecked(): args.append('--max-1080p')
+        if self.keep_fps.isChecked(): args.append('--keep-fps')
+        if self.codec.currentData()!='h264': args+=['--codec',self.codec.currentData()]
+        if self.quality.currentData()!='same': args+=['--quality',self.quality.currentData()]
+        for flag,box in (('--gpu-memory',self.gpu_memory),('--ram',self.ram_limit),('--gpu-time',self.gpu_time)):
+            if box.currentData() and not (MAC and flag!='--ram'): args += [flag,box.currentData()]
+        # A review is one continuous timeline so final frames can be followed
+        # in order. Multi-GPU split exports remain available in the main queue.
+        if len(self.gpus)>1: args+=['--gpu',str(max(0,self._gpu()))]
+        return args
 
     def _pick_files(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS))

@@ -146,6 +146,43 @@ def test_warm_cache_skips_model_and_replays_identical_overlap_and_temporal_blend
     np.testing.assert_array_equal(warm, cold)
 
 
+def test_review_stop_finishes_current_frame_keeps_ai_cache_and_stops_pipeline(tmp_path):
+    from kukkiri.render_preview import PreviewStopped
+    frames=GeneratedFrames(count=12)
+    source=streaming.JobSource(len(frames))
+    tr=track(count=12); sp=list(range(12))
+    source.put((11,tr,sp,{fi:1. for fi in sp})); source.close(12)
+    output=[]; cache=cache_at(tmp_path/'ai-cache')
+    with pytest.raises(PreviewStopped,match='completed preview frames'):
+        streaming.restore_stream(source,frames,DeterministicPrimary(),lambda fi,f:output.append(fi),
+            clip_cache=cache,cache_namespace=NAMESPACE,stop_requested=lambda:len(output)>=3)
+    assert output==[0,1,2] and cache.stats['writes']>0
+
+
+def test_anchor_edits_reuse_model_clips_and_temporal_history_keeps_final_appearance(tmp_path):
+    from kukkiri import appearance_anchor,mask_objects,mask_review as masks
+    cache=cache_at(tmp_path/'ai-cache')
+    source_path=tmp_path/'generated-source.mp4'; source_path.write_bytes(b'generated source metadata')
+    project=masks.new_project(source_path,160,112,30.,12)
+    ordinary=masks.add_region(project,0,[[.15,.2],[.4,.2],[.4,.7],[.15,.7]],0,11)
+    obj=mask_objects.create(project,'Cup',0,12,[ordinary['id']]); ordinary['enabled']=False
+    image=np.full((112,160,3),80,np.uint8)
+    anchor=appearance_anchor.capture(project,obj['object_id'],0,image,strength=1.)
+    def run(approved):
+        frames=GeneratedFrames(count=12); source=streaming.JobSource(12)
+        stats={'n_frames':0,'n_detections':0,'n_tracks':0,'tracks':[]}
+        if approved: appearance_anchor.assign(project,obj['object_id'],anchor)
+        masks.produce_jobs(project,frames,source,stats)
+        model=DeterministicPrimary(); out=[]
+        streaming.restore_stream(source,frames,model,lambda fi,f:out.append(f.numpy().copy()),
+            temporal_smoothing=.9,clip_cache=cache,cache_namespace=NAMESPACE)
+        return np.stack(out),model
+    first,model=run(False); assert model.calls
+    second,model=run(True); assert not model.calls
+    assert not np.array_equal(first,second)
+    assert np.all(second[:,35:60,30:50]==80)
+
+
 @pytest.mark.parametrize('use_ltx',[False,True])
 def test_actual_render_manifest_drives_metadata_only_preflight(tmp_path,monkeypatch,use_ltx):
     from kukkiri.cache_preflight import PlanHistory,profile_for,analyze

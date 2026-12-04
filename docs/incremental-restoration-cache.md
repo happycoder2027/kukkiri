@@ -4,6 +4,11 @@ The first implementation is available for normal flat-video restoration. It cach
 outputs before refinement, overlap merging, smoothing and compositing. It is enabled by default with
 a 10 GiB budget. VR and whole-picture restoration currently bypass it.
 
+Reviewed renders also retain a separate, bounded final-frame preview cache for the mask editor.
+See [rendered review and appearance anchors](rendered-review-and-anchors.md) for comparing final
+results, approving an object's texture and stopping review renders. It is separate from the AI
+clip-reuse percentage; old AI cache entries alone are not final composited frames.
+
 ## Using the cache
 
 In Advanced settings, leave **Reuse restored AI clips** enabled. Process once, edit and save masks,

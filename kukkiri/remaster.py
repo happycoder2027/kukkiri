@@ -741,6 +741,7 @@ def _remaster_once(
         nonlocal done
         for _ in range(repeats[fi] if repeats and fi < len(repeats) else 1):
             writer.write(f)
+        if preview is not None: preview.put(fi,f)
         done += 1
         now = time.time()
         if not first[0]:
@@ -754,9 +755,27 @@ def _remaster_once(
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
 
     source = producer = None
+    preview=None
+    def review_stop_requested():
+        path=os.environ.get('KUKKIRI_REVIEW_STOP_FILE')
+        return bool(path and Path(path).is_file())
     clip_cache=cache_namespace=cache_history=None
     cache_plan_complete=False
     try:
+        if review_stop_requested():
+            from kukkiri.render_preview import PreviewStopped
+            raise PreviewStopped('Review render stopped before inference')
+        if cfg.mask_review is not None and not cfg.full_frame and not cfg.vr and not part:
+            try:
+                from kukkiri.render_preview import PreviewWriter
+                offset=(cfg.review_offset_s+(frame_range[0]/float(info['fps']) if frame_range else 0.))*cfg.mask_review['fps']
+                preview=PreviewWriter(cache_source,cfg.mask_review,fps=fps,step=getattr(frames,'stride',cfg.mask_review['fps']/fps),offset=offset,
+                    max_bytes=min(2*2**30,max(32*2**20,int(cfg.render_cache_gb*2**30*.2))),
+                    options={'temporal_smoothing':cfg.temporal_smoothing,'mask_padding':cfg.mask_padding,'ltx':cfg.ltx},
+                    run_id=os.environ.get('KUKKIRI_REVIEW_PREVIEW_RUN') or None)
+                logger.warning('Rendered preview folder: %s',preview.root)
+            except Exception as error:
+                logger.warning('Rendered preview unavailable; restoration continues: %s',error)
         if cfg.render_cache and not cfg.full_frame and not cfg.vr:
             try:
                 from kukkiri.render_cache import ClipCache,AsyncClipCache,default_dir
@@ -843,6 +862,9 @@ def _remaster_once(
             from kukkiri import health
 
             def pass_progress(stage, k, n):
+                if review_stop_requested():
+                    from kukkiri.render_preview import PreviewStopped
+                    raise PreviewStopped('Review render stopped after the current AI batch')
                 health.set_progress(f"{stage} pass", k, n)
                 now = time.time()
                 if stage == "ltx" and k == 1:
@@ -913,7 +935,8 @@ def _remaster_once(
         if producer:
             producer.start()
             touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing,
-                                     clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=render_history,checkpoint=checkpoint)
+                                     clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=render_history,checkpoint=checkpoint,
+                                     stop_requested=review_stop_requested if os.environ.get('KUKKIRI_REVIEW_STOP_FILE') else None)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
@@ -949,6 +972,7 @@ def _remaster_once(
             raise RuntimeError(why) from e
         raise
     finally:
+        if preview is not None: preview.finish(complete=cache_plan_complete)
         if clip_cache is not None: clip_cache.finish()
         if cache_history is not None: cache_history.save(complete=cache_plan_complete)
     if clip_cache is not None and source is not None and hasattr(source,'timing'):

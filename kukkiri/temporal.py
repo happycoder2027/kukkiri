@@ -308,7 +308,7 @@ class TemporalStabilizer:
         else:
             self.stats["history_drops"] += 1
 
-    def apply_object(self, identity, crop, alpha, rect, object_box, max_gap):
+    def apply_object(self, identity, crop, alpha, rect, object_box, max_gap, *, finalize=None):
         """User-confirmed identity survives detector split/merge and hidden gaps.
 
         User-defined object extents align translation/scale without following
@@ -319,15 +319,15 @@ class TemporalStabilizer:
         """
         import torch
         try:
-            return self._apply_object(identity,crop,alpha,rect,object_box,max_gap)
+            return self._apply_object(identity,crop,alpha,rect,object_box,max_gap,finalize=finalize)
         except (torch.OutOfMemoryError,cv2.error) as error:
             self._disable(error)
             return crop
 
-    def _apply_object(self,identity,crop,alpha,rect,box,max_gap):
+    def _apply_object(self,identity,crop,alpha,rect,box,max_gap,*,finalize=None):
         import torch
         import torch.nn.functional as F
-        if not self.strength: return crop
+        if not self.strength: return finalize(crop) if finalize is not None else crop
         key=("object",*identity)
         reference=("object-reference",*identity)
         previous=self.history.get(key)
@@ -368,6 +368,7 @@ class TemporalStabilizer:
                 actual=float(((weight*(alpha[:1]>.1)).sum()/support).item())
                 self.stats["object_weight_sum"]=round(self.stats.get("object_weight_sum",0.)+actual,5)
                 self.stats["object_mean_weight"]=round(self.stats["object_weight_sum"]/self.stats["object_blended_frames"],5)
+        if finalize is not None: result=finalize(result)
         self._store(key,result,alpha,rect)
         if key in self.history:
             self.object_limits[key]=max(1,max_gap)

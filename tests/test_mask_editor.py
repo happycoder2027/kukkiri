@@ -1861,6 +1861,71 @@ def test_detection_failure_log_survives_editor_closing(dialog, monkeypatch):
     assert path.exists()
 
 
+def test_rendered_preview_anchor_selection_undo_and_save_use_snapshot_ownership(dialog,tmp_path):
+    from kukkiri import mask_objects,render_preview,appearance_anchor
+    d=dialog
+    ordinary=masks.add_region(d.project,0,[[.2,.2],[.7,.2],[.7,.8],[.2,.8]],0,5)
+    obj=mask_objects.create(d.project,'Generated cup',0,6,[ordinary['id']]); ordinary['enabled']=False
+    d.current_id=obj['id']; d._list(); d._select_id(obj['id'])
+    image=np.full((32,48,3),(90,140,190),np.uint8)
+    writer=render_preview.PreviewWriter(d.src,d.project,fps=6.,step=1)
+    writer.put(0,image); writer.finish(complete=True)
+    d._load_preview_runs()
+    assert not d.anchor_set.isEnabled()  # Must inspect rendered pixels first.
+    d.preview_view.setCurrentIndex(d.preview_view.findData('rendered'))
+    np.testing.assert_array_equal(d.canvas.display_frame,image)
+    assert d.canvas.frame.shape==(64,96,3)  # Editing coordinates remain source-sized.
+    assert d.anchor_set.isEnabled()
+    d.anchor_set.click()
+    anchor=obj['appearance_anchor']
+    assert anchor['frame']==0 and anchor['strength']==.9
+    d.anchor_strength.setValue(100)
+    assert obj['appearance_anchor']['strength']==1
+    d.anchor_align.setChecked(True)
+    assert d.canvas.display_frame is not None and not d.anchor_set.isEnabled()
+    d.anchor_align.setChecked(False)
+    d.anchor_remove.click()
+    assert 'appearance_anchor' not in obj
+    d._undo()
+    restored=next(r for r in d.project['regions'] if r.get('object_id')==obj['object_id'])
+    assert restored['appearance_anchor']['strength']==1
+    path=tmp_path/'generated-portable-anchor.json'; masks.save(d.project,path)
+    assert next(r for r in masks.load(path)['regions'] if r.get('object_track'))['appearance_anchor']==restored['appearance_anchor']
+    d.timeline.setValue(3)
+    assert d.canvas.display_frame is None and not d.anchor_set.isEnabled()
+
+
+def test_review_render_saves_starts_follows_and_stops_without_closing_editor(dialog,monkeypatch):
+    from kukkiri import render_preview
+    d=dialog; calls=[]
+    masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
+    d._list(); d._refresh(); d.dirty=True
+    d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
+    d.render_through.setValue(2)
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append((program,args)))
+    d._render_review()
+    assert d.render_worker is not None and d.canvas.read_only and not d.dirty
+    assert masks.load(d.project_path)['regions']
+    args=calls[0][1]
+    assert float(args[args.index('--duration')+1])==.5
+    assert float(args[args.index('--start')+1])==0.
+    assert '--mask-project' in args and not d.object_group.isEnabled()
+    image=np.full((64,96,3),120,np.uint8)
+    writer=render_preview.PreviewWriter(d.src,d.project,fps=6.,step=1,run_id=d.render_run_id)
+    for fi in range(3): writer.put(fi,image+fi)
+    writer.finish()
+    d._poll_render(); d._advance_render_preview()
+    assert d.fi==1
+    np.testing.assert_array_equal(d.canvas.display_frame,image+1)
+    d.render_follow.setChecked(False); d._advance_render_preview(); assert d.fi==1
+    d._stop_review_render()
+    assert d.render_stop_path.exists() and d.render_stopping
+    d._render_finished(1)
+    assert d.render_worker is None and not d.canvas.read_only and d.object_group.isEnabled()
+    assert render_preview.read_frame(d.src,d._selected_preview(),1) is not None
+    assert d.render_log_path.exists()
+
+
 def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):
     region, _ = add_segmented_region(dialog)
     dialog.project["original_masks"] = masks.original_snapshot(dialog.project)

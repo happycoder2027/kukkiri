@@ -82,6 +82,19 @@ def test_temporal_smoothing_persists_and_reaches_restore_worker(window, tmp_path
     assert args[args.index("--temporal-smoothing")+1] == "0.6"
 
 
+def test_review_render_inherits_export_controls_and_uses_a_single_gpu(window):
+    window.temporal_smoothing.setValue(65)
+    window.keep_fps.setChecked(True)
+    window.max_1080p.setChecked(True)
+    window.render_cache_gb.setValue(4.)
+    args=window._review_render_options()
+    assert args[args.index('--temporal-smoothing')+1]=='0.65'
+    assert args[args.index('--render-cache-gb')+1]=='4.0'
+    assert '--weights' in args and '--model' in args
+    assert '--keep-fps' in args and '--max-1080p' in args
+    assert '--gpus' not in args
+
+
 def test_temporal_smoothing_remains_available_in_whole_picture_mode(window, tmp_path, monkeypatch):
     window.model.setCurrentIndex(window.model.findData("kiyo-ltx-v1"))
     window.full_frame.setChecked(True)

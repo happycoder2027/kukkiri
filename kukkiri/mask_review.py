@@ -167,6 +167,9 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
                                                   or not 0<=b<project["frames"] for b in breaks)
                     or breaks!=sorted(set(breaks))):
                 raise ValueError("Invalid object history reset list")
+            if 'appearance_anchor' in r:
+                from kukkiri.appearance_anchor import validate as validate_anchor
+                validate_anchor(r['appearance_anchor'],project['frames'])
         shapes = [{"frame": int(f), "points": points} for f, points in r.get("frame_shapes", {}).items()]
         for k in r.get("keyframes", []) + shapes:
             points = np.asarray(k["points"], float)
@@ -852,6 +855,8 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     track = active[key]
                     if object_region is not None:
                         from kukkiri.detector import Detection
+                        from kukkiri.appearance_anchor import active as active_anchor
+                        track.appearance_anchors[fi]=active_anchor(project,object_region,src_frame)
                         track.object_boxes[fi]=object_region["object_pose"]
                         # Keep the model crop/routing tied to object extent,
                         # while its mask contains only currently owned pixels.
@@ -876,6 +881,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                         track.masks.pop(f, None)
                         track.erase_masks.pop(f, None)
                         track.object_boxes.pop(f,None)
+                        track.appearance_anchors.pop(f,None)
                     track.seen = track.seen[-3:]
                 for key in list(active):
                     if key not in present:

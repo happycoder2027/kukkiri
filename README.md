@@ -258,6 +258,26 @@ plain wheel still zooms. In paint/erase mode with the canvas focused, **Tab / Sh
 backward through enabled named objects with masks on this frame. Ordinary regions are used when there
 are no eligible named objects. The owner color/name updates; input fields retain normal Tab navigation.
 
+**Rendered review / 渲染结果检查** adds a source/final-result switch and saved render snapshots. After
+one reviewed render, choose **Last rendered result / 已渲染结果** to inspect final composited pixels
+with editable masks. Existing AI clips alone are not final previews. Set **Render through source frame**
+(inclusive), then **Render review through this frame**: it saves the masks, rebuilds blending from the
+review start, reuses eligible AI clips and follows available frames. **Stop review render** stops at a
+completed frame after the current AI batch; completed previews/cache remain and editing unlocks.
+Review renders use one GPU and do not resume encoded checkpoints; final queue exports retain checkpointing.
+
+To preserve a cup's chosen texture through partial coverage and shrinking, keep Cup and Bill as separate
+named objects, with Bill in front. Keep Cup's full estimated silhouette underneath it; foreground ownership
+clips covered pixels. On a good pre-coverage rendered frame, select Cup and click **Keep this rendered
+appearance / 保留此帧的渲染外观**. Its frozen, portable reference is applied only to currently visible
+owned pixels and is downsampled when Cup becomes smaller. **Show anchor alignment / 预览锚点对齐**
+previews the current alignment; motion keys correct position/size. Strength defaults to 90%; this works
+even with temporal smoothing off. Disable/remove it or replace it from another rendered frame as needed.
+Each object has one anchor, active from its source frame until a scene cut or object-history reset.
+This is texture reuse after model inference, not learned 3D tracking; substantial rotation/deformation
+can stretch the reference and needs a new anchor or lower strength. Unseen reference pixels stay generated.
+See [rendered review and appearance anchors](docs/rendered-review-and-anchors.md) for storage and limitations.
+
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain
 regions and can increase false detections. It overrides the Normal/High/Low preset. Run detection again

@@ -142,7 +142,7 @@ def _match_mean_blocks() -> float:
         return MATCH_MEAN_BLOCKS
 
 
-def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw, temporal=None) -> bool:
+def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarray, frame_hw, temporal=None, anchors=None) -> bool:
     import torch
 
     touched = False
@@ -151,6 +151,17 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
     block = mosaic_block(frame_hw[0])
     sigma = _match_mean_blocks() * block
     cover = None
+    def stabilize(tr,crop,alpha,rect):
+        anchor=tr.appearance_anchors.get(fi) if tr.object_id else None
+        finalize=(lambda value:anchors.apply(anchor,value,alpha,rect,tr.object_boxes.get(fi,tr.boxes[fi]))) if anchors is not None and anchor else None
+        if temporal is not None:
+            if tr.object_id:
+                return temporal.apply_object((tr.object_id,tr.object_epoch),crop,alpha,rect,
+                    tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap,finalize=finalize)
+            result=temporal.apply(tr.track_id,crop,alpha,rect)
+            if tr.boxes and fi>=tr.end: temporal.forget(tr.track_id)
+            return result
+        return finalize(crop) if finalize is not None else crop
     for tr in tracks:
         key = (tr.track_id, fi)
         if key not in acc:
@@ -180,22 +191,14 @@ def _blend_frame_gpu(fi: int, tracks: "list[Track]", acc: dict, frame: np.ndarra
             region = frame[y0:y1, x0:x1].permute(2, 0, 1).float()
             if fix and sigma > 0:
                 crop = _match_local_mean(crop, region, valid, sigma)
-            if temporal is not None:
-                crop = (temporal.apply_object((tr.object_id,tr.object_epoch),crop,m,rect,tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap)
-                        if tr.object_id else temporal.apply(tr.track_id, crop, m, rect))
-                if not tr.object_id and tr.boxes and fi >= tr.end:
-                    temporal.forget(tr.track_id)
+            crop=stabilize(tr,crop,m,rect)
             frame[y0:y1, x0:x1] = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0)
             touched = True
             continue
         region = torch.from_numpy(np.ascontiguousarray(frame[y0:y1, x0:x1])).to(crop.device).permute(2, 0, 1).float()
         if fix and sigma > 0:
             crop = _match_local_mean(crop, region, valid, sigma)
-        if temporal is not None:
-            crop = (temporal.apply_object((tr.object_id,tr.object_epoch),crop,m,rect,tr.object_boxes.get(fi,tr.boxes[fi]),tr.object_max_gap)
-                    if tr.object_id else temporal.apply(tr.track_id, crop, m, rect))
-            if not tr.object_id and tr.boxes and fi >= tr.end:
-                temporal.forget(tr.track_id)
+        crop=stabilize(tr,crop,m,rect)
         out = (region * (1.0 - m) + crop * m).round().clamp(0, 255).to(torch.uint8).permute(1, 2, 0).contiguous()
         frame[y0:y1, x0:x1] = out.cpu().numpy()
         touched = True
@@ -251,7 +254,7 @@ class JobSource:
         if self.resume_frame and sp[-1]<self.resume_frame:
             import copy
             tr=copy.copy(tr); tr.boxes=dict(tr.boxes)
-            tr.masks={}; tr.erase_masks={}; tr.object_boxes={}
+            tr.masks={}; tr.erase_masks={}; tr.object_boxes={}; tr.appearance_anchors={}
             job=(job[0],tr,sp,job[3])
         with self.lock:
             for fi in sp:
@@ -321,7 +324,7 @@ def _hand_back_idle() -> None:
     torch.cuda.empty_cache()
 
 def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.,
-                   *,clip_cache=None,cache_namespace=None,cache_history=None,checkpoint=None) -> set[int]:
+                   *,clip_cache=None,cache_namespace=None,cache_history=None,checkpoint=None,stop_requested=None) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
@@ -329,6 +332,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     touched: set[int] = checkpoint.touched if checkpoint is not None else set()
     nxt = resume_frame
     temporal = None
+    from kukkiri.appearance_anchor import AnchorRenderer
+    anchors=AnchorRenderer()
     if temporal_smoothing:
         from kukkiri.temporal import TemporalStabilizer
         temporal = TemporalStabilizer(temporal_smoothing)
@@ -369,7 +374,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 temporal.begin_frame(nxt,f)
             elif temporal is not None:
                 temporal.clear()
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.object_layer,nxt in t.fade, getattr(t,'render_start',t.start), t.track_id)), acc, f, frame_hw, temporal):
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.object_layer,nxt in t.fade, getattr(t,'render_start',t.start), t.track_id)), acc, f, frame_hw, temporal, anchors):
                 touched.add(nxt)
             t1 = _time.time()
             sink(nxt, f)
@@ -381,6 +386,10 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             nxt += 1
             if resume_frame: source.geometry_low=nxt
             if checkpoint is not None: checkpoint.after_frame(nxt,temporal,touched)
+            if stop_requested is not None and stop_requested():
+                if checkpoint is not None: checkpoint.after_frame(nxt,temporal,touched,force=True)
+                from kukkiri.render_preview import PreviewStopped
+                raise PreviewStopped('Review render stopped; completed preview frames and AI cache were kept')
 
     import queue
     import threading
@@ -701,6 +710,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     if temporal is not None:
         tstats["temporal"] = dict(temporal.stats)
         temporal.clear()
+    tstats['appearance_anchors']=anchors.stats
     if clip_cache is not None: tstats['render_cache']=clip_cache.stats
     source.timing = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in tstats.items()}
     if os.environ.get("KUKKIRI_TIMING"):
