@@ -131,7 +131,7 @@ class MaskCanvas(QWidget):
                 painter.drawRect(QRectF(self._screen((x0 / w, y0 / h)), self._screen((x1 / w, y1 / h))))
                 if selected:
                     tag = f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])}"
-                    if region.get("object_track"): tag+=" · "+region["object_name"]
+                    if region.get("object_track"): tag=region["object_name"]+" · "+tag
                     painter.drawText(self._screen((x0 / w, y0 / h)) + QPointF(4, -4), tag)
             if overlap:
                 painter.setPen(QColor("white"))
@@ -770,7 +770,7 @@ class MaskReviewDialog(QDialog):
         self.object_new=QPushButton(tr("New object / copy selected masks"))
         self.object_new.clicked.connect(self._new_object)
         self.object_link=QPushButton(tr("Link selected masks to this object"))
-        self.object_link.setToolTip(tr("Choose the target in Selected object first, then Ctrl-click the later detector regions and click Link. Link only masks of the same physical object; missing frames remain empty."))
+        self.object_link.setToolTip(tr("Choose the target object, Ctrl-click its detector tracks in the list, then Link. Selected tracks become one editable object in the review period; their separate rows are removed there. Undo and original detections remain available."))
         self.object_link.clicked.connect(self._link_object)
         self.object_edit=QCheckBox(tr("Paint/draw into this object"))
         self.object_edit.toggled.connect(lambda on:self._object_selected(select=on))
@@ -1134,17 +1134,23 @@ class MaskReviewDialog(QDialog):
 
     def _link_object(self):
         if self._busy(): return
+        self.timer.stop()
+        self.canvas.finish_stroke()
         from kukkiri import mask_objects
         oid=self.object_combo.currentData()
         ids=[i.data(Qt.ItemDataRole.UserRole) for i in self.regions.selectedItems()]
+        count=sum(r['id'] in ids and not r.get('object_track') for r in self.project['regions'])
         try:
             project=self._snapshot()
-            r=mask_objects.link(project,oid,ids,self.first_frame,self.stop_frame)
+            r=run_project_io(self,lambda:mask_objects.link(project,oid,ids,self.first_frame,self.stop_frame),
+                             'Linking regions into object…')
             self._remember()
             self.project,self.current_id,self.dirty=project,r["id"],True
             self._list()
+            self.object_edit.setChecked(True)
+            if self.regions.currentItem() is not None: self.regions.scrollToItem(self.regions.currentItem())
             self._refresh()
-            self.status.setText(tr("Masks linked to the same object. Missing/hidden frames stay unpainted; appearance can reconnect within the memory limit."))
+            self.status.setText(tr("Linked {count} detector tracks into {name}. One editable object; separate source rows removed in this period. Missing/hidden frames stay empty. Undo is available.",count=count,name=r['object_name']))
         except ValueError as e: self.status.setText(tr(str(e)))
 
     def _redraw_object(self):
@@ -1336,6 +1342,11 @@ class MaskReviewDialog(QDialog):
             if sample:
                 text += f" · {sample.get('score', 1):.0%}"
             item = QListWidgetItem(text)
+            if region.get('object_track'):
+                item.setToolTip(tr('Object: {name}. R{number} is a region label; this object keeps the same identity across frames.',
+                                   name=region['object_name'],number=number))
+            else:
+                item.setToolTip(tr('Independent region. Link its tracks into a named object to share identity across frames.'))
             item.setData(Qt.ItemDataRole.UserRole, region["id"])
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if region["enabled"] else Qt.CheckState.Unchecked)

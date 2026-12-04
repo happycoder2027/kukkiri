@@ -365,7 +365,10 @@ For two objects that overlap, split apart or disappear temporarily, use **Moving
    **Hidden from current frame through end**. At reappearance, select the same object and redraw its mask,
    or choose the target in **Selected object / 所选对象** first, Ctrl-click the later detector fragments,
    then click **Link selected masks to this object / 将所选蒙版关联到此对象**.
-   Linking preserves explicit object edits and missing frames. It does not guess the object's hidden path.
+   Linking absorbs the selected ordinary tracks into one editable object in the review period, removing
+   their separate source rows there. Outside-period masks, Undo and original detections remain available.
+   It preserves explicit object edits and missing frames; it does not guess the object's hidden path.
+   To update an older copy-based link, select the remaining source rows and Link again.
 5. Enable **Temporal smoothing** for export. **Retain appearance across hidden gaps** defaults to 5 seconds
    and accepts 0–120 seconds. A cyan dashed bridge in the continuity strip shows an eligible reconnection;
    hidden frames themselves remain unpainted. Known scene cuts break these bridges.

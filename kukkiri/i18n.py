@@ -3,6 +3,23 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Object: {name}. R{number} is a region label; this object keeps the same identity across frames.': (
+        '물체: {name}. R{number}은 영역 표시이며 이 물체는 프레임 전체에서 같은 ID를 유지합니다.',
+        '对象：{name}。R{number} 是区域标记；该对象在各帧中保持同一身份。',
+        '物件：{name}。R{number} 是區域標記；該物件在各影格中保持同一身分。'),
+    'Independent region. Link its tracks into a named object to share identity across frames.': (
+        '독립 영역입니다. 이름 있는 물체에 트랙을 연결하여 프레임 간 ID를 공유하세요.',
+        '独立区域。将其轨迹关联到命名对象，可在各帧中共用同一身份。',
+        '獨立區域。將其軌跡關聯至命名物件，可在各影格中共用同一身分。'),
+    "Linking regions into object…": ("영역을 물체에 연결 중…", "正在将区域关联为同一对象…", "正在將區域關聯為同一物件…"),
+    "Choose the target object, Ctrl-click its detector tracks in the list, then Link. Selected tracks become one editable object in the review period; their separate rows are removed there. Undo and original detections remain available.": (
+        "대상 물체를 선택하고 목록의 탐지 트랙을 Ctrl-클릭한 뒤 연결하세요. 검토 구간에서 하나의 편집 가능한 물체가 되며 별도 행은 제거됩니다. 실행 취소와 원래 탐지는 유지됩니다.",
+        "选择目标对象，在列表中按住 Ctrl 选择其检测轨迹，再点击关联。所选轨迹在检查时段内成为一个可编辑对象，原独立行会移除；仍可撤销或恢复原始检测。",
+        "選擇目標物件，在清單中按住 Ctrl 選取其偵測軌跡，再點擊關聯。所選軌跡在檢查時段內成為一個可編輯物件，原獨立列會移除；仍可復原或還原原始偵測。"),
+    "Linked {count} detector tracks into {name}. One editable object; separate source rows removed in this period. Missing/hidden frames stay empty. Undo is available.": (
+        "탐지 트랙 {count}개를 {name}에 연결했습니다. 하나의 편집 가능한 물체이며 이 구간의 별도 원본 행은 제거됐습니다. 누락/숨김 프레임은 비어 있습니다. 실행 취소할 수 있습니다.",
+        "已将 {count} 条检测轨迹关联到“{name}”，合为一个可编辑对象；本时段内的独立来源行已移除。缺失 / 隐藏帧仍为空，可以撤销。",
+        "已將 {count} 條偵測軌跡關聯至「{name}」，合為一個可編輯物件；本時段內的獨立來源列已移除。缺失 / 隱藏影格仍為空，可復原。"),
     "Reuse restored AI clips": ("복원된 AI 클립 재사용", "复用已修复的 AI 片段", "重用已修復的 AI 片段"),
     "Render cache budget": ("복원 캐시 용량", "修复缓存容量", "修復快取容量"),
     "Clear render cache": ("복원 캐시 지우기", "清空修复缓存", "清除修復快取"),

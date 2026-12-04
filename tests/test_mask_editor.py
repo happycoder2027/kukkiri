@@ -624,6 +624,32 @@ def test_export_preview_keeps_named_object_outlines_exact(dialog):
     assert actual[mask].any() and not actual[~mask].any()
 
 
+def test_link_unifies_separate_track_rows_under_one_object_and_is_undoable(dialog):
+    from PySide6.QtCore import Qt
+    a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]],0,1)
+    b=masks.add_region(dialog.project,4,[[.6,.2],[.8,.2],[.8,.6],[.6,.6]],4,5)
+    dialog.project['original_masks']=masks.original_snapshot(dialog.project)
+    dialog._list(); dialog._select_id(a['id'])
+    dialog.object_name.setText('Same moving object'); dialog.object_new.click()
+    oid=dialog._region()['object_id']
+    dialog.timeline.setValue(4)
+    dialog.regions.selectAll(); dialog._link_object()
+    assert dialog.regions.count()==1 and len(dialog.project['regions'])==1
+    assert dialog._region()['object_id']==oid and dialog.object_edit.isChecked()
+    assert 'Same moving object' in dialog.regions.item(0).text()
+    assert 'Same moving object' in dialog.status.text() and '2' in dialog.status.text()
+    assert masks.region_at(dialog._region(),0,(64,96)) is not None
+    assert masks.region_at(dialog._region(),4,(64,96)) is not None
+    dialog._undo()
+    assert dialog.regions.count()==3
+    assert {a['id'],b['id']}<={r['id'] for r in dialog.project['regions']}
+    dialog._redo()
+    assert dialog.regions.count()==1 and dialog.project['regions'][0]['object_id']==oid
+    dialog._save()
+    saved=masks.load(dialog.project_path,dialog.src)
+    assert len(saved['regions'])==1 and saved['regions'][0]['object_id']==oid
+
+
 def test_variant_names_increment_and_picker_restores_detector_choice(dialog):
     a=masks.variant_path(dialog.src,"lada-v4-fast")
     project=masks.inspect_source(dialog.src); project["detector"]={"backend":"lada-v4-fast"}

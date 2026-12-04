@@ -127,7 +127,7 @@ def frame_detections(project, frame, hw, regions=None):
 
 
 def link(project, object_id, source_ids, first, stop):
-    """Copy selected fragments into an object's masks; keep detector baselines."""
+    """Absorb selected fragments into one editable identity in this interval."""
     targets=[r for r in project["regions"] if r.get("object_id")==object_id]
     if not targets: raise ValueError("Select an object first")
     incoming=[r for r in project["regions"] if r["id"] in set(source_ids) and r not in targets]
@@ -175,8 +175,11 @@ def link(project, object_id, source_ids, first, stop):
             a,e=masks.carry_correction(part,fi,hw)
             patch_add|=a; patch_erase|=e
         masks.set_carry_correction(new,fi,patch_add,patch_erase&~patch_add)
-    old=dict(project,regions=targets)
+    absorbed=targets+incoming
+    old=dict(project,regions=absorbed)
     replacement=dict(project,regions=[new])
     parts=masks.replace_period(old,replacement,first,stop)["regions"]
-    project["regions"]=[r for r in project["regions"] if r not in targets]+parts
+    if 'original_masks' not in project: project['original_masks']=masks.original_snapshot(project)
+    absorbed_ids={r['id'] for r in absorbed}
+    project["regions"]=[r for r in project["regions"] if r['id'] not in absorbed_ids]+parts
     return next(r for r in parts if r["id"]==new["id"])

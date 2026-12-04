@@ -53,8 +53,19 @@ At a fully hidden interval, seek the first hidden frame and set the inclusive hi
 To undo a visibility marking, use **Visible again: clear hidden interval** for the desired interval.
 At reappearance, choose the same object and draw its new mask, or select ordinary detector fragments and
 choose **Link selected masks to this object**. In the UI, first choose the existing named identity under
-**Selected object**, then Ctrl-click the later detector mask(s), and click **Link**. Linking copies their coverage, preserves explicit manual
-object edits and missing/hidden frames, and retains the same ID. It does not interpolate across missing masks.
+**Selected object**, then Ctrl-click the detector track(s) in the list and click **Link**. Linking absorbs
+the selected tracks into one editable named-object region in the review period. Their separate ordinary
+rows are removed in that period; outside-period masks are retained. It preserves explicit object edits,
+missing/hidden frames and the target object ID. It does not interpolate across missing masks.
+Undo restores the separate tracks, and the stored original-detection baseline is retained for Reset.
+The status names the target and how many tracks were absorbed. The result is selected for object editing.
+
+`R1/R2/...` are region labels, not persistent object names. Named-object labels put the object name first;
+the tooltip explains their identity. Multiple period fragments can still have different R labels while
+sharing a named identity. In projects saved with the older copy-based Link behavior, select the remaining
+ordinary source rows and Link again to absorb them. Select both early and late source rows if both should
+be represented only by the named object. **New object / copy selected masks** remains a copy operation;
+Link is the operation that absorbs its selected source rows.
 Different named objects cannot be merged or linked together. Ordinary **Merge** unions mask geometry;
 object **Link** explicitly assigns later fragments to an existing identity.
 

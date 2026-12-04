@@ -70,7 +70,54 @@ def test_linking_separate_regions_preserves_object_identity_and_explicit_edits(p
     assert 2 in manual_frames(linked)
     assert masks.region_at(linked,6,(64,96)) is None
     assert masks.region_at(linked,12,(64,96)) is not None
-    assert a in project["regions"] and b in project["regions"]
+    assert a in project["regions"] and b not in project["regions"]
+    assert b in project['original_masks']['regions']
+
+
+def test_link_absorbs_both_tracks_into_one_editable_identity_and_keeps_originals(project,tmp_path):
+    a=masks.add_region(project,0,[[.1,.2],[.3,.2],[.3,.5],[.1,.5]],0,3)
+    b=masks.add_region(project,10,[[.6,.2],[.8,.2],[.8,.5],[.6,.5]],10,15)
+    baseline=masks.original_snapshot(project)
+    project['original_masks']=copy.deepcopy(baseline)
+    obj=objects.create(project,'A',0,16,[a['id']]); oid=obj['object_id']
+    linked=objects.link(project,oid,[a['id'],b['id']],0,16)
+    assert project['regions']==[linked] and linked['object_id']==oid
+    assert masks.region_at(linked,2,(64,96)) is not None
+    assert masks.region_at(linked,6,(64,96)) is None
+    assert masks.region_at(linked,12,(64,96)) is not None
+    path=tmp_path/'generated-linked.json'; masks.save(project,path)
+    reopened=masks.load(path)
+    assert len(reopened['regions'])==1 and reopened['regions'][0]['object_id']==oid
+    assert reopened['original_masks']==baseline
+    restored=masks.reset_period(reopened,0,16)
+    assert {r['id'] for r in restored['regions']}=={a['id'],b['id']}
+    # Erasing the named object cannot reveal a separate, still-enabled source.
+    add,erase=masks.brush_layers(linked,12,(64,96)); erase[:]=1
+    masks.set_brush(linked,12,add,erase)
+    assert objects.frame_detections(project,12,(64,96))==[]
+
+
+def test_link_preserves_selected_source_masks_outside_review_period(project):
+    a=masks.add_region(project,0,[[.1,.2],[.3,.2],[.3,.5],[.1,.5]],0,15)
+    obj=objects.create(project,'A',0,16,[a['id']]); oid=obj['object_id']
+    objects.link(project,oid,[a['id']],4,8)
+    for fi in (0,3,8,15):
+        ordinary=[r for r in project['regions'] if not r.get('object_track') and masks.region_at(r,fi,(64,96)) is not None]
+        assert len(ordinary)==1
+        np.testing.assert_array_equal(masks.region_at(ordinary[0],fi,(64,96)).mask,masks.region_at(a,fi,(64,96)).mask)
+    for fi in range(4,8):
+        assert not any(not r.get('object_track') and masks.region_at(r,fi,(64,96)) is not None for r in project['regions'])
+        assert objects.frame_detections(project,fi,(64,96))[0][2]['object_id']==oid
+
+
+def test_linked_source_cannot_restore_frames_where_its_object_is_hidden(project):
+    a=masks.add_region(project,0,[[.1,.2],[.3,.2],[.3,.5],[.1,.5]],0,3)
+    b=masks.add_region(project,8,[[.6,.2],[.8,.2],[.8,.5],[.6,.5]],8,15)
+    obj=objects.create(project,'A',0,16,[a['id']]); oid=obj['object_id']
+    objects.set_hidden(project,oid,11,14,True)
+    objects.link(project,oid,[b['id']],0,16)
+    assert objects.frame_detections(project,12,(64,96))==[]
+    assert objects.frame_detections(project,10,(64,96))[0][2]['object_id']==oid
 
 
 def test_hidden_ranges_merge_and_can_be_cleared_in_the_middle(project):
