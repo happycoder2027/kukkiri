@@ -33,6 +33,10 @@ _PLAN_TEMP=re.compile(r"\.plan-[a-z0-9_]+\.tmp\Z")
 _SAMPLE_BYTES=64*1024
 
 
+def is_managed_file(name):
+    return any(pattern.fullmatch(name) for pattern in (_ENTRY, _TEMP, _PLAN, _PLAN_TEMP))
+
+
 def default_dir(source: str | Path | None = None) -> Path:
     """Use a per-video sibling folder; no-source callers retain the legacy root."""
     override=os.environ.get("KUKKIRI_RENDER_CACHE_DIR")
@@ -263,8 +267,7 @@ class ClipCache:
             if not self.root.exists(): return 0
             with self._lock():
                 for path in self.root.iterdir():
-                    if (_ENTRY.fullmatch(path.name) or _TEMP.fullmatch(path.name) or _PLAN.fullmatch(path.name)
-                            or _PLAN_TEMP.fullmatch(path.name)) and not path.is_symlink() and path.is_file():
+                    if is_managed_file(path.name) and not path.is_symlink() and path.is_file():
                         path.unlink()
                         removed+=1
                 self._usage()

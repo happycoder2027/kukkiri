@@ -36,7 +36,7 @@ def test_cache_default_is_enabled_and_uses_cli_defaults(window,tmp_path,monkeypa
     assert window.render_cache.isChecked() and window.render_cache_gb.value()==10.
     args=start_worker(window,tmp_path,monkeypatch)
     assert "--no-render-cache" not in args and "--render-cache-gb" not in args
-    assert not window.clear_render_cache.isEnabled()
+    assert window.clear_render_cache.isEnabled()  # Details remain readable during a render.
 
 
 def test_cache_preferences_persist_and_reach_worker(window,tmp_path,monkeypatch):
@@ -84,7 +84,7 @@ def test_clear_uses_managed_cache_and_refuses_during_render(window,tmp_path,monk
     assert calls==["clear"] and window._status_key=="Render and detection caches cleared."
     window.proc=object(); window._update_requeue()
     window._clear_render_cache()
-    assert calls==["clear"] and not window.clear_render_cache.isEnabled()
+    assert calls==["clear"] and window.clear_render_cache.isEnabled()
 
 
 def test_clear_only_selected_source_caches_and_deduplicates_override(window,tmp_path,monkeypatch):
@@ -116,7 +116,77 @@ def test_clear_only_selected_source_caches_and_deduplicates_override(window,tmp_
     assert roots==[tmp_path/'override']
     assert [p.exists() for p in databases]==[False,True,False]
     window.table.clearSelection(); window._clear_render_cache()
-    assert roots==[tmp_path/'override'] and not window.clear_render_cache.isEnabled()
+    assert roots==[tmp_path/'override'] and window.clear_render_cache.isEnabled()
+
+
+def test_cache_details_shows_live_sizes_and_preserves_mask_projects_after_clear(window,tmp_path,monkeypatch):
+    from PySide6.QtTest import QTest
+    from kukkiri import detection_checkpoint,project_io,render_cache
+    source=tmp_path/'generated.mp4'
+    source.write_bytes(b'Generated identity only')
+    active=tmp_path/'generated.kukkiri-masks.json'
+    variant=tmp_path/'generated.lada-v4-fast.kukkiri-masks.json'
+    other=tmp_path/'generated.other.video.kukkiri-masks.json'
+    for path in (active,variant,other):
+        path.write_bytes(b'Generated mask project')
+    render=render_cache.default_dir(source)
+    detection=detection_checkpoint.default_dir(source)
+    detection.mkdir(parents=True)
+    (render/('kukkiri-v1-'+'a'*64+'.kclip')).write_bytes(bytes(2048))
+    (render/('plan-v1-'+'b'*64+'.kplan')).write_bytes(bytes(1024))
+    checkpoint=detection/('detection-'+'c'*64+'.sqlite3')
+    checkpoint.write_bytes(bytes(4096))
+    checkpoint.with_name(checkpoint.name+'-wal').write_bytes(bytes(1024))
+
+    window.add_files([str(source)])
+    window.table.selectRow(0)
+    window.advanced_btn.setChecked(True)
+
+    def wait_for_summary(expected):
+        for _ in range(60):
+            if expected in window.cache_overview.text():
+                return
+            QTest.qWait(20)
+        pytest.fail(window.cache_overview.text())
+
+    wait_for_summary('5.0 KiB')
+    assert '3.0 KiB' in window.cache_overview.text()
+    monkeypatch.setattr(project_io,'run_project_io',lambda parent,operation,message:operation())
+
+    def inspect_dialog(dialog):
+        table=dialog.findChild(gui.QTableWidget)
+        assert table.item(0,1).text()==gui.tr('{size} · {count} files',size='3.0 KiB',count=2)
+        assert table.item(0,2).text()==gui.tr('{size} · {count} records',size='5.0 KiB',count=1)
+        projects=table.item(0,3).text()
+        assert active.name in projects and variant.name in projects and other.name not in projects
+        assert gui.tr('In use') in projects
+        button=next(b for b in dialog.findChildren(gui.QPushButton) if b.text()==gui.tr('Clear render and detection caches'))
+        assert button.isEnabled()
+        button.click()
+        assert table.item(0,1).text()==gui.tr('{size} · {count} files',size='0 B',count=0)
+        assert table.item(0,2).text()==gui.tr('{size} · {count} records',size='0 B',count=0)
+        assert table.item(0,3).text()==projects and not button.isEnabled()
+        assert any(label.text()==gui.tr('Render and detection caches cleared.') for label in dialog.findChildren(gui.QLabel))
+        return gui.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(gui.QDialog,'exec',inspect_dialog)
+    window.clear_render_cache.click()
+    wait_for_summary('0 B')
+    assert window.cache_overview.text().count('0 B')==2
+    assert all(path.is_file() for path in (active,variant,other,source))
+
+
+def test_inventory_counts_override_once_and_marks_custom_active_masks(tmp_path,monkeypatch):
+    from kukkiri import cache_inventory
+    shared=tmp_path/'shared-render-cache'; shared.mkdir()
+    monkeypatch.setenv('KUKKIRI_RENDER_CACHE_DIR',str(shared))
+    (shared/('kukkiri-v1-'+'b'*64+'.kclip')).write_bytes(bytes(1024))
+    (shared/'unrelated.txt').write_bytes(bytes(1024))
+    active=tmp_path/'custom-masks.json'; active.write_bytes(b'Generated mask project')
+    rows=cache_inventory.inspect(((tmp_path/'one.mp4',active),(tmp_path/'two.mp4',None)))
+    assert cache_inventory.totals(rows)==(1024,0,1)
+    assert rows[0].masks==(cache_inventory.MaskFile(active,len(b'Generated mask project'),True),)
+    assert rows[1].masks==()
 
 
 @pytest.mark.parametrize("value",["nan","inf","-.1","0",".09","10001","bad"])

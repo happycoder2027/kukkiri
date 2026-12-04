@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,6 +72,22 @@ def split_progress(line: str) -> list[str]:
 
 COLS = ["File", "", "Section", "Status", "Progress", "Speed", "Time left"]
 _TRIM, _SECTION, _STATUS, _PROGRESS, _SPEED, _ETA = range(1, 7)
+
+
+def _cache_size(size):
+    if size is None:
+        return tr("Unavailable")
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def _cache_usage(usage, label):
+    if usage is None:
+        return tr("Unavailable")
+    return tr(label, size=_cache_size(usage.size), count=usage.count)
+
 
 THEMES = {
     "light": dict(bg="#f6eedd", card="#fbf6ea", text="#221d1a", muted="#6b6056", rule="#e2d5bc", accent="#d8394f", code="#ede2ca"),
@@ -524,12 +541,21 @@ class MainWindow(QMainWindow):
         self.render_cache.toggled.connect(lambda on:(self.settings.setValue("render_cache","true" if on else "false"),self._restore_cache_controls()))
         self.render_cache_gb.valueChanged.connect(lambda value:self.settings.setValue("render_cache_gb",value))
         self.clear_render_cache=QPushButton()
-        self._t(self.clear_render_cache.setText,"Clear render and detection caches")
-        self._t(self.clear_render_cache.setToolTip,"Clear cached AI clips and detection progress for selected videos. Detection will recompute cleared progress. Saved masks and exported videos are kept.")
-        self.clear_render_cache.clicked.connect(self._clear_render_cache)
+        self._t(self.clear_render_cache.setText,"Cache details…")
+        self.clear_render_cache.clicked.connect(self._show_cache_details)
+        self.cache_overview=QLabel()
+        self.cache_overview.setWordWrap(True)
+        self.cache_overview.setTextFormat(Qt.TextFormat.PlainText)
+        self._cache_pool = None
+        self._cache_future = None
+        self._cache_request = None
+        self._cache_data = None
+        self._cache_poll = QTimer(self)
+        self._cache_poll.setInterval(60)
+        self._cache_poll.timeout.connect(self._poll_cache_overview)
         cache_row=QWidget()
         cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
-        cache_layout.addWidget(self.render_cache_gb); cache_layout.addWidget(self.clear_render_cache)
+        cache_layout.addWidget(self.cache_overview,1); cache_layout.addWidget(self.clear_render_cache)
         self.checkpoint=QCheckBox()
         self._t(self.checkpoint.setText,"Save recovery checkpoints")
         self.checkpoint.setChecked(self.settings.value("checkpoint","true")=="true")
@@ -639,7 +665,7 @@ class MainWindow(QMainWindow):
                            ("Extra mask expansion (pixels)", self.mask_padding),
                            ('',self.small_object_boost),
                            ("Temporal smoothing", self.temporal_smoothing),
-                           ("",self.render_cache), ("Render cache budget",cache_row),
+                           ("",self.render_cache), ("Render cache budget",self.render_cache_gb), ("On disk",cache_row),
                            ("",self.checkpoint),("Recovery interval",self.checkpoint_seconds),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
@@ -692,6 +718,7 @@ class MainWindow(QMainWindow):
         self.advanced_btn.setFlat(True)
         self.advanced_btn.setCheckable(True)
         self.advanced_btn.toggled.connect(lambda on: [form.setRowVisible(row, on) for row in range(form.rowCount())])
+        self.advanced_btn.toggled.connect(self._refresh_cache_overview)
         self.advanced_btn.setChecked(bool(self.outdir.text()))
         self.previews = QCheckBox()
         self.previews.setChecked(self.settings.value("previews", "false") == "true")
@@ -1028,6 +1055,7 @@ class MainWindow(QMainWindow):
             self.table.item(row, _SECTION).setText(_section_text(job))
             self.table.item(row, _STATUS).setText(tr(job.status, **(job.status_args or {})))
             self.table.cellWidget(row, _TRIM).setToolTip(tr("Restore only part of this video"))
+        self._display_cache_overview()
         self.statusBar().showMessage(tr(self._status_key))
 
     def _status(self, key: str) -> None:
@@ -1131,7 +1159,7 @@ class MainWindow(QMainWindow):
         available=not self.full_frame.isChecked() and not self.vr.currentData()
         self.render_cache.setEnabled(available)
         self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
-        self.clear_render_cache.setEnabled(self.proc is None and bool(self._cache_clear_sources()))
+        self.clear_render_cache.setEnabled(bool(self.jobs))
         checkpoint_available=available and self.render_cache.isChecked() and self.proc is None
         self.checkpoint.setEnabled(checkpoint_available)
         self.checkpoint_seconds.setEnabled(checkpoint_available and self.checkpoint.isChecked())
@@ -1141,6 +1169,145 @@ class MainWindow(QMainWindow):
         if not hasattr(self,"table"): return []
         rows=sorted({item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)})
         return [self.jobs[row].src for row in rows]
+
+    def _cache_inventory_targets(self):
+        selected = sorted({item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)})
+        jobs = (self.jobs[row] for row in selected) if selected else iter(self.jobs)
+        targets = {}
+        for job in jobs:
+            if job.src not in targets or targets[job.src] is None:
+                targets[job.src] = job.mask_project
+        return bool(selected), tuple(targets.items())
+
+    def _refresh_cache_overview(self, *_):
+        if not hasattr(self, "advanced_btn") or not self.advanced_btn.isChecked():
+            return
+        self._cache_request = self._cache_inventory_targets()
+        self._cache_data = None
+        self._display_cache_overview()
+        self._start_cache_overview()
+
+    def _start_cache_overview(self):
+        if self._cache_future is not None or self._cache_request is None:
+            return
+        from kukkiri.cache_inventory import inspect
+        selected, targets = self._cache_request
+        self._cache_request = None
+        if not targets:
+            return
+        if self._cache_pool is None:
+            self._cache_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cache-overview")
+        self._cache_future = self._cache_pool.submit(inspect, targets)
+        self._cache_scope = selected
+        self._cache_poll.start()
+
+    def _poll_cache_overview(self):
+        future = self._cache_future
+        if future is None or not future.done():
+            return
+        self._cache_future = None
+        self._cache_poll.stop()
+        if self._cache_request is not None:
+            self._start_cache_overview()
+            return
+        try:
+            self._cache_data = future.result()
+        except OSError:
+            self._cache_data = ()
+        self._display_cache_overview()
+
+    def _display_cache_overview(self):
+        from kukkiri.cache_inventory import totals
+        if not self.jobs:
+            message = tr("Add a video to see its caches and masks.")
+        elif self._cache_data is None:
+            message = tr("Reading cache usage…")
+        elif not self._cache_data:
+            message = tr("Unavailable")
+        else:
+            render, detection, masks = totals(self._cache_data)
+            scope = tr("Selection") if self._cache_scope else tr("Queue")
+            message = tr("{scope} · Render {render} · Detection {detection} · Saved mask projects {masks}",
+                         scope=scope,render=_cache_size(render),detection=_cache_size(detection),masks=masks)
+        self.cache_overview.setText(message)
+
+    def _show_cache_details(self):
+        from kukkiri.cache_inventory import inspect
+        from kukkiri.detection_checkpoint import default_dir as detection_dir
+        from kukkiri.project_io import run_project_io
+
+        selected, targets = self._cache_inventory_targets()
+        if not targets:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Cache and saved masks"))
+        dialog.resize(820, 350)
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget(0, 4, dialog)
+        table.setHorizontalHeaderLabels([tr(key) for key in ("File", "Render cache", "Detection cache", "Saved mask projects")])
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        table.setColumnWidth(0, 185)
+        layout.addWidget(table)
+        note = QLabel(dialog)
+        note.setWordWrap(True)
+        if self.proc is not None:
+            note.setText(tr("Wait for restoration to finish before clearing caches."))
+        elif not selected:
+            note.setText(tr("Select videos in the queue to clear their caches."))
+        elif os.environ.get("KUKKIRI_RENDER_CACHE_DIR"):
+            note.setText(tr("The configured render cache is shared. Clearing it affects all videos using that folder."))
+        else:
+            note.setText(tr("Clearing removes cached results and detection progress. Saved mask projects are kept."))
+        layout.addWidget(note)
+        status = QLabel(dialog)
+        status.setWordWrap(True)
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(status)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        clear = buttons.addButton(tr("Clear render and detection caches"), QDialogButtonBox.ButtonRole.ActionRole)
+        refresh = buttons.addButton(tr("Refresh"), QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        def reload():
+            clear.setEnabled(False)
+            try:
+                rows = run_project_io(dialog,lambda:inspect(targets),"Reading cache usage…")
+            except OSError as error:
+                status.setText(str(error))
+                return False
+            table.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                projects = [tr("{file} · {size}",file=mask.path.name,size=_cache_size(mask.size)) +
+                            (" · " + tr("In use") if mask.active else "") for mask in row.masks]
+                for column, (value, tip) in enumerate((
+                        (row.source.name, str(row.source)),
+                        (_cache_usage(row.render,"{size} · {count} files"),str(row.render_root)),
+                        (_cache_usage(row.detection,"{size} · {count} records"),str(detection_dir(row.source))),
+                        ("\n".join(projects) or tr("None"),"\n".join(str(mask.path) for mask in row.masks)))):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(tip)
+                    table.setItem(index,column,item)
+            table.resizeRowsToContents()
+            has_cache = any(usage is None or usage.count for row in rows for usage in (row.render,row.detection))
+            clear.setEnabled(selected and self.proc is None and has_cache)
+            return True
+
+        def clear_and_reload():
+            cleared = self._clear_render_cache()
+            if reload() and cleared is not None:
+                status.setText(tr("Render and detection caches cleared.") if cleared else
+                               tr("Some caches could not be cleared. Finish any active scans and check folder permissions, then try again."))
+
+        clear.clicked.connect(clear_and_reload)
+        refresh.clicked.connect(reload)
+        reload()
+        dialog.exec()
+        dialog.deleteLater()
 
     def _cache_report_row(self):
         if self.proc is not None or self.full_frame.isChecked() or self.vr.currentData(): return None
@@ -1204,8 +1371,13 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self,tr("Clear render and detection caches"),tr("Some caches could not be cleared. Finish any active scans and check folder permissions, then try again."))
             else:
                 self._status("Render and detection caches cleared.")
+                self.log.appendPlainText(tr("Render and detection caches cleared."))
+            return not errors
         except Exception as error:
             QMessageBox.warning(self,tr("Clear render and detection caches"),str(error))
+            return False
+        finally:
+            self._refresh_cache_overview()
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -1249,6 +1421,8 @@ class MainWindow(QMainWindow):
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
             self.table.setCellWidget(r, _PROGRESS, bar)
+        self._restore_cache_controls()
+        self._refresh_cache_overview()
 
     def _remember_mask_project(self,job):
         if not job.mask_project: return
@@ -1371,6 +1545,8 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
         except Exception as e:
             QMessageBox.warning(self, tr("Review masks"), str(e))
+        finally:
+            self._refresh_cache_overview()
 
     def _review_render_options(self):
         """Freeze the active export controls for an editor review subprocess."""
@@ -1473,6 +1649,7 @@ class MainWindow(QMainWindow):
             del self.jobs[r]
             if self.current is not None and r < self.current:
                 self.current -= 1
+        self._update_requeue()
 
     def _requeue_rows(self) -> list[int]:
         return sorted({i.row() for i in self.table.selectedIndexes()
@@ -1480,6 +1657,7 @@ class MainWindow(QMainWindow):
 
     def _update_requeue(self) -> None:
         self._restore_cache_controls()
+        self._refresh_cache_overview()
         self.requeue_btn.setEnabled(self.proc is None and bool(self._requeue_rows()))
         rows={i.row() for i in self.table.selectedIndexes() if i.row()<len(self.jobs)}
         self.clear_cut_btn.setEnabled(self.proc is None and any(self.jobs[i].start or self.jobs[i].duration for i in rows))
@@ -1684,6 +1862,7 @@ class MainWindow(QMainWindow):
             if code != BUSY_EXIT:
                 _remove_partial(job.output)
         self.proc = None
+        self._refresh_cache_overview()
         self._next()
 
     def _restore_tree(self):
@@ -1813,6 +1992,9 @@ class MainWindow(QMainWindow):
                 return
             self._cancel()
         self._clean_leftovers()
+        self._cache_poll.stop()
+        if self._cache_pool is not None:
+            self._cache_pool.shutdown(wait=False, cancel_futures=True)
         self._timer.stop(); self.meters.close()
         e.accept()
 

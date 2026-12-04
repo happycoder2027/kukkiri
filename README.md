@@ -163,7 +163,8 @@ share its cache. After editing masks,
 save and process again: unchanged AI clip outputs are reused, while refinement, overlap and temporal
 blending replay in order to rebuild the correct history. Changing crops or LTX reference pixels causes
 the affected model jobs to be computed again. This works in both normal and staged LTX restoration;
-whole-picture and VR runs currently bypass it. **Clear render and detection caches** deletes the selected videos' cached AI clips and detection progress. Saved masks and exported videos are kept. Finished rows can use **Queue again** to retain their cuts
+whole-picture and VR runs currently bypass it. **Advanced → Cache details** shows disk usage and saved mask projects.
+From that window, **Clear render and detection caches** clears AI clips and detection progress for the selected videos and refreshes the displayed totals. Saved masks and exported videos are kept. Finished rows can use **Queue again** to retain their cuts
 and reviewed masks. Before Start, select one reviewed video and click **Check cache reuse / 检查缓存复用**
 to estimate reusable, new and unknown AI clips and processing frames from saved masks. The check uses
 CPU metadata planning without decoding video or loading models. Existing caches need one render with

@@ -91,6 +91,11 @@ def _journal_root(root):
 _JOURNAL_FILE = re.compile(r'(detection-[0-9a-f]{64}\.sqlite3)(?:-wal|-shm|-journal)?')
 
 
+def journal_name(name):
+    match = _JOURNAL_FILE.fullmatch(name)
+    return match[1] if match else None
+
+
 def clear_source_cache(source):
     """Clear managed, idle journals for one source. Return False if incomplete."""
     root = _journal_root(default_dir(source))
@@ -98,7 +103,7 @@ def clear_source_cache(source):
         if folder.is_symlink() or getattr(folder, 'is_junction', lambda: False)():
             return False
     try:
-        names = sorted({match[1] for path in root.iterdir() if (match := _JOURNAL_FILE.fullmatch(path.name))})
+        names = sorted({name for path in root.iterdir() if (name := journal_name(path.name))})
     except FileNotFoundError:
         return True
     except OSError:
