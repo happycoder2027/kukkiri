@@ -311,7 +311,8 @@ def _hand_back_idle() -> None:
     _idle_last[0] = now
     torch.cuda.empty_cache()
 
-def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.) -> set[int]:
+def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.,
+                   *,clip_cache=None,cache_namespace=None) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
@@ -500,6 +501,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         return routes_to_ltx(tr, sp, restorer.ltx_min_size, frame_hw[0])
 
     def run_group(group) -> None:
+        from kukkiri.render_identity import lookup
         _bcc = (
             build_clip_canvas_gpu
             if getattr(frames, "device", None) is not None or isinstance(frames[group[0][2][0]], torch.Tensor)
@@ -512,20 +514,34 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             for k in small:
                 _, tr, sp, _ = group[k]
                 ccs[k] = _bcc(tr, sp, frames, CANVAS_SIZE)
+            keys={}
+            for slot,k in enumerate(small):
+                length=len(group[k][2])
+                peers=[i for i in small if len(group[i][2])==length]
+                policy={'group_size':len(small),'slot':slot,'length_group_size':len(peers),
+                        'length_slot':peers.index(k),'primary_batch':B}
+                keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
+            misses=[k for k in small if outs[k] is None]
             token = limits.begin()
             started = _time.perf_counter()
             try:
-                with gpu_lock():
-                    if hasattr(restorer, "restore_canvases"):
-                        res = restorer.restore_canvases([ccs[k].crops for k in small])
-                    else:
-                        res = [restorer.restore_canvas(ccs[k].crops) for k in small]
+                if misses:
+                    # Keep the original execution batch/slot layout on partial
+                    # misses. Rebatching just misses may change FP16/TRT results.
+                    with gpu_lock():
+                        if hasattr(restorer, "restore_canvases"):
+                            res = restorer.restore_canvases([ccs[k].crops for k in small])
+                        else:
+                            res = [restorer.restore_canvas(ccs[k].crops) for k in small]
+                    for k,r in zip(small,res):
+                        if outs[k] is None:
+                            outs[k]=r
+                            if keys[k] is not None: clip_cache.put(keys[k],r)
             finally:
                 limits.end(token)
             tstats["primary_s"] += _time.perf_counter() - started
-            tstats["primary_clips"] += len(small)
-            for k, r in zip(small, res):
-                outs[k] = r
+            tstats["primary_clips"] += len(small) if misses else 0
+            tstats['primary_clips_reused']=tstats.get('primary_clips_reused',0)+len(small)-len(misses)
         for k in (k for k, t in enumerate(to_ltx) if t):
             started = _time.perf_counter()
             _, tr, sp, wts = group[k]
@@ -537,13 +553,19 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 ccs[k] = fixed_canvas_layout(tr, sp, frame_hw, ltx.canvas)
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
-                outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
+                key,outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'ltx',ltx,lead=lead)
+                if outs[k] is None:
+                    outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
+                    tstats["ltx_clips"] += 1
+                    if key is not None: clip_cache.put(key,outs[k])
+                else:
+                    tstats['ltx_clips_reused']=tstats.get('ltx_clips_reused',0)+1
                 if wts.get(sp[-1], 1.0) < 1.0:
                     leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(ccs[k], outs[k])
             else:
                 outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+                tstats["ltx_clips"] += 1
             tstats["ltx_s"] += _time.perf_counter() - started
-            tstats["ltx_clips"] += 1
         for k in small:
             leads.pop((group[k][1].track_id, group[k][2][0]), None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
@@ -614,6 +636,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     if temporal is not None:
         tstats["temporal"] = dict(temporal.stats)
         temporal.clear()
+    if clip_cache is not None: tstats['render_cache']=clip_cache.stats
     source.timing = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in tstats.items()}
     if os.environ.get("KUKKIRI_TIMING"):
         print("tail timing", {k: (round(v, 2) if isinstance(v, float) else v) for k, v in tstats.items()}, flush=True)

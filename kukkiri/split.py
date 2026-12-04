@@ -153,6 +153,8 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
              "kukkiri": __version__}
     if not ident["config"].get("temporal_smoothing"):
         ident["config"].pop("temporal_smoothing", None)  # Keep pre-feature, smoothing-off jobs resumable.
+    for name in ('render_cache','render_cache_dir','render_cache_gb'):
+        ident['config'].pop(name,None)  # Storage preferences do not change rendered content.
     if ident["config"].get("detector_backend")=="rfdetr" and not ident["config"].get("detector_weights"):
         ident["config"].pop("detector_backend",None)
         ident["config"].pop("detector_weights",None)
@@ -163,6 +165,14 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
         from kukkiri.detector_backends import PRESETS
         if cfg.detector_backend in PRESETS: ident["detector_sha256"]=PRESETS[cfg.detector_backend][2]
     return json.loads(json.dumps(ident))
+
+
+def _worker_config(meta):
+    from kukkiri.remaster import RemasterConfig
+    fields=dict(meta['identity']['config'])
+    fields.update({name:value for name,value in meta.get('cache_options',{}).items()
+                   if name in ('render_cache','render_cache_dir','render_cache_gb')})
+    return RemasterConfig(**fields)
 
 
 def _assign(bounds: list[list[int]], gpus: list[int]) -> dict[int, list[int]]:
@@ -232,7 +242,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
 
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     meta = json.loads((job / "job.json").read_text())
-    cfg = RemasterConfig(**meta["identity"]["config"])
+    cfg = _worker_config(meta)
     for i in parts:
         out = part_path(job, i, cfg.codec)
         if (job / f"part{i:03d}.json").exists():
@@ -248,7 +258,7 @@ def run_parts(job: Path, parts: list[int], weights_dir: Path, ffmpeg: str = "ffm
         try:
             r = _remaster_once(meta["readable"], out, weights_dir, config=cfg, threshold=meta["identity"]["threshold"],
                                ffmpeg=ffmpeg, progress=progress, frame_range=(a, b), part=True,
-                               original=meta["cap_source"])
+                               original=meta["cap_source"],cache_source=meta['identity']['source'])
             want = len(range(-(-a // meta["stride"]) * meta["stride"], b, meta["stride"]))
             if r.frames != want and not _short_end_ok(r.frames, want, i, meta):
                 raise SourceTruncated(r.frames, want, meta["fps"])
@@ -400,6 +410,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         meta["readable"] = str(readable)
     meta["cap_source"] = str((job / "section.mp4").resolve()) if section is not None else str(given.resolve())
     meta["fps"], meta["stride"] = fps, stride
+    meta['cache_options']={name:getattr(cfg,name) for name in ('render_cache','render_cache_dir','render_cache_gb')}
     _write_json(meta_path, meta)
     bounds = meta["parts"]
     _check_disk(dst, given, job)

@@ -1,7 +1,38 @@
-# Incremental restoration cache: proposed design
+# Incremental restoration cache
 
-Status: design only. This revision adds export-coverage preview and performance improvements; it does
-not yet add a persistent rerender cache or claim that only edited frames are recomputed.
+The first implementation is available for normal flat-video restoration. It caches lossless AI clip
+outputs before refinement, overlap merging, smoothing and compositing. It is enabled by default with
+a 10 GiB budget. VR and whole-picture restoration currently bypass it.
+
+## Using the cache
+
+In Advanced settings, leave **Reuse restored AI clips** enabled. Process once, edit and save masks,
+then process the video again. Finished rows can use **Queue again** to retain their cut ranges and
+masks. Unchanged model jobs reuse cached output. The normal final video is regenerated.
+
+**Render cache budget** controls shared disk usage; **Clear render cache** removes managed AI clips
+without removing masks, source files or exported videos. On Windows the default folder is
+`%LOCALAPPDATA%\kukkiri\render-cache`. `KUKKIRI_RENDER_CACHE_DIR` can override it. CLI equivalents:
+
+```powershell
+kukkiri restore input.mp4 --mask-project masks.json --render-cache-gb 10
+kukkiri restore input.mp4 --mask-project masks.json --render-cache-dir E:\kukkiri-cache
+kukkiri restore input.mp4 --mask-project masks.json --no-render-cache
+```
+
+The first cache-enabled run fingerprints the restoration weights, including LTX weights when used.
+Their SHA-256 identities are remembered per filesystem revision, so subsequent runs do not rehash
+multi-gigabyte models. A changed source, model, renderer code, inference policy or actual crop input
+invalidates the corresponding identity. Storage preferences do not invalidate completed split-job resumes.
+
+Logs include **Restored-clip cache** hit/miss/write/error statistics, also included in performance data.
+Unavailable storage or a corrupt entry falls back to normal inference. Storage uses validated, bounded,
+lossless raw or zlib payloads, atomic writes and cross-process locking. Least-recently-used entries are
+evicted to stay within the selected budget. Publication is asynchronous with at most two owned clips
+queued; accepted writes drain on success and failure. The format never unpickles Python objects.
+
+Decoding, model loading/warmup, refinement, blending, audio handling and video encoding still run.
+This is AI clip reuse, not MP4 patching or a persisted per-frame blending-state cache.
 
 ## Actual dependencies
 
@@ -32,18 +63,23 @@ flowchart LR
 The assumption that later frames never affect earlier frames is valid for the final smoothing step,
 but is not valid for the AI clip stage. An exact cache must follow both dependencies.
 
-## Smallest useful implementation
+## Implemented reuse boundaries
 
-Start with a lossless cache of AI clip outputs **before** overlap merge, smoothing and compositing.
-Cache keys must cover the actual input crop pixels and geometry, frame sampling, model weights and
+The lossless cache stores AI clip outputs **before** refinement, overlap merge, smoothing and compositing.
+Cache keys cover the actual input crop pixels and geometry, frame sampling, model weights and
 code/schema version, model route, inference/precision/batch policy, and LTX's actual reference pixels.
-Use a bounded cache folder, atomic entries, validation and one clear-cache action. A bad/missing entry
-is a cache miss. Existing detection masks and final encoded videos are not substitutes for this cache.
+Existing detection masks and final encoded videos are not substitutes for these raw model outputs.
 
-Rebuild the current render plan and look up each model job independently. Unchanged inputs reuse their
-outputs. Run overlap merge and blending in order so the previous state is reconstructed exactly. This
+The renderer rebuilds the current plan and looks up each model job independently. Unchanged inputs reuse
+their outputs. It runs overlap merge and blending in order so the previous state is reconstructed. This
 avoids persisting a second state machine initially and never resumes from an incompatible old history.
-The newly accelerated mask dilation reduces the cost of that replay.
+The newly accelerated mask dilation reduces the cost of that replay. LTX successor keys include the
+actual reference pixels, even when the predecessor is a cache hit. Both streaming and staged LTX paths
+participate; staged temporary replay files remain separate from the persistent cache.
+
+On a partial primary-cache miss, the original batch and slot layout is executed, then cached hits are
+retained and misses are published. This conservatively preserves FP16/TensorRT numerical behavior;
+it can recompute neighboring slots in that batch. Completely cached batches skip primary inference.
 
 Examples:
 
@@ -57,12 +93,36 @@ Examples:
   clips can remain cache hits. A short hidden interval may not reset a named object's memory.
 
 Thus the invalidation unit is initially a model job and its dependencies, not an arbitrary single frame
-and not necessarily the entire remaining video. Warm/cold render equivalence must be tested under a
-fixed deterministic execution policy; cache hits retain the exact saved output bytes.
+and not necessarily the entire remaining video. Warm/cold render equivalence is tested under fixed
+execution policies; cache hits retain the exact saved output bytes.
+
+## Validation
+
+Generated integration tests cover cold/warm equivalence, interior edits, actual crop movement,
+independent object reuse, overlaps, named-object hidden returns and scene epochs, model identity changes,
+staged/streaming LTX reference dependencies, and fast cache hits with concurrent mask scheduling.
+Storage tests cover integrity, truncation, quota eviction, failed writes, bounded asynchronous copies and
+simultaneous subprocess access. A generated encoder/mux test verifies draining writes on both success
+and output failure.
+
+On the RTX 5090, real kiyo inference over 96 generated frames produced identical all-frame hashes for
+uncached, cold and warm runs. An interior erase with cached AI outputs also matched a complete fresh
+edited render; warm runs executed zero AI clips. The uncontended edited comparison was about 0.426 s
+cached versus 0.595 s uncached for that small generated workload. A second run after explicit pipeline
+warmup also passed all output checks; its timings may overlap the separate LTX smoke and are not an
+isolated performance comparison.
+
+Real uncompiled LTX was also tested on generated 9-frame 512×512 crops, including an actual predecessor
+reference: cache-hit outputs matched byte-for-byte, warm reads executed no model calls, and changing a
+reference pixel caused a miss. Model loading/first inference are startup-heavy, so its smoke timings
+are not whole-video speedup claims. Scripts: `benchmark_render_cache.py` and
+`validate_ltx_render_cache.py` under `scripts/`. Neither accepts a personal-media input path or writes
+restored media; reports contain hashes and timing only.
 
 ## When state checkpoints are justified
 
-If blending replay is still a material cost in a warm-cache benchmark, add sparse checkpoints to the
+Sparse persisted blending-state checkpoints are not implemented in this first version. If blending replay
+remains a material cost in warm-cache measurements, checkpoints can be added to the
 compositing stage, preferably at clip/scene boundaries. Resume from the newest valid checkpoint before
 the first changed contribution, not simply before the frame where the user brushed.
 

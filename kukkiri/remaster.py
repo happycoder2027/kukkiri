@@ -53,9 +53,16 @@ class RemasterConfig:
     review_offset_s: float = 0.
     detector_backend: str = "rfdetr"
     detector_weights: str | None = None
+    render_cache: bool = True
+    render_cache_dir: str | None = None
+    render_cache_gb: float = 10.
 
     def __post_init__(self):
         from kukkiri.detector_backends import CHOICES
+        if (not isinstance(self.render_cache,bool) or isinstance(self.render_cache_gb,bool)
+                or not isinstance(self.render_cache_gb,(float,int)) or not math.isfinite(self.render_cache_gb)
+                or not .1<=self.render_cache_gb<=10000):
+            raise ValueError('Render cache budget must be between 0.1 and 10000 GB')
         if self.detector_backend not in CHOICES: raise ValueError("Unknown mosaic detector backend")
         if self.vr and self.detector_backend!="rfdetr": raise ValueError("Alternative mosaic detectors currently support flat video only")
         if (not isinstance(self.temporal_smoothing, (int, float)) or isinstance(self.temporal_smoothing, bool)
@@ -536,6 +543,7 @@ def _remaster_once(
     original: str | Path | None = None,
     frame_range: tuple[int, int] | None = None,
     part: bool = False,
+    cache_source: str | Path | None = None,
 ) -> RemasterResult:
     from kukkiri.mux import LiveMuxer
     from kukkiri.geometry import CLIP
@@ -557,6 +565,7 @@ def _remaster_once(
     batch, gap, min_length, qp = cfg.batch, cfg.gap, cfg.min_length, cfg.qp
     bitrate_factor, min_bitrate, max_bitrate = cfg.bitrate_factor, cfg.min_bitrate, cfg.max_bitrate
     src, dst, weights_dir = Path(src), Path(dst), Path(weights_dir)
+    cache_source=Path(cache_source or original or src)
     work = Path(tempfile.mkdtemp(prefix="kukkiri_", dir=str(scratch) if scratch else None))
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
     info = probe(readable)
@@ -693,7 +702,22 @@ def _remaster_once(
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
 
     source = producer = None
+    clip_cache=cache_namespace=None
     try:
+        if cfg.render_cache and not cfg.full_frame and not cfg.vr:
+            try:
+                from kukkiri.render_cache import ClipCache,AsyncClipCache,default_dir
+                from kukkiri.render_identity import model_namespace
+                preparing('Preparing restored-clip cache; first use fingerprints model weights')
+                storage=ClipCache(Path(cfg.render_cache_dir) if cfg.render_cache_dir else default_dir(),
+                                   max_bytes=int(cfg.render_cache_gb*2**30))
+                cache_namespace=model_namespace(weights_dir,cfg,storage.root,cache_source,
+                    {'fps':fps,'stride':stride,'scale_to':scale_to,'offset_s':cfg.review_offset_s,
+                     'start_frame':frame_range[0] if frame_range else 0})
+                clip_cache=AsyncClipCache(storage,max_pending=2)
+            except Exception as error:
+                logger.warning('Restored-clip cache unavailable; continuing without reuse: %s',error)
+                clip_cache=cache_namespace=None
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
@@ -775,7 +799,8 @@ def _remaster_once(
 
             results = staged.ltx_pass(events, SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0,
                                                                min_window=CLIP + 64, **rng), ltx,
-                                      restorer.ltx_min_size, work / "ltx", ltx_progress)
+                                      restorer.ltx_min_size, work / "ltx", ltx_progress,
+                                      clip_cache=clip_cache,cache_namespace=cache_namespace)
             ltx = None
             health.pinned["bytes"] = 0
             staged.release_gpu()
@@ -804,7 +829,8 @@ def _remaster_once(
             producer = threading.Thread(target=produce, args=(frames, source), daemon=True)
         if producer:
             producer.start()
-            touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing)
+            touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing,
+                                     clip_cache=clip_cache,cache_namespace=cache_namespace)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
@@ -837,6 +863,10 @@ def _remaster_once(
         if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
             raise RuntimeError(why) from e
         raise
+    finally:
+        if clip_cache is not None: clip_cache.finish()
+    if clip_cache is not None and source is not None and hasattr(source,'timing'):
+        source.timing['render_cache']=clip_cache.stats
     remaster_s = time.time() - t2
     n_frames = pstats["n_frames"]
     tracks = pstats["tracks"]
@@ -853,6 +883,8 @@ def _remaster_once(
         import sys
 
         print("performance: " + json.dumps(source.timing), file=sys.stderr, flush=True)
+    if clip_cache is not None:
+        logger.warning('Restored-clip cache: %s',json.dumps(clip_cache.stats))
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))

@@ -317,8 +317,9 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
         monkeypatch.setattr(streaming, "restore_stream", omit)
     progress = []
     caplog.set_level(logging.INFO, logger="kukkiri.remaster")
+    (tmp_path/'primary.pth').write_bytes(b'generated fake model identity; inference is mocked')
     config = remaster.RemasterConfig(mask_review=masks.project_without_original(masks.load(mask_path)),
-                                     temporal_smoothing=temporal_smoothing)
+                                     temporal_smoothing=temporal_smoothing,render_cache_dir=str(tmp_path/'cache'))
     if omitted_frame is not None:
         with pytest.raises(RuntimeError, match="Saved masks were scheduled but not restored on 1 frames"):
             remaster._remaster_once(src, dst, tmp_path, config=config, progress=progress.append)
@@ -340,6 +341,7 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
         if temporal_smoothing:
             assert timing["temporal"]["blended_region_frames"] > 0
     assert mask_path.read_bytes() == before
+    assert list((tmp_path/'cache').glob('kukkiri-v1-*.kclip'))  # Pending cache writes drain on success and failure.
 
 
 def test_box_only_detections_do_not_restore_the_whole_context_crop(project):

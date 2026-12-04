@@ -73,7 +73,8 @@ def check_disk(work: Path, n_clips: int, clip_bytes: float = CLIP_BYTES) -> None
                             "or point the temporary folder (TEMP) at a drive with more room.")
 
 
-def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=None) -> dict:
+def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=None,
+             *,clip_cache=None,cache_namespace=None) -> dict:
     from kukkiri.geometry import SEAM, build_fixed_canvas_gpu, keep_lead, lead_canvas
 
     jobs = sorted(((sp[0], sp[-1], tr, sp) for kind, job in events if kind == "job"
@@ -91,6 +92,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
         check_disk(work, len(jobs) - len(sizes), 1.2 * sum(sizes) / len(sizes))
 
     def run_ready(final: bool):
+        from kukkiri.render_identity import lookup
         nonlocal k
         while k < len(jobs) and (final or jobs[k][1] < head):
             _, _, tr, sp = jobs[k]
@@ -99,7 +101,10 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
             prev = leads.pop((tr.track_id, sp[0]), None)
             fish = bool(getattr(tr, "fisheye", None))
             lead = lead_canvas(prev, cc, frames, ltx.canvas) if prev and not fish else None
-            restored = ltx.restore_canvas(cc.crops, lead)
+            key,restored=(None,None) if fish else lookup(clip_cache,cache_namespace,cc,'ltx',ltx,lead=lead)
+            if restored is None:
+                restored = ltx.restore_canvas(cc.crops, lead)
+                if key is not None: clip_cache.put(key,restored)
             if not fish and (tr.track_id, sp[-1] - SEAM + 1) in starts:
                 leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(cc, restored)
             saving.append(pool.submit(_save_clip, p, restored))

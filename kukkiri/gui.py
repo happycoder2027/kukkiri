@@ -511,6 +511,25 @@ class MainWindow(QMainWindow):
         self.temporal_smoothing.setValue(int(self.settings.value("temporal_smoothing", 0)))
         self.temporal_smoothing.valueChanged.connect(lambda value: self.settings.setValue("temporal_smoothing", value))
         self._t(self.temporal_smoothing.setToolTip, "Maximum influence of the previous restored frame after motion alignment. Try 40% to reduce texture flicker. Higher values may soften detail and add processing time. Cuts, gaps and unreliable motion reduce or reset history.")
+        self.render_cache=QCheckBox()
+        self._t(self.render_cache.setText,"Reuse restored AI clips")
+        self.render_cache.setChecked(self.settings.value("render_cache","true")=="true")
+        self._t(self.render_cache.setToolTip,"Reuse unchanged AI results after editing masks. Blending is replayed in order to preserve temporal history. Cached clips use the selected disk budget.")
+        self.render_cache_gb=QDoubleSpinBox()
+        self.render_cache_gb.setRange(.1,10000.)
+        self.render_cache_gb.setDecimals(1)
+        self.render_cache_gb.setSingleStep(1.)
+        self.render_cache_gb.setSuffix(" GB")
+        self.render_cache_gb.setValue(float(self.settings.value("render_cache_gb",10.)))
+        self.render_cache.toggled.connect(lambda on:(self.settings.setValue("render_cache","true" if on else "false"),self._restore_cache_controls()))
+        self.render_cache_gb.valueChanged.connect(lambda value:self.settings.setValue("render_cache_gb",value))
+        self.clear_render_cache=QPushButton()
+        self._t(self.clear_render_cache.setText,"Clear render cache")
+        self._t(self.clear_render_cache.setToolTip,"Delete cached AI clips. Saved masks and exported videos are kept.")
+        self.clear_render_cache.clicked.connect(self._clear_render_cache)
+        cache_row=QWidget()
+        cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
+        cache_layout.addWidget(self.render_cache_gb); cache_layout.addWidget(self.clear_render_cache)
         self.vr = QComboBox()
         for key, value in (("No (flat video)", ""), ("Side-by-side 180°", "sbs"),
                            ("Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)", "sbs-fisheye")):
@@ -607,6 +626,7 @@ class MainWindow(QMainWindow):
                            ("Minimum track length (frames)", self.min_track_length),
                            ("Extra mask expansion (pixels)", self.mask_padding),
                            ("Temporal smoothing", self.temporal_smoothing),
+                           ("",self.render_cache), ("Render cache budget",cache_row),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -1084,6 +1104,27 @@ class MainWindow(QMainWindow):
         self.sensitivity.setEnabled(not whole and not self.custom_confidence.isChecked())
         self.detector_controls.setEnabled(not whole and not self.vr.currentData())
         self.compile_ltx.setEnabled(ltx and not whole)
+        self._restore_cache_controls()
+
+    def _restore_cache_controls(self):
+        available=not self.full_frame.isChecked() and not self.vr.currentData()
+        self.render_cache.setEnabled(available)
+        self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
+        self.clear_render_cache.setEnabled(available and self.proc is None)
+
+    def _clear_render_cache(self):
+        if self.proc is not None: return
+        from kukkiri.render_cache import ClipCache,default_dir as cache_dir
+        from kukkiri.project_io import run_project_io
+        try:
+            cache=ClipCache(cache_dir(),max_bytes=int(self.render_cache_gb.value()*2**30))
+            run_project_io(self,cache.clear,"Clearing render cache…")
+            if cache.stats.get("errors"):
+                QMessageBox.warning(self,tr("Clear render cache"),tr("Some cached clips could not be removed. Check folder permissions and try again."))
+            else:
+                self._status("Render cache cleared.")
+        except Exception as error:
+            QMessageBox.warning(self,tr("Clear render cache"),str(error))
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -1336,6 +1377,7 @@ class MainWindow(QMainWindow):
                        if i.row() < len(self.jobs) and self.jobs[i.row()].status == "Done"})
 
     def _update_requeue(self) -> None:
+        self._restore_cache_controls()
         self.requeue_btn.setEnabled(self.proc is None and bool(self._requeue_rows()))
         rows={i.row() for i in self.table.selectedIndexes() if i.row()<len(self.jobs)}
         self.clear_cut_btn.setEnabled(self.proc is None and any(self.jobs[i].start or self.jobs[i].duration for i in rows))
@@ -1414,6 +1456,10 @@ class MainWindow(QMainWindow):
             args.append("--previews")
         if self.temporal_smoothing.value():
             args += ["--temporal-smoothing", str(self.temporal_smoothing.value() / 100)]
+        if not self.full_frame.isChecked() and not self.vr.currentData():
+            if not self.render_cache.isChecked(): args.append("--no-render-cache")
+            if self.render_cache_gb.value()!=10.:
+                args += ["--render-cache-gb",str(self.render_cache_gb.value())]
         if not self.full_frame.isChecked():
             if not job.mask_project and not self.vr.currentData(): args += self.detector_controls.arguments()
             if self.custom_confidence.isChecked():

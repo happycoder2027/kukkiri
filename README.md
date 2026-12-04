@@ -110,6 +110,8 @@ twice the output's size on the output's disk.
 | `--gap 12` | bridge up to 12 missed frames between matching detections (default 6, range 0–120); masks move between the detections; scene cuts are never bridged |
 | `--min-track-length 1` | keep even single-frame finds (default 2, range 1–30; track length includes filled gaps) |
 | `--mask-padding 12` | expand the restore mask by 12 extra pixels at processing resolution (default 0, range 0–256), to cover mosaic edges |
+| `--no-render-cache` | disable persistent reuse of unchanged AI restoration clips (enabled by default) |
+| `--render-cache-gb 10` | shared lossless AI clip-cache budget in GiB; `--render-cache-dir` overrides its folder |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
 | `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
@@ -152,6 +154,15 @@ detection masks. In **Review masks**, **Export mask coverage / 导出蒙版覆�
 coverage in orange and lets you adjust expansion. Orange includes normal feathering as well as extra
 pixels. Erased areas remain protected; named objects and animated masks retain their exact outlines.
 For those strict masks, extra padding can enlarge model context without painting outside the outline.
+
+**Reuse restored AI clips** is enabled by default with a **10 GiB** disk budget. After editing masks,
+save and process again: unchanged AI clip outputs are reused, while refinement, overlap and temporal
+blending replay in order to rebuild the correct history. Changing crops or LTX reference pixels causes
+the affected model jobs to be computed again. This works in both normal and staged LTX restoration;
+whole-picture and VR runs currently bypass it. **Clear render cache** deletes managed cache entries
+without deleting masks or exported videos. Finished rows can use **Queue again** to retain their cuts
+and reviewed masks. See [incremental-restoration-cache.md](docs/incremental-restoration-cache.md) for
+the actual dependencies, cache location, validation and remaining work.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
 
 ```

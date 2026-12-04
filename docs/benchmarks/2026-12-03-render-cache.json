@@ -1,0 +1,153 @@
+{
+  "ltx": {
+    "generated_only": true,
+    "media_opened": false,
+    "media_exported": false,
+    "frames_per_clip": 9,
+    "crop_hw": [
+      512,
+      512
+    ],
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "compiled": false,
+    "resident_blocks": null,
+    "model_load_s": 23.123391699999047,
+    "first_cold": {
+      "hit": false,
+      "seconds": 17.00100609999936,
+      "sha256": "6b2f0b661978e9d9b12b88e0acb1092dfccdc493a1e5c583fb4f808e5b88e97d",
+      "model_calls": 1
+    },
+    "first_warm": {
+      "hit": true,
+      "seconds": 0.030675599999085534,
+      "sha256": "6b2f0b661978e9d9b12b88e0acb1092dfccdc493a1e5c583fb4f808e5b88e97d",
+      "model_calls": 1
+    },
+    "lead_cold": {
+      "hit": false,
+      "seconds": 0.434127599997737,
+      "sha256": "f9c6d86c3d787851f105d59c858987375523985389f93ffb1a684b0d0c1a18d5",
+      "model_calls": 2
+    },
+    "lead_warm": {
+      "hit": true,
+      "seconds": 0.031347600001026876,
+      "sha256": "f9c6d86c3d787851f105d59c858987375523985389f93ffb1a684b0d0c1a18d5",
+      "model_calls": 2
+    },
+    "changed_lead_is_miss": true,
+    "model_calls": [
+      {
+        "frames": 9,
+        "has_lead": false
+      },
+      {
+        "frames": 9,
+        "has_lead": true
+      }
+    ],
+    "cache_stats": {
+      "hits": 3,
+      "misses": 3,
+      "writes": 2,
+      "bytes": 4299098,
+      "errors": 0,
+      "evictions": 0
+    },
+    "cached_outputs_equal": true,
+    "temporary_cache_removed_after_test": true
+  },
+  "storage": {
+    "generated_only": true,
+    "raw_mb": 72.0,
+    "before_zlib": {
+      "put_s": 1.5158904000054463,
+      "get_s": 0.1008533999993233,
+      "disk_mb": 72.02211952209473
+    },
+    "after_raw": {
+      "put_s": 0.07412019999901531,
+      "get_s": 0.056929200000013225,
+      "disk_mb": 72.00023555755615
+    },
+    "async_raw": {
+      "enqueue_s": 0.007773500001349021,
+      "enqueue_and_finish_s": 0.08301590000337455
+    }
+  },
+  "primary_timing_note": "Primary timing may overlap LTX smoke; equivalence checks are valid. Uncontended earlier edited comparison: 0.4256 s cached / 0.5948 s uncached.",
+  "primary": {
+    "generated_tensors_only": true,
+    "real_neural_restoration": true,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "weights_sha256": "c7480977eb35246682fe6256959f7afe79f6db1f17ae8f6c2c16488a5fc6f766",
+    "preparation_s": 6.531630400000722,
+    "excluded_pipeline_warmup_s": 0.9291774000012083,
+    "records": {
+      "uncached": {
+        "seconds": 0.5642886999994516,
+        "fps": 170.12568211997385,
+        "frames": 96,
+        "model_clips_executed": 1,
+        "cache": {},
+        "all_frames_sha256": "a7a53337a36b340fb59b38865f5ce7a6981fbe211dcdd162d8de354f72b0b8c0"
+      },
+      "cold": {
+        "seconds": 1.0083832000018447,
+        "fps": 95.20190340321456,
+        "frames": 96,
+        "model_clips_executed": 1,
+        "cache": {
+          "hits": 0,
+          "misses": 1,
+          "writes": 1,
+          "bytes": 16470591,
+          "errors": 0,
+          "evictions": 0
+        },
+        "all_frames_sha256": "a7a53337a36b340fb59b38865f5ce7a6981fbe211dcdd162d8de354f72b0b8c0"
+      },
+      "warm": {
+        "seconds": 0.405463700000837,
+        "fps": 236.76595463367457,
+        "frames": 96,
+        "model_clips_executed": 0,
+        "cache": {
+          "hits": 1,
+          "misses": 0,
+          "writes": 0,
+          "bytes": 16470591,
+          "errors": 0,
+          "evictions": 0
+        },
+        "all_frames_sha256": "a7a53337a36b340fb59b38865f5ce7a6981fbe211dcdd162d8de354f72b0b8c0"
+      },
+      "edited_warm": {
+        "seconds": 0.39076829999976326,
+        "fps": 245.6698764972956,
+        "frames": 96,
+        "model_clips_executed": 0,
+        "cache": {
+          "hits": 1,
+          "misses": 0,
+          "writes": 0,
+          "bytes": 0,
+          "errors": 0,
+          "evictions": 0
+        },
+        "all_frames_sha256": "58dbd2f8c15b8f9ace1655bd300a1b0929fc65665c14d6cb0ab47933da027031"
+      },
+      "edited_uncached": {
+        "seconds": 0.5678865000008955,
+        "fps": 169.04786431769134,
+        "frames": 96,
+        "model_clips_executed": 1,
+        "cache": {},
+        "all_frames_sha256": "58dbd2f8c15b8f9ace1655bd300a1b0929fc65665c14d6cb0ab47933da027031"
+      }
+    },
+    "identical_cold_warm_frames": true,
+    "identical_edited_replay_frames": true
+  }
+}

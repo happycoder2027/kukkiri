@@ -70,6 +70,17 @@ def _temporal_strength(text: str) -> float:
     raise argparse.ArgumentTypeError("temporal smoothing must be between 0 and 0.9")
 
 
+def _render_cache_budget(text: str) -> float:
+    import math
+    try:
+        value=float(text)
+        if math.isfinite(value) and .1<=value<=10000:
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("render cache budget must be between 0.1 and 10000 GB")
+
+
 def _seconds(text: str) -> float:
     total = 0.0
     for part in text.split(":"):
@@ -479,6 +490,9 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          gap=getattr(args, "gap", 6), min_length=getattr(args, "min_track_length", 2),
                          mask_padding=getattr(args, "mask_padding", 0),
                          temporal_smoothing=getattr(args, "temporal_smoothing", 0.),
+                         render_cache=not getattr(args,"no_render_cache",False),
+                         render_cache_dir=getattr(args,"render_cache_dir",None),
+                         render_cache_gb=getattr(args,"render_cache_gb",10.),
                          ltx_compile=not getattr(args, "no_ltx_compile", False),
                          mask_review=getattr(args, "_mask_review", None),
                          review_offset_s=section[0] if section else 0.,
@@ -771,6 +785,11 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--temporal-smoothing", type=_temporal_strength, default=0., metavar="WEIGHT",
                    help="motion-aligned influence of the previous restoration (0-0.9, default: off); "
                    "try 0.4 to reduce texture flicker; higher values may soften detail and add processing time")
+    r.add_argument("--no-render-cache",action="store_true",
+                   help="disable reuse of unchanged restored AI clips; blending is always replayed")
+    r.add_argument("--render-cache-dir",help="persistent AI clip cache folder (default: per-user render cache)")
+    r.add_argument("--render-cache-gb",type=_render_cache_budget,default=10.,metavar="GB",
+                   help="maximum disk space for cached AI clips (0.1-10000 GB, default: 10)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)

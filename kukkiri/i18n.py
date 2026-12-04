@@ -3,6 +3,21 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Reuse restored AI clips": ("복원된 AI 클립 재사용", "复用已修复的 AI 片段", "重用已修復的 AI 片段"),
+    "Render cache budget": ("복원 캐시 용량", "修复缓存容量", "修復快取容量"),
+    "Clear render cache": ("복원 캐시 지우기", "清空修复缓存", "清除修復快取"),
+    "Clearing render cache…": ("복원 캐시 지우는 중…", "正在清空修复缓存…", "正在清除修復快取…"),
+    "Render cache cleared.": ("복원 캐시를 지웠습니다.", "修复缓存已清空。", "修復快取已清除。"),
+    "Reuse unchanged AI results after editing masks. Blending is replayed in order to preserve temporal history. Cached clips use the selected disk budget.": (
+        "마스크 편집 후 바뀌지 않은 AI 결과를 재사용합니다. 시간 이력을 유지하도록 혼합을 순서대로 다시 수행합니다. 선택한 디스크 용량을 사용합니다.",
+        "编辑蒙版后复用未改变的 AI 结果。按顺序重新混合以保持时序历史。缓存片段使用所设磁盘容量。",
+        "編輯遮罩後重用未變更的 AI 結果。依序重新混合以保留時序歷史。快取片段使用所設磁碟容量。"),
+    "Delete cached AI clips. Saved masks and exported videos are kept.": (
+        "캐시된 AI 클립을 삭제합니다. 저장된 마스크와 내보낸 동영상은 유지됩니다.",
+        "删除缓存的 AI 片段。保留已保存的蒙版和导出视频。", "刪除快取的 AI 片段。保留已儲存的遮罩與匯出影片。"),
+    "Some cached clips could not be removed. Check folder permissions and try again.": (
+        "일부 캐시 클립을 지울 수 없습니다. 폴더 권한을 확인하고 다시 시도하세요.",
+        "部分缓存片段无法删除。请检查文件夹权限后重试。", "部分快取片段無法刪除。請檢查資料夾權限後重試。"),
     "Export mask coverage": ("내보내기 마스크 범위", "导出蒙版覆盖范围", "匯出遮罩涵蓋範圍"),
     "Preview export coverage (orange)": ("내보내기 범위 미리보기 (주황)", "预览导出覆盖范围（橙色）", "預覽匯出涵蓋範圍（橘色）"),
     "Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged.": (
