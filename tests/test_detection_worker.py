@@ -87,6 +87,29 @@ def test_invalid_warm_worker_settings_rejected(args):
     with pytest.raises(ValueError): worker.arguments(['generated.mp4','-o','generated.json',*args])
 
 
+def test_worker_reuses_one_model_for_disjoint_ranges_and_reports_pipeline_timings(cache,monkeypatch,tmp_path):
+    store,path=cache
+    source=tmp_path/'generated-metadata.mp4';source.write_bytes(b'generated source metadata')
+    project=masks.new_project(source,96,64,10.,20)
+    monkeypatch.setattr(masks,'inspect_source',lambda *a:copy_project())
+    def copy_project(): return dict(project,regions=[],cuts=[])
+    calls=[]
+    def scan(source,detector,**kw):
+        first=round(kw['start_s']*10);stop=first+round(kw['duration_s']*10)
+        calls.append((first,stop,detector.review_batch_size))
+        detector.last_scan_timing={'frames':stop-first,'inference_s':.01,'decode_s':.02,'decode_wait_s':.005,'batch_size':32,'prefetch':True}
+        return dict(copy_project(),scanned_ranges=[[first,stop]],detector={'backend':'yolo-custom'},
+            scan_status=dict(first=first,completed_stop=stop,requested_stop=stop,complete=True))
+    monkeypatch.setattr(masks,'scan',scan)
+    ranges=tmp_path/'generated-ranges.json';ranges.write_text('[[0,5],[15,20]]')
+    args=worker.arguments([str(source),'-o',str(tmp_path/'masks.json'),'--detector','yolo-custom',
+        '--detector-weights',str(path),'--device','cpu','--batch-size','32','--ranges-file',str(ranges)])
+    report=worker.detect(args,store)
+    assert calls==[(0,5,32),(15,20,32)] and FakeYOLO.loads==1
+    assert report['timing']['frames']==10 and report['timing']['inference_s']==.02
+    assert report['timing']['decode_wait_s']==.01
+
+
 def test_detector_can_retain_gpu_policy_then_eject_to_ram_without_gpu_work(cache,monkeypatch,tmp_path):
     store,path=cache
     source=tmp_path/'generated-metadata.mp4'; source.write_bytes(b'generated source metadata')

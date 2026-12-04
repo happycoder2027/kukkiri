@@ -674,6 +674,7 @@ def test_switching_detectors_creates_a_separate_variant_without_overwriting_save
     masks.save(dialog.project,dialog.project_path)
     original=dialog.project_path; contents=original.read_bytes()
     dialog.detector_controls.backend.setCurrentIndex(dialog.detector_controls.backend.findData("lada-v4-fast"))
+    dialog.detect_missing.setChecked(False)  # Explicitly replace with another detector for comparison.
     calls=[]
     monkeypatch.setattr(editor.QProcess,"start",lambda self,program,args:calls.append(args))
     dialog._start_detection()
@@ -951,6 +952,7 @@ def test_object_carry_preserves_redrawn_shape_without_restoring_detector_blob(di
 def test_whole_period_redetection_replaces_customization_and_can_undo(section_dialog,monkeypatch):
     import copy
     d=section_dialog
+    d.detect_missing.setChecked(False)
     auto,_=add_segmented_region(d)
     d.object_name.setText("Object A")
     d.object_new.click()
@@ -1811,6 +1813,7 @@ def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkey
     d.detect_start.setValue(1); d.detect_end.setValue(2)
     d._start_detection(interval=True)
     fresh=masks.inspect_source(d.src)
+    fresh['scanned_ranges']=[[1,3]]
     masks.add_region(fresh,1,[[.2,.2],[.6,.2],[.6,.7],[.2,.7]],1,2)
     masks.save(fresh,d.scan_output)
     events=[{'event':'ready'},{'event':'done','id':'stale-request','code':1},
@@ -1822,6 +1825,44 @@ def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkey
     assert d.worker is None and d.warm_worker is not None and d.dirty
     assert d.warm_last_report['reused']
     assert d.project['regions'] and all(1<=r['start']<=r['end']<=2 for r in d.project['regions'])
+
+
+def test_missing_detection_default_skips_edited_clip_and_preserves_it_after_save_and_undo(dialog,monkeypatch):
+    import copy,json
+    from pathlib import Path
+    from kukkiri import mask_objects
+    d=dialog
+    old=masks.add_region(d.project,2,[[.2,.2],[.4,.2],[.4,.6],[.2,.6]],2,3)
+    d.project['scanned_ranges']=[[2,4]];d.project['original_masks']=masks.original_snapshot(d.project)
+    obj=mask_objects.create(d.project,'Edited generated cup',2,4,[old['id']]);old['enabled']=False
+    obj['history_breaks']=[3];mask_objects.set_zoom_range(d.project,obj['object_id'],2,3,2.)
+    before=copy.deepcopy(d.project);starts=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
+    assert d.detect_missing.isChecked()
+    d.detect_batch.setCurrentIndex(d.detect_batch.findData(64));d._start_detection()
+    args=starts[0]
+    assert args[args.index('--batch-size')+1]=='64'
+    assert json.loads(Path(args[args.index('--ranges-file')+1]).read_text())==[[0,2],[4,6]]
+    fresh=masks.inspect_source(d.src);fresh['scanned_ranges']=[[0,2],[4,6]]
+    masks.add_region(fresh,0,[[.5,.2],[.7,.2],[.7,.5],[.5,.5]],0,1)
+    masks.add_region(fresh,4,[[.5,.2],[.7,.2],[.7,.5],[.5,.5]],4,5)
+    fresh['original_masks']=masks.original_snapshot(fresh);masks.save(fresh,d.scan_output)
+    d._scan_done(0)
+    assert d.project['regions'][:len(before['regions'])]==before['regions']
+    assert d.project['scanned_ranges']==[[0,6]]
+    d._save();saved=masks.load(d.project_path,d.src)
+    assert saved['regions'][:len(before['regions'])]==before['regions']
+    d._undo();assert d.project==before
+
+
+def test_known_empty_detection_period_is_not_redetected_or_model_released(dialog,monkeypatch):
+    d=dialog;d.project['scanned_ranges']=[[0,6]]
+    calls=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda *a:calls.append('start'))
+    monkeypatch.setattr(d,'_release_restoration_worker',lambda:calls.append('release'))
+    d._start_detection()
+    assert calls==[] and not d._busy()
+    assert editor.tr('This period is already covered. Existing work was kept; no detection was run.')==d.status.text()
 
 
 def test_regions_outside_review_period_are_hidden_but_preserved(section_dialog):

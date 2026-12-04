@@ -13,6 +13,15 @@ import numpy as np
 CHOICES={"rfdetr":"RF-DETR (default)","lada-v4-fast":"Lada v4 Fast", "lada-v4-accurate":"Lada v4 Accurate",
          "lada-v3.1-fast":"Lada v3.1 Fast","lada-v3.1-accurate":"Lada v3.1 Accurate",
          "yolo-custom":"Custom YOLO segmentation (.pt)"}
+
+
+def configure_review_batch(detector,size=0):
+    """One model, ordered results; TensorRT retains its fixed engine capacity."""
+    if type(size) is not int or not 0<=size<=64: raise ValueError('Detection batch size must be 0–64')
+    if getattr(detector,'trt',False): return
+    automatic=getattr(detector,'batch_capacity',4)
+    detector.review_batch_size=size or automatic
+    if hasattr(detector,'batch_capacity'): detector.batch_capacity=detector.review_batch_size
 REVISION="bcf461d46d9a98981fc64b815df5178f42215cdf"
 PRESETS={
     "lada-v4-fast":("lada_mosaic_detection_model_v4_fast.pt",5981796,"9a6b660d1d3e3797d39515e08b0e72fcc59815f38279faa7a4ab374ab2c1e3b4"),

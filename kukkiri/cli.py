@@ -877,6 +877,9 @@ def parser():
     review.add_argument('--separate-instances',action='store_true',help='keep detector instances separate even when their boxes/masks overlap')
     review.add_argument('--object-slots',type=partial(_bounded_int,low=0,high=32),default=0,
                         help='fixed named object slots for this detection interval (0=unlimited, 1-32=finite identities)')
+    review.add_argument('--ranges-file',help='JSON list of half-open source-frame detection intervals')
+    review.add_argument('--batch-size',type=partial(_bounded_int,low=0,high=64),default=0,
+                        help='detection batch limit (0=automatic; TensorRT uses its fixed engine size)')
     from kukkiri.detector_backends import CHOICES
     for detector_parser in (r,review):
         detector_parser.add_argument("--detector",choices=list(CHOICES),default="rfdetr",help="mosaic detector, independent of restoration model")
@@ -946,10 +949,15 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 from kukkiri.detector_backends import create
                 detector=create(args.detector,weights=args.detector_weights,threshold=threshold,device=args.device or pick().value)
-            project = scan(Path(args.input), detector, gap=args.gap, threshold=threshold,
-                           start_s=args.start, duration_s=args.duration,
-                           separate_instances=args.separate_instances,object_slots=args.object_slots,
-                           progress=lambda done, total: print(f"detect: {done / total * 100:.1f}% ({done}/{total})", flush=True))
+            from kukkiri.detector_backends import configure_review_batch
+            configure_review_batch(detector,args.batch_size)
+            options=dict(gap=args.gap,threshold=threshold,separate_instances=args.separate_instances,object_slots=args.object_slots,
+                progress=lambda done,total:print(f"detect: {done / total * 100:.1f}% ({done}/{total})",flush=True))
+            if args.ranges_file:
+                from kukkiri.detection_scan import read_ranges,scan_periods
+                project=scan_periods(Path(args.input),detector,read_ranges(args.ranges_file,info),**options)
+            else:
+                project=scan(Path(args.input),detector,start_s=args.start,duration_s=args.duration,**options)
             save(project, Path(args.output))
             print(f"saved mask project: {args.output} ({len(project['regions'])} regions)", flush=True)
         except Exception as e:

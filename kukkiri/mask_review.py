@@ -539,8 +539,10 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     # A fixed TensorRT engine executes its full batch even for a short input.
     # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
     batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else getattr(detector,"review_batch_size",4)
+    from kukkiri.detection_scan import DecodedBatches
+    reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0')
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
-               "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.}
+               "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
     encoded = {}
     # TensorRT's default stream adds implicit synchronizations. Reuse one
     # non-default stream; detection returns CPU results before leaving it.
@@ -578,17 +580,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 cache[f] = (b, mask)
 
     try:
-        while fi < stop:
-            started = time.perf_counter()
-            batch = []
-            for _ in range(min(batch_size, stop - fi)):
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                batch.append(frame)
-            timings["decode_s"] += time.perf_counter() - started
-            if not batch:
-                break
+        reader.start()
+        for batch in reader:
             with inference_stream:
                 started = time.perf_counter()
                 # Reuse the exact uploaded source pixels for scene histograms
@@ -643,9 +636,14 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         for track in tracker.finish():
             collect(track)
     finally:
-        cap.release()
+        reader.close()
+    timings['decode_s']=reader.decode_s
+    timings['decode_wait_s']=reader.wait_s
+    timings['frames']=fi-first
+    finalize_started=time.perf_counter()
     if fi==first:
-        raise ValueError('No frames could be read in the selected detection period')
+        from kukkiri.detection_scan import NoDetectionFrames
+        raise NoDetectionFrames('No frames could be read in the selected detection period')
     project['scan_status']={'complete':fi==stop,'first':first,'completed_stop':fi,'requested_stop':stop}
     if fi != stop:
         import logging
@@ -676,8 +674,10 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             project['regions'].remove(region)
     project["original_masks"] = original_snapshot(project)
     validate(project)
+    timings['finalize_s']=time.perf_counter()-finalize_started
     import logging
     logging.getLogger(__name__).info("mask detection timing: %s", json.dumps(timings))
+    detector.last_scan_timing=timings
     return project
 
 

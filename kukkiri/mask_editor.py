@@ -1221,6 +1221,22 @@ class MaskReviewDialog(QDialog):
         self.detect_range=QPushButton(tr('Redetect selected frame range — replace edits'))
         self.detect_range.setEnabled(can_detect)
         self.detect_range.clicked.connect(lambda:self._start_detection(interval=True))
+        self.detect_missing=QCheckBox(tr('Only detect uncovered frames; keep existing work'))
+        self.detect_missing.setChecked(True)
+        def detection_mode_changed():
+            missing=self.detect_missing.isChecked()
+            self.detect.setText(tr('Fill uncovered frames in review period') if missing else tr('Redetect review period — replace edits'))
+            self.detect_range.setText(tr('Fill uncovered frames in selected range') if missing else tr('Redetect selected frame range — replace edits'))
+        self.detect_missing.toggled.connect(detection_mode_changed)
+        detection_mode_changed()
+        detect_form.addRow(self.detect_missing)
+        _help_on(tr('Keeps all previously scanned frames, including empty results, and existing drawings, object identities, layers and anchors. Only the remaining gaps in the current mask project are decoded and detected. New gap objects are not automatically linked to edited objects. Uncheck to replace the selected period; the single-frame redetect button always replaces that frame.'),self.detect_missing)
+        self.detect.setToolTip(self.detect_missing.toolTip())
+        self.detect_batch=QComboBox()
+        for label,value in ((tr('Automatic'),0),('8',8),('16',16),('32',32),('64',64)):
+            self.detect_batch.addItem(label,value)
+        detect_form.addRow(tr('Detection batch limit'),self.detect_batch)
+        _help_on(tr('Process several frames together with one model. Try 32 or 64 if GPU memory is available; memory pressure reduces YOLO batches and retries every frame. TensorRT uses its fixed engine batch. Decode prefetch overlaps CPU decoding with inference; low GPU memory use alone does not mean detection is slow.'),self.detect_batch)
         for field in (self.detect_start_here,self.detect_end_here,self.detect_range): detect_form.addRow(field)
         self.detect_separate=QCheckBox(tr('Keep overlapping detections as separate objects'))
         self.detect_separate.setChecked(self.project.get('detector',{}).get('separate_instances',True))
@@ -1237,7 +1253,7 @@ class MaskReviewDialog(QDialog):
         _help_on(tr('Set 2 to create only Object 1 and Object 2 throughout this range, including empty slots when not detected. No new region identity is created after a gap. Assignment uses masks/motion, not semantic recognition. Joined-mask partitions are estimates and need review. 0 allows unlimited tracks.'),
                  self.detect_slots,self.detect_separate)
         _help_on(tr('A fixed-slot rescan keeps slot identities, names and layers while replacing mask edits in the selected interval. Too few slots can discard real detections. Set the known object count and check estimated partitions; missing masks remain empty.'),self.detect_slots,self.detect_range)
-        _help_on(tr('Source frame numbers; both endpoints are included. Redetection replaces custom masks, object assignments and anchors inside this range. Outside frames and the review/export cut stay unchanged. Undo is available.'),
+        _help_on(tr('Source frame numbers; both endpoints are included. By default, only uncovered frames are detected. Uncheck the preserve option to replace edits in this range. Outside frames and the review/export cut stay unchanged. Undo is available.'),
                  self.detect_group,self.detect_range,self.detect_start,self.detect_end)
         self.keep_detector_warm=QCheckBox(tr('Keep detector loaded between scans'))
         self.keep_detector_warm.setChecked(can_detect)
@@ -3366,10 +3382,18 @@ class MaskReviewDialog(QDialog):
         self.canvas.finish_stroke()
         if interval and self.detect_start.value()>self.detect_end.value():
             self.status.setText(tr('Detection start must be at or before its end.')); return
-        self._release_restoration_worker()
         self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else
             (self.detect_start.value(),self.detect_end.value()+1) if interval else (self.first_frame,self.stop_frame))
         self.scan_frame_only = frame_only
+        self.scan_missing=not frame_only and self.detect_missing.isChecked()
+        self.scan_periods=[]
+        if self.scan_missing:
+            from kukkiri.detection_scan import uncovered
+            self.scan_periods=uncovered(self.project,self.scan_first,self.scan_stop)
+            if not self.scan_periods:
+                self.status.setText(tr('This period is already covered. Existing work was kept; no detection was run.'))
+                return
+        self._release_restoration_worker()
         selected_backend=self.detector_controls.backend.currentData()
         previous=self.project.get("detector",{}).get("backend","rfdetr")
         changed=selected_backend!=previous
@@ -3390,6 +3414,11 @@ class MaskReviewDialog(QDialog):
         args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
                 "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
         args += self.detector_controls.arguments()
+        if self.detect_batch.currentData(): args+=['--batch-size',str(self.detect_batch.currentData())]
+        if self.scan_missing:
+            ranges_path=Path(self.scan_temp.name)/'source-frame-ranges.json'
+            ranges_path.write_text(json.dumps(self.scan_periods),encoding='utf-8')
+            args+=['--ranges-file',str(ranges_path)]
         if self.detect_separate.isChecked() or self.detect_slots.value(): args.append('--separate-instances')
         if self.detect_slots.value(): args+=['--object-slots',str(self.detect_slots.value())]
         if self.custom_confidence.isChecked():
@@ -3464,11 +3493,15 @@ class MaskReviewDialog(QDialog):
         if code == 0:
             try:
                 project = masks.load(self.scan_output, self.src)
-                self._remember()
-                if self.scan_frame_only:
+                detected_project=project
+                if getattr(self,'scan_missing',False):
+                    from kukkiri.detection_scan import merge_missing
+                    project=merge_missing(self.project,project,self.scan_first,self.scan_stop)
+                elif self.scan_frame_only:
                     project = masks.apply_frame_detection(self.project, project, self.scan_first)
                 else:
                     project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop)
+                self._remember()
                 self.project, self.current_id, self.dirty = project, None, True
                 self.project_path=self.scan_project_path
                 self._sync_project_choices()
@@ -3487,6 +3520,13 @@ class MaskReviewDialog(QDialog):
                     self.status.setText(tr('Detection partially completed: kept {read}/{expected} frames. Source frames {first}–{last} remain unscanned; existing masks there were preserved.',
                         read=read,expected=expected,first=coverage['completed_stop'],last=coverage['requested_stop']-1))
                     self.status.setToolTip(self.status.text()+'\n'+tr('The decoder ended before the reported frame count. Metadata may overestimate frames, or decoding may have stopped early. Completed detection masks were retained.'))
+                if getattr(self,'scan_missing',False):
+                    read=sum(b-a for a,b in detected_project.get('scanned_ranges',[]))
+                    expected=sum(b-a for a,b in self.scan_periods)
+                    kept=self.scan_stop-self.scan_first-expected
+                    self.status.setText(tr('Supplemental detection: {read}/{expected} new frames; {kept} protected frames kept. Save to keep the additions.',read=read,expected=expected,kept=kept))
+                    if read<expected:
+                        self.status.setToolTip(self.status.text()+'\n'+tr('The decoder ended before the reported frame count. Metadata may overestimate frames, or decoding may have stopped early. Completed detection masks were retained.'))
             except Exception as e:
                 import traceback
 

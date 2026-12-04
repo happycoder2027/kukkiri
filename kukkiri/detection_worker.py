@@ -29,10 +29,13 @@ def arguments(argv):
     parser.add_argument('--detector-weights'); parser.add_argument('--device',choices=('cpu','cuda','mps'))
     parser.add_argument('--separate-instances',action='store_true')
     parser.add_argument('--object-slots',type=int,default=0)
+    parser.add_argument('--ranges-file')
+    parser.add_argument('--batch-size',type=int,default=0)
     args=parser.parse_args(argv)
     if not 0<=args.gap<=120: raise ValueError('Invalid detection gap')
     if args.threshold is not None and not 0<args.threshold<=1: raise ValueError('Invalid detection confidence')
     if not 0<=args.object_slots<=32: raise ValueError('Object slots must be between 0 and 32')
+    if not 0<=args.batch_size<=64: raise ValueError('Detection batch size must be 0–64')
     return args
 
 
@@ -117,13 +120,21 @@ def detect(args,cache,progress=None,*,keep_gpu=False):
     started=time.perf_counter()
     device=args.device or pick().value
     detector,reused=cache.acquire(args.detector,path,size=size,threshold=threshold,device=device)
+    from kukkiri.detector_backends import configure_review_batch
+    configure_review_batch(detector,args.batch_size)
     load_s=time.perf_counter()-started; started=time.perf_counter()
     complete=False
     try:
-        project=masks.scan(Path(args.input),detector,gap=args.gap,threshold=threshold,
-                           start_s=args.start,duration_s=args.duration,progress=progress,
-                           separate_instances=args.separate_instances,object_slots=args.object_slots)
+        options=dict(gap=args.gap,threshold=threshold,progress=progress,
+                     separate_instances=args.separate_instances,object_slots=args.object_slots)
+        if args.ranges_file:
+            from kukkiri.detection_scan import read_ranges,scan_periods
+            project=scan_periods(Path(args.input),detector,read_ranges(args.ranges_file,info),**options)
+        else:
+            project=masks.scan(Path(args.input),detector,start_s=args.start,duration_s=args.duration,**options)
+        save_started=time.perf_counter()
         masks.save(project,Path(args.output))
+        save_s=time.perf_counter()-save_started
         scan_s=time.perf_counter()-started
         complete=True
     finally:
@@ -134,7 +145,7 @@ def detect(args,cache,progress=None,*,keep_gpu=False):
             cache.clear()
             raise
     return {'reused':reused,'load_s':round(load_s,4),'scan_s':round(scan_s,4),'state':cache.state,
-            'scan_status':project.get('scan_status')}
+            'scan_status':project.get('scan_status'),'timing':getattr(detector,'last_scan_timing',{}),'save_s':round(save_s,4)}
 
 
 def serve(stream=sys.stdin,emit=None):
@@ -163,4 +174,5 @@ def serve(stream=sys.stdin,emit=None):
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING,format='%(name)s: %(message)s')
+    logging.getLogger('kukkiri.mask_review').setLevel(logging.INFO)
     serve()

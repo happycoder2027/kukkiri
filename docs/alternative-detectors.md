@@ -39,9 +39,41 @@ Flat video is supported; VR keeps the original detector.
 
 ## Compare without overwriting masks
 
+### 扩展到整段视频，保留已编辑片段
+
+打开同一源视频的现有蒙版项目，在“检测”页保留默认勾选的
+**仅补充未检测帧，保留已有工作**，然后点 **补全检查区间的未检测帧**，
+或设置起止帧后点 **补全所选区间的未检测帧**。在完整视频的检查窗口操作即可扩展到全片。
+
+此前已检测的区间（包括没有检测到任何对象的帧）不会重新解码或覆盖。
+已有对象、手绘、图层、锚点和原始检测基线保留；新增结果仍需保存，合并可撤销。
+旧项目如果缺少区间记录，会至少保护已有检测样本、手绘和动画；没有记录的旧空白帧无法可靠推断，可能补检。
+保护范围以当前蒙版项目为准；先前片段须保存在这个项目中。
+
+新增连续区间独立建立对象身份，不会猜测它与已编辑对象是同一个。
+固定对象数量也作用于每个新增连续区间，之后可由用户确认再关联，避免错误纹理继承。
+确实要用新检测器或参数重跑已有帧时，取消该选项即可替换选定区间；
+**单帧重新检测**始终明确替换当前帧。
+
+### 检测批量与流水线
+
+“检测批量上限”提供自动、8、16、32、64。同一个模型批量推理，不拆分时间线给多个
+独立检测器，因此跟踪仍按源帧顺序进行。YOLO 可尝试 32/64；显存不足时缩小批量并从
+同一批源帧重试，不跳帧。TensorRT 引擎保持其编译时的固定批量，此选项不会重建引擎。
+自动值保持原有 YOLO CUDA 16 / CPU 4 和 RF-DETR PyTorch 4 的设置。
+
+一个 CPU 解码线程预取下一批，和当前批的推理、跟踪重叠，最多保留当前和下一批解码帧。
+`KUKKIRI_DETECT_PREFETCH=0` 可用于关闭预取进行对照；蒙版、帧号及场景切分规则不变。
+常驻检测日志现包含解码、等待解码、场景切分、推理、跟踪/压缩、结果整理及保存耗时。
+阶段耗时有重叠，不能直接相加；`decode_wait_s` 是消费者真正等待下一批解码的时间。
+显存占用低不代表瓶颈在模型容量，也不保证开多个模型实例更快。
+
+### Compare detector variants
+
 1. Open **Review masks / 检查蒙版** on the short cut you want to compare. Save the existing masks.
 2. In **Detection confidence**, choose a different **Mosaic detector / 马赛克检测器**.
-3. Rerun detection for the review period, inspect, and click **Save**. A backend change selects a new
+3. Uncheck **Only detect uncovered frames; keep existing work** to replace already detected frames.
+   Rerun detection for the review period, inspect, and click **Save**. A backend change selects a new
    filename such as `clip.lada-v4-fast.kukkiri-masks.json`. Existing names get a numeric suffix, so the
    old experiment is preserved. A changed custom checkpoint also creates a new variant.
 4. In **Mask project variants / 蒙版方案**, select another saved file to compare or restore with it.
@@ -51,7 +83,7 @@ Flat video is supported; VR keeps the original detector.
    redetecting. Use a descriptive name, for example `clip.lada-v4-fast-conf010.kukkiri-masks.json`.
    Save as writes a separate copy and stays in the editor. **Save** closes and attaches it to the queue.
 
-Rerunning the same detector intentionally replaces the active project's masks and customizations
+With the preserve option unchecked, rerunning the same detector replaces the active project's masks and customizations
 inside the selected period. Other periods are preserved. A scan with a different backend also preserves
 outside-period masks, so use the whole review period when making a full model comparison. Reset uses
 each project's own original-detection baseline. Failed or cancelled scans keep the previous file binding.

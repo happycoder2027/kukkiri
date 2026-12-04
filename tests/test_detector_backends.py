@@ -59,6 +59,26 @@ def test_gpu_memory_retry_reduces_batch_without_losing_frames(monkeypatch,tmp_pa
     assert d.batch_capacity==2 and calls[:3]==[9,4,2]
 
 
+def test_review_batch_limit_can_exceed_old_capacity_and_retry_without_frame_loss(monkeypatch,tmp_path):
+    d=backends.YoloMosaicDetector(model(monkeypatch,tmp_path),device='cpu')
+    backends.configure_review_batch(d,32)
+    calls=[];predict=d.model.predict
+    def limited(frames,**kwargs):
+        calls.append(len(frames))
+        if len(frames)>8: raise torch.OutOfMemoryError('generated capacity limit')
+        return predict(frames,**kwargs)
+    monkeypatch.setattr(d.model,'predict',limited)
+    result=d.detect_frames([np.zeros((48,64,3),np.uint8) for _ in range(35)],batch_size=32)
+    assert len(result)==35 and calls[:3]==[32,16,8]
+    assert d.review_batch_size==d.batch_capacity==8
+
+
+def test_trt_batch_limit_keeps_fixed_engine_capacity():
+    detector=SimpleNamespace(trt=True,_trt_batch=32)
+    backends.configure_review_batch(detector,64)
+    assert detector._trt_batch==32 and not hasattr(detector,'review_batch_size')
+
+
 @pytest.mark.parametrize("task,names",[("detect",{0:"mosaic"}),("segment",{0:"person",1:"car"})])
 def test_incompatible_checkpoints_rejected(monkeypatch,tmp_path,task,names):
     with pytest.raises(ValueError): backends.YoloMosaicDetector(model(monkeypatch,tmp_path,task=task,names=names),device="cpu")

@@ -3,6 +3,24 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Only detect uncovered frames; keep existing work': ('미탐지 프레임만 탐지하고 기존 작업 유지', '仅补充未检测帧，保留已有工作', '僅補充未偵測影格，保留已有工作'),
+    'Fill uncovered frames in review period': ('검토 구간의 미탐지 프레임 채우기', '补全检查区间的未检测帧', '補全檢查區間的未偵測影格'),
+    'Fill uncovered frames in selected range': ('선택 구간의 미탐지 프레임 채우기', '补全所选区间的未检测帧', '補全所選區間的未偵測影格'),
+    'Detection batch limit': ('탐지 배치 상한', '检测批量上限', '偵測批次上限'),
+    'This period is already covered. Existing work was kept; no detection was run.': ('이 구간은 이미 탐지했습니다. 기존 작업을 유지하고 탐지를 실행하지 않았습니다.', '此区间已覆盖，已保留原有工作，没有重复运行检测。', '此區間已覆蓋，已保留原有工作，沒有重複執行偵測。'),
+    'Supplemental detection: {read}/{expected} new frames; {kept} protected frames kept. Save to keep the additions.': ('추가 탐지: 새 프레임 {read}/{expected}, 기존 {kept}프레임 유지. 추가 결과를 저장하세요.', '补充检测：新增 {read}/{expected} 帧，保留已有 {kept} 帧。请保存新增结果。', '補充偵測：新增 {read}/{expected} 影格，保留已有 {kept} 影格。請儲存新增結果。'),
+    'Keeps all previously scanned frames, including empty results, and existing drawings, object identities, layers and anchors. Only the remaining gaps in the current mask project are decoded and detected. New gap objects are not automatically linked to edited objects. Uncheck to replace the selected period; the single-frame redetect button always replaces that frame.': (
+        '빈 결과를 포함한 기존 탐지와 그리기, 물체 ID, 레이어 및 앵커를 보존합니다. 현재 프로젝트의 빈 구간만 디코딩/탐지합니다. 새 물체를 기존 물체에 자동 연결하지 않습니다. 해제하면 구간을 덮어쓰며 단일 프레임 재탐지는 항상 해당 프레임을 덮어씁니다.',
+        '保留已检测帧（包括空白检测结果）、手绘、对象身份、图层和锚点。只解码并检测当前蒙版项目的未覆盖区间。新增对象不会自动关联到已编辑对象。取消勾选才会覆盖所选区间；单帧重新检测仍会替换该帧。',
+        '保留已偵測影格（包括空白偵測結果）、手繪、物件身分、圖層和錨點。只解碼並偵測目前遮罩專案的未覆蓋區間。新增物件不會自動關聯到已編輯物件。取消勾選才會覆蓋所選區間；單影格重新偵測仍會取代該影格。'),
+    'Process several frames together with one model. Try 32 or 64 if GPU memory is available; memory pressure reduces YOLO batches and retries every frame. TensorRT uses its fixed engine batch. Decode prefetch overlaps CPU decoding with inference; low GPU memory use alone does not mean detection is slow.': (
+        '한 모델로 여러 프레임을 함께 처리합니다. GPU 메모리가 충분하면 32/64를 시도하세요. 메모리 부족 시 YOLO 배치를 줄여 재시도합니다. TensorRT는 고정 엔진 배치를 사용합니다. 디코딩 프리페치가 추론과 겹쳐 실행됩니다.',
+        '同一个模型一次处理多帧，显存有余量时可尝试 32 或 64。显存不足会缩小 YOLO 批量并重试，不丢帧。TensorRT 使用引擎固定批量。已加入解码预取，让 CPU 解码与推理重叠；显存占用低本身不代表检测慢。',
+        '同一個模型一次處理多影格，顯示記憶體有餘量時可嘗試 32 或 64。記憶體不足會縮小 YOLO 批次並重試，不丟影格。TensorRT 使用引擎固定批次。已加入解碼預取，讓 CPU 解碼與推論重疊；記憶體佔用低本身不代表偵測慢。'),
+    'Source frame numbers; both endpoints are included. By default, only uncovered frames are detected. Uncheck the preserve option to replace edits in this range. Outside frames and the review/export cut stay unchanged. Undo is available.': (
+        '원본 프레임 번호이며 양 끝을 포함합니다. 기본은 미탐지 프레임만 탐지합니다. 기존 편집을 덮어쓰려면 보존 옵션을 해제하세요. 구간 밖과 내보내기 범위는 유지되며 실행 취소할 수 있습니다.',
+        '使用源视频帧号，包含起止帧。默认仅检测未覆盖帧；取消保留选项才会替换此区间的编辑。区间外帧和检查/导出裁剪范围不变，支持撤销。',
+        '使用來源影片影格號，包含起止影格。預設僅偵測未覆蓋影格；取消保留選項才會取代此區間的編輯。區間外影格和檢查/匯出裁切範圍不變，支援復原。'),
     'Force enlargement for an object period': ('물체 구간 강제 확대', '对象区间强制放大', '物件區間強制放大'),
     'Source frames (inclusive)': ('원본 프레임 (양 끝 포함)', '源视频帧（包含起止帧）', '來源影格（包含起止影格）'),
     'Requested extra enlargement': ('요청 추가 확대', '期望额外放大倍数', '期望額外放大倍數'),
