@@ -419,8 +419,12 @@ def _cache_report_text(report):
                         partial=report["partial_reuse_frames"]))
     if not report.get("cache_enabled",True):
         lines.append(tr("Caching is disabled; AI clips will be recomputed."))
+    elif report.get("available_cache_entries")==0:
+        lines.append(tr("No reusable AI clips were found in this cache folder. This run will generate them."))
     elif not report.get("has_history",False):
         lines.append(tr("No matching render history exists yet. Reuse is unknown until a render records it."))
+    if report.get("cache_folder"):
+        lines.append(tr("Cache folder: {folder}",folder=report['cache_folder']))
     lines.append(tr("Refinement, overlap merging, temporal blending and video encoding still run."))
     if report.get("note"): lines.append(tr(report["note"]))
     return "\n\n".join(lines)

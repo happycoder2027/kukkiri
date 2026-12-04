@@ -115,6 +115,9 @@ def test_no_history_and_disabled_cache_are_explained(window):
     assert "No matching render history" in unknown and "Partially reusable" not in unknown
     disabled=gui._cache_report_text(report(cache_enabled=False,has_history=False))
     assert "Caching is disabled" in disabled and "No matching render history" not in disabled
+    empty=gui._cache_report_text(report(has_history=False,available_cache_entries=0,cache_folder='generated-cache'))
+    assert 'No reusable AI clips were found' in empty and 'Cache folder: generated-cache' in empty
+    assert 'Reuse is unknown' not in empty
 
 
 def test_report_failure_keeps_queue_and_mask_project(window,tmp_path,monkeypatch):

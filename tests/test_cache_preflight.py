@@ -154,8 +154,9 @@ def test_analysis_uses_saved_project_metadata_and_selected_period_without_video_
     monkeypatch.setattr(torch, "load", forbidden)
     report = analyze(project, source, weights, RemasterConfig(), cache_root=tmp_path / "cache",
                      start_s=.2, duration_s=.5)
-    assert report["unknown_jobs"] == 1 and report["unknown_frames"] == 5
-    assert report["estimated_reusable_jobs"] == report["estimated_new_jobs"] == 0
+    assert report["estimated_new_jobs"] == 1 and report["estimated_new_frames"] == 5
+    assert report["estimated_reusable_jobs"] == report["unknown_jobs"] == 0
+    assert report['available_cache_entries']==0 and report['cache_folder']==str(tmp_path/'cache')
     assert report["blend_frames_total"] == 5
     assert project == before
 

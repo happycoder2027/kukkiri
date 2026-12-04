@@ -63,6 +63,10 @@ Old cache entries still work, but the report cannot classify them until a render
 Manifests are bounded in memory and on disk; omitted layouts remain unknown rather than false misses.
 **Clear render cache** also removes these managed manifests.
 
+An empty folder is reported as new AI work rather than unknown reuse, and the report shows the cache
+folder path. Rendering also logs **Restored-clip cache folder** before its final hit/miss counters.
+Blending/output frame counts describe replay of cached AI results, not mandatory neural regeneration.
+
 This is an estimate: final crop bytes, decoded source pixels, runtime backend/precision and batching,
 LTX reference content and payload integrity are validated during the actual run. Split-job layouts may
 also differ from the preflight plan. Refinement, ordered overlap merging, temporal blending and encoding
@@ -152,6 +156,18 @@ and not necessarily the entire remaining video. Warm/cold render equivalence is 
 execution policies; cache hits retain the exact saved output bytes.
 
 ## Validation
+
+The preview/cut-cache fixes passed the full CPU-only suite: **701 passed, 14 skipped**. The mask
+editor was also rendered offscreen in English and Simplified Chinese with generated geometric video;
+at a 1150×730 window its visible image increased from 480×270 to 811×456. Interaction tests cover
+resizing the divider and displaying contextual hover help while existing brush/keyframe tests pass.
+
+The CLI cut-cache regression processes the same generated short clip twice through the normal cut,
+restore, encode and temporary-directory cleanup path. The sibling cache and layout manifest survive;
+preflight recognizes the first result, and the second render records a hit with zero model calls.
+This fixes a missing original-source argument that previously put cut caches in disposable folders
+and changed their source identity every run. Existing results already removed with temporary cuts
+cannot be reused; the first corrected render repopulates the persistent cache.
 
 The source-local cache change passed **74 targeted CPU-only checks** and **15 follow-up checks**
 for rendering/model identities. Generated examples verify default sibling storage, preflight reuse

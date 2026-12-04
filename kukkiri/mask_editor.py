@@ -17,11 +17,19 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
-                               QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog)
+                               QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog,
+                               QSplitter, QSizePolicy, QToolButton, QToolTip)
 
 from kukkiri import mask_review as masks
 from kukkiri.i18n import tr
 from kukkiri.project_io import run_project_io
+
+
+def _help_on(text,*widgets):
+    """Keep contextual explanations on their controls instead of in the layout."""
+    for widget in widgets:
+        existing=widget.toolTip()
+        widget.setToolTip(existing+"\n\n"+text if existing else text)
 
 
 class MaskCanvas(QWidget):
@@ -605,6 +613,7 @@ class MaskReviewDialog(QDialog):
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
         self.setWindowTitle(tr("Review and edit masks"))
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint,True)
         self.resize(1150, 730)
         self.src = Path(src)
         self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
@@ -651,6 +660,7 @@ class MaskReviewDialog(QDialog):
         self.frame_box.setRange(self.first_frame, self.stop_frame - 1)
         self.frame_box.valueChanged.connect(self.timeline.setValue)
         self.position = QLabel()
+        self.position.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.play = QPushButton(tr("Play / pause"))
         self.timer = QTimer(self)
         self.timer.setInterval(max(1, round(1000 / self.project["fps"])))
@@ -671,6 +681,9 @@ class MaskReviewDialog(QDialog):
                             ("Erase mask (E)", "erase")):
             self.tool.addItem(tr(text), value)
         self.tool.currentIndexChanged.connect(self._tool_changed)
+        self.tool.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.tool.setMinimumContentsLength(12)
+        self.tool.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.tool.setToolTip(tr("S edits vertices; M moves the whole mask; T resizes with corner handles. K starts position/size animation. Animated edits add a key; otherwise only this frame changes. Esc cancels a drag."))
         self.brush_size = QSpinBox()
         self.brush_size.setRange(1, 512)
@@ -681,6 +694,8 @@ class MaskReviewDialog(QDialog):
         self.brush_size.valueChanged.connect(lambda size: (setattr(self.canvas, "brush_size", size), self.canvas.update()))
         self.brush_size.setToolTip(tr("Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key."))
         self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
+        _help_on(tr("C/V: decrease/increase brush diameter by 5 px."),self.brush_size)
+        self.tool_help,self.brush_size_help=self.tool.toolTip(),self.brush_size.toolTip()
         add = QPushButton(tr("Add region"))
         add.clicked.connect(self._new)
         self.undo_button, self.redo_button = QPushButton(tr("Undo")), QPushButton(tr("Redo"))
@@ -688,10 +703,12 @@ class MaskReviewDialog(QDialog):
         self.redo_button.clicked.connect(self._redo)
         self.undo_button.setEnabled(False)
         self.redo_button.setEnabled(False)
-        self.forward_button = QPushButton(tr("Carry edit forward (F)"))
+        self.forward_button = QPushButton("F →")
+        self.forward_button.setAccessibleName(tr("Carry edit forward (F)"))
         self.forward_button.setToolTip(tr("Carry forward using Carry mode. If already on a later frame, apply here; otherwise advance one frame. Other regions are kept. No motion estimation."))
         self.forward_button.clicked.connect(self._forward_edit)
-        self.backward_button = QPushButton(tr("Carry mask backward (Shift+F)"))
+        self.backward_button = QPushButton("← Shift+F")
+        self.backward_button.setAccessibleName(tr("Carry mask backward (Shift+F)"))
         self.backward_button.setToolTip(tr("Carry backward using Carry mode. If already on an earlier frame, apply here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available."))
         self.backward_button.clicked.connect(self._backward_mask)
         self.carry_mode=QComboBox()
@@ -732,8 +749,8 @@ class MaskReviewDialog(QDialog):
         self.mask_padding.valueChanged.connect(self._preview_padding)
         coverage_form.addRow(self.export_preview)
         coverage_form.addRow(tr("Extra mask expansion (pixels)"),self.mask_padding)
-        coverage_help=QLabel(tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged."))
-        coverage_help.setWordWrap(True); coverage_form.addRow(coverage_help)
+        _help_on(tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged."),
+                 self.coverage_group,self.export_preview,self.mask_padding)
         self.start, self.end = QSpinBox(), QSpinBox()
         for box in (self.start, self.end):
             box.setRange(0, self.project["frames"] - 1)
@@ -748,9 +765,9 @@ class MaskReviewDialog(QDialog):
         self.motion_clear.clicked.connect(self._clear_motion)
         self.motion_info=QLabel()
         self.motion_info.setWordWrap(True)
-        motion_help=QLabel(tr("K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."))
-        motion_help.setWordWrap(True)
-        for widget in (self.motion_add,self.motion_clear,self.motion_info,motion_help): motion_form.addWidget(widget)
+        _help_on(tr("K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."),
+                 self.motion_group,self.motion_add,self.motion_info)
+        for widget in (self.motion_add,self.motion_clear,self.motion_info): motion_form.addWidget(widget)
         remove_key, delete = QPushButton(tr("Delete keyframe")), QPushButton(tr("Delete region"))
         self.merge_button = QPushButton(tr("Merge selected regions (this period)"))
         self.merge_button.setToolTip(tr("Ctrl-click or Shift-click enabled regions, then merge their mask shapes into one region for this review period. The enclosing rectangle is not filled."))
@@ -806,9 +823,8 @@ class MaskReviewDialog(QDialog):
                             ("",self.object_hide),("",self.object_show),("",self.object_front),
                             ("",self.object_history_start),("",self.object_history_remove),("",self.object_history_label)):
             object_form.addRow(label,field)
-        object_help=QLabel(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."))
-        object_help.setWordWrap(True)
-        object_form.addRow(object_help)
+        _help_on(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."),
+                 self.object_group,self.object_combo,self.object_new,self.object_edit,self.object_gap,self.object_hide,self.object_show,self.object_front)
         remove_key.clicked.connect(self._delete_key)
         delete.clicked.connect(self._delete_region)
         self.detect = QPushButton(tr("Redetect review period — replace edits"))
@@ -844,9 +860,8 @@ class MaskReviewDialog(QDialog):
         self.custom_confidence.toggled.connect(lambda on: self.scan_sensitivity.setEnabled(not on))
         confidence_form.addRow(tr("Detection sensitivity"), self.scan_sensitivity)
         confidence_form.addRow(self.custom_confidence, self.confidence)
-        confidence_help = QLabel(tr("Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks."))
-        confidence_help.setWordWrap(True)
-        confidence_form.addRow(confidence_help)
+        _help_on(tr("Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks."),
+                 self.confidence_group,self.custom_confidence,self.confidence,self.scan_sensitivity)
         self.propagation_group = QGroupBox(tr("Track manual corrections"))
         propagation_form = QFormLayout(self.propagation_group)
         propagation_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -863,18 +878,16 @@ class MaskReviewDialog(QDialog):
         self.propagate_button = QPushButton(tr("Track corrections forward / backward"))
         self.propagate_button.clicked.connect(self._propagate)
         propagation_form.addRow(self.propagate_button)
-        propagation_help = QLabel(tr("Select a region and edit a few frames. Track only its manual corrections through this interval. Original-video times: seconds, mm:ss or hh:mm:ss. Stops at scene cuts or uncertain motion; review the result. Undo is available."))
-        propagation_help.setWordWrap(True)
-        propagation_form.addRow(propagation_help)
+        _help_on(tr("Select a region and edit a few frames. Track only its manual corrections through this interval. Original-video times: seconds, mm:ss or hh:mm:ss. Stops at scene cuts or uncertain motion; review the result. Undo is available."),
+                 self.propagation_group,self.propagate_button,self.propagation_start,self.propagation_end,self.propagation_anchors)
         self.reset_start = QLineEdit(f"{self.first_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
         self.reset_end = QLineEdit(f"{self.stop_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
         self.reset_group = QGroupBox(tr("Reset masks in a time interval"))
         reset_form = QFormLayout(self.reset_group)
         reset_form.addRow(tr("Reset start (included)"), self.reset_start)
         reset_form.addRow(tr("Reset end (excluded)"), self.reset_end)
-        reset_help = QLabel(tr("Original-video times: seconds, mm:ss or hh:mm:ss. Only this reset uses these times; review and export periods stay unchanged."))
-        reset_help.setWordWrap(True)
-        reset_form.addRow(reset_help)
+        _help_on(tr("Original-video times: seconds, mm:ss or hh:mm:ss. Only this reset uses these times; review and export periods stay unchanged."),
+                 self.reset_group,self.reset_start,self.reset_end)
         self.reset_masks = QPushButton(tr("Reset interval to original masks"))
         self.reset_masks.setToolTip(tr("Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available."))
         self.reset_masks.clicked.connect(self._reset_masks)
@@ -887,42 +900,37 @@ class MaskReviewDialog(QDialog):
         open_project.clicked.connect(self._open)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        help_text = QLabel(tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
+        mask_help = tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
-                              "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
-        help_text.setWordWrap(True)
+                              "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
+        _help_on(mask_help,self.overlay,self.regions)
         sidebar = QVBoxLayout()
-        for widget in (self.project_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
+        for widget in (self.project_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.merge_selection_label,self.merge_button,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
         view = QVBoxLayout()
+        view.setContentsMargins(0,0,0,0)
+        view.setSpacing(4)
         view.addWidget(self.canvas, 1)
-        section_label = QLabel(tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
-                                  start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"]))
-        section_label.setWordWrap(True)
-        view.addWidget(section_label)
+        self.review_period_help=tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
+                                   start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"])
+        _help_on(self.review_period_help,self.timeline,self.frame_box,self.position)
         self.continuity_label=QLabel()
-        self.continuity_label.setWordWrap(True)
+        self.continuity_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.continuity_bar=ContinuityBar()
         self.continuity_bar.seek.connect(self.timeline.setValue)
-        continuity_help=QLabel(tr("Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut; purple = object history reset. Actual smoothing also depends on export sampling and motion confidence."))
-        continuity_help.setWordWrap(True)
+        self.continuity_help=tr("Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut; purple = object history reset. Actual smoothing also depends on export sampling and motion confidence.")
         if temporal_smoothing is not None:
             text=(tr("Temporal smoothing is off for export; the strip shows mask continuity only.") if not temporal_smoothing else
                   tr("Export smoothing: up to {percent}% previous output. Links show eligibility, not measured blending weights.",percent=round(100*temporal_smoothing)))
-            continuity_help.setText(continuity_help.text()+"\n"+text)
+            self.continuity_help+="\n\n"+text
         view.addWidget(self.continuity_label)
         view.addWidget(self.continuity_bar)
-        view.addWidget(continuity_help)
-        merge_row=QHBoxLayout()
-        merge_row.addWidget(self.merge_selection_label,1)
-        merge_row.addWidget(self.merge_button)
-        view.addLayout(merge_row)
         view.addWidget(self.timeline)
         bar = QHBoxLayout()
         for widget in (prev, self.play, nxt, self.frame_box, self.position, self.overlay):
-            bar.addWidget(widget)
+            bar.addWidget(widget,1 if widget is self.position else 0)
         view.addLayout(bar)
         tools = QHBoxLayout()
         tools.addWidget(self.tool)
@@ -931,6 +939,13 @@ class MaskReviewDialog(QDialog):
         tools.addWidget(self.brush_size)
         tools.addWidget(self.undo_button)
         tools.addWidget(self.redo_button)
+        self.editor_help=QToolButton()
+        self.editor_help.setText("?")
+        self.editor_help.setAccessibleName(tr("Editor help"))
+        keyboard_help=tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
+        self.editor_help.setToolTip(keyboard_help)
+        self.editor_help.clicked.connect(lambda:QToolTip.showText(self.editor_help.mapToGlobal(self.editor_help.rect().bottomLeft()),self.editor_help.toolTip(),self.editor_help))
+        tools.addWidget(self.editor_help)
         view.addLayout(tools)
         carry_tools=QHBoxLayout()
         carry_tools.addWidget(QLabel(tr("Carry mode")))
@@ -939,22 +954,27 @@ class MaskReviewDialog(QDialog):
         carry_tools.addWidget(self.backward_button)
         carry_tools.addWidget(self.forward_button)
         view.addLayout(carry_tools)
-        keyboard_help = QLabel(tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo"))
-        keyboard_help.setWordWrap(True)
-        view.addWidget(keyboard_help)
-        self.brush_help = QLabel()
-        self.brush_help.setWordWrap(True)
-        view.addWidget(self.brush_help)
-        body = QHBoxLayout()
-        body.addLayout(view, 3)
+        preview_widget=QWidget()
+        preview_widget.setLayout(view)
         sidebar_widget = QWidget()
         sidebar_widget.setLayout(sidebar)
         sidebar_scroll = QScrollArea()
         sidebar_scroll.setWidgetResizable(True)
         sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sidebar_scroll.setMinimumWidth(290)
+        sidebar_scroll.setMinimumWidth(270)
         sidebar_scroll.setWidget(sidebar_widget)
-        body.addWidget(sidebar_scroll, 1)
+        self.editor_splitter=QSplitter(Qt.Orientation.Horizontal)
+        self.editor_splitter.setChildrenCollapsible(False)
+        self.editor_splitter.setHandleWidth(7)
+        self.editor_splitter.addWidget(preview_widget)
+        self.editor_splitter.addWidget(sidebar_scroll)
+        self.editor_splitter.setStretchFactor(0,1)
+        self.editor_splitter.setStretchFactor(1,0)
+        self.editor_splitter.setSizes([800,310])
+        self.editor_splitter.handle(1).setToolTip(tr("Drag to resize the preview and side controls."))
+        body=QHBoxLayout()
+        body.setContentsMargins(0,0,0,0)
+        body.addWidget(self.editor_splitter)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
@@ -1285,7 +1305,7 @@ class MaskReviewDialog(QDialog):
         self.continuity_worker=None
         if not self.continuity_closed and worker.revision==self.continuity_revision:
             if worker.error:
-                self.continuity_label.setText(tr("Could not check mask continuity: {error}",error=worker.error))
+                self._set_continuity_hint(tr("Could not check mask continuity"),tr("Could not check mask continuity: {error}",error=worker.error))
             elif worker.result is not None:
                 self.continuity_profile=self.continuity_bar.profile=worker.result
                 self.continuity_cache_id=worker.result["id"]
@@ -1296,12 +1316,19 @@ class MaskReviewDialog(QDialog):
             self.continuity_timer.start(0)
         worker.deleteLater()
 
+    def _set_continuity_hint(self,summary,detail):
+        self.continuity_label.setText(summary)
+        tip=detail+"\n\n"+self.continuity_help
+        self.continuity_label.setToolTip(tip)
+        self.continuity_bar.setToolTip(tip)
+
     def _continuity_text(self):
         region=self._region()
         if region is None:
-            self.continuity_label.setText(tr("Select a region to inspect linked frames. Ctrl-click boxes or list rows to select several for merging."))
+            self._set_continuity_hint(tr("Select a region to inspect linked frames."),tr("Select a region to inspect linked frames. Ctrl-click boxes or list rows to select several for merging."))
             return
-        tag=f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])} · {region['id']}"
+        name=f"R{next(i for i,r in enumerate(self.project['regions'],1) if r['id']==region['id'])}"
+        tag=name+" · "+region['id']
         if region.get("object_track"): tag=region["object_name"]+" · "+tag
         data=self.continuity_profile
         if not region["enabled"]:
@@ -1322,7 +1349,9 @@ class MaskReviewDialog(QDialog):
                 text+=" "+(tr("Object reappears: eligible to reuse appearance from frame {frame}.",frame=returning) if self.fi==a and returning is not None else
                             tr("Frame {frame}: history starts here.",frame=self.fi) if self.fi==a else
                             tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=self.fi))
-        self.continuity_label.setText(tag+"\n"+text)
+        summary=(tr("Linked frames: {start}–{end}",start=run[0],end=run[1]) if region['enabled'] and data is not None
+                 and data['id']==region['id'] and run is not None else text)
+        self._set_continuity_hint(region.get('object_name',name)+" · "+summary,tag+"\n"+text)
 
     def _busy(self):
         return self.worker is not None or self.propagation_worker is not None
@@ -1460,7 +1489,8 @@ class MaskReviewDialog(QDialog):
 
     def _update_merge_selection(self):
         count=len(self.regions.selectedItems())
-        self.merge_selection_label.setText(tr("Merge selection: {count} regions. Ctrl-click boxes or list rows; checkboxes enable restoration.",count=count))
+        self.merge_selection_label.setText(tr("Merge selection: {count}",count=count))
+        self.merge_selection_label.setToolTip(tr("Merge selection: {count} regions. Ctrl-click boxes or list rows; checkboxes enable restoration.",count=count))
         self.merge_button.setEnabled(count>=2 and not self._busy())
 
     def _toggle_region_selection(self, region_id):
@@ -1525,6 +1555,7 @@ class MaskReviewDialog(QDialog):
                                   elapsed=(frame - self.first_frame) / self.project["fps"],
                                   length=(self.stop_frame - self.first_frame) / self.project["fps"],
                                   source=frame / self.project["fps"]))
+        self.position.setToolTip(self.position.text()+"\n\n"+self.review_period_help)
         self.object_hide_end.setMinimum(frame)
         self._refresh()
 
@@ -1549,8 +1580,10 @@ class MaskReviewDialog(QDialog):
                   tr("Outside the animation span. K adds an endpoint here."))
         else: text=tr("Select a mask and press K to start animation.")
         self.motion_info.setText(text)
-        self.brush_help.setText(tr("Animation enabled: moving, resizing or painting here updates a motion key; surrounding frames interpolate.") if region and region.get("motion_keys") else
-                                tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
+        brush_help=(tr("Animation enabled: moving, resizing or painting here updates a motion key; surrounding frames interpolate.") if region and region.get("motion_keys") else
+                    tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion."))
+        self.tool.setToolTip(self.tool_help+"\n\n"+brush_help)
+        self.brush_size.setToolTip(self.brush_size_help+"\n\n"+brush_help)
 
     def _next_frame(self):
         if self._busy():

@@ -230,6 +230,12 @@ inside the review period**, including painted masks, exclusions, object assignme
 Masks outside the period are preserved. One Undo restores the previous state; Save keeps the replacement.
 It is disabled while another restoration is using the GPU.
 
+The preview keeps most of the editor's height for brushing. Drag the divider to resize the preview
+and side controls, or maximize the window. Hover controls for their explanations; hover the continuity
+strip for detailed history, source ranges and its color legend. The **?** button shows keyboard
+shortcuts. Merge controls are beside the region list. Brush and animation hints update in the tool
+and brush-size tooltips instead of adding paragraphs below the image.
+
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain
 regions and can increase false detections. It overrides the Normal/High/Low preset. Run detection again

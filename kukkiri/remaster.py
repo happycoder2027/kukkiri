@@ -712,6 +712,7 @@ def _remaster_once(
                 preparing('Preparing restored-clip cache; first use fingerprints model weights')
                 storage=ClipCache(Path(cfg.render_cache_dir) if cfg.render_cache_dir else default_dir(cache_source),
                                    max_bytes=int(cfg.render_cache_gb*2**30))
+                logger.warning('Restored-clip cache folder: %s',storage.root)
                 # Share tiny weight fingerprints across videos so a new sibling
                 # cache does not rehash multi-gigabyte models on first use.
                 cache_namespace=model_namespace(weights_dir,cfg,default_dir(),cache_source,

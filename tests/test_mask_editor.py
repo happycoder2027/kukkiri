@@ -56,6 +56,32 @@ def test_user_can_draw_keyframes_adjust_range_and_save(dialog):
     assert len(saved["regions"][0]["keyframes"]) == 2
 
 
+def test_compact_layout_leaves_room_for_brushing_and_has_contextual_hover_help(dialog):
+    from PySide6.QtCore import QEvent,QPoint
+    from PySide6.QtGui import QHelpEvent
+    from PySide6.QtWidgets import QApplication,QToolTip
+    app=QApplication.instance()
+    dialog.resize(1150,730); app.processEvents()
+    assert dialog.height()==730
+    assert dialog.canvas.height()>=400
+    assert not dialog.continuity_label.wordWrap()
+    assert dialog.continuity_label.height()<40
+    # Leave room beyond the platform font's minimum control widths.
+    dialog.resize(max(1150,dialog.minimumSizeHint().width()+300),730); app.processEvents()
+    dialog.editor_splitter.setSizes([0,10000]); app.processEvents()
+    narrow=dialog.canvas.width()
+    dialog.editor_splitter.setSizes([10000,0]); app.processEvents()
+    assert dialog.canvas.width()>narrow
+    tip=dialog.export_preview.toolTip()
+    assert editor.tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged.") in tip
+    point=QPoint(4,4)
+    app.sendEvent(dialog.export_preview,QHelpEvent(QEvent.Type.ToolTip,point,dialog.export_preview.mapToGlobal(point)))
+    assert QToolTip.isVisible() and QToolTip.text()==tip
+    QToolTip.hideText()
+    assert 'C/V' in dialog.editor_help.toolTip()
+    assert editor.tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion.") in dialog.brush_size.toolTip()
+
+
 def finish_tracking(dialog):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -124,7 +150,7 @@ def test_ctrl_canvas_selection_across_frames_can_merge_into_one_continuous_regio
     assert len(dialog.project["regions"])==1
     finish_continuity(dialog)
     assert dialog.continuity_profile["runs"]==[(0,1)]
-    assert editor.tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=1) in dialog.continuity_label.text()
+    assert editor.tr("Frame {frame}: eligible for previous-frame smoothing history.",frame=1) in dialog.continuity_label.toolTip()
     dialog._save()
     saved=masks.load(dialog.project_path,dialog.src)
     assert set(saved["regions"][0]["samples"])=={"0","1"}
@@ -153,13 +179,13 @@ def test_continuity_hint_shows_gap_cut_and_brushing_preserves_identity(dialog):
     assert dialog.current_id==region["id"]
     assert dialog.continuity_profile["runs"]==[(0,2),(3,5)]
     dialog.timeline.setValue(3)
-    assert editor.tr("Frame {frame}: history starts here.",frame=3) in dialog.continuity_label.text()
+    assert editor.tr("Frame {frame}: history starts here.",frame=3) in dialog.continuity_label.toolTip()
     dialog.tool.setCurrentIndex(dialog.tool.findData("erase"))
     dialog.brush_size.setValue(512)
     stroke(dialog,(.5,.5))
     finish_continuity(dialog)
     assert dialog.continuity_profile["runs"]==[(0,2),(4,5)]
-    assert editor.tr("Frame {frame}: no mask here; history is interrupted.",frame=3) in dialog.continuity_label.text()
+    assert editor.tr("Frame {frame}: no mask here; history is interrupted.",frame=3) in dialog.continuity_label.toolTip()
 
 
 def test_merge_counter_distinguishes_checked_boxes_from_multiselection_and_shows_error(dialog):

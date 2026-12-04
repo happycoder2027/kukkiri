@@ -259,9 +259,10 @@ def analyze(project,source,weights_dir,cfg,cache_root=None,start_s=0.,duration_s
     jobs=_plan(project,frames,replace(cfg,review_offset_s=start_s),batch)
     keys=available_keys(root,int(cfg.render_cache_gb*2**30)) if cfg.render_cache else set()
     report=estimate_plan(jobs,records,keys,n,history_complete=bool(history.get('complete')) and not history.get('limited'))
-    if not cfg.render_cache:
+    if not cfg.render_cache or not keys:
         detached=[dict(j,parent=None) for j in jobs]
         report=estimate_plan(detached,[{'spec':j['spec'],'key':'0'*64,'parent_key':None} for j in jobs],set(),n)
     report.update(has_history=bool(records),cache_enabled=cfg.render_cache,processing_fps=fps,
+                  cache_folder=str(root.expanduser().absolute()),available_cache_entries=len(keys),
                   note='Estimate from saved masks and recorded layouts; runtime policy, source decoding, batching and final payload checks may change actual reuse.')
     return report

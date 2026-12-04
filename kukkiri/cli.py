@@ -514,7 +514,11 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     print(f"watch it while it restores: open {partial_path(dst)} in VLC once it appears", file=sys.stderr)
     _RAN[0] = True
     try:
-        r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress)
+        # A temporary cut is only the decoder input. Preserve the real source
+        # for persistent cache identity/location and source bitrate metadata.
+        source_options={'original':original} if original is not None and not gpus else {}
+        r = remaster(src, dst, weights, config=cfg, threshold=args.threshold, ffmpeg=args.ffmpeg, progress=progress,
+                     **source_options)
     except BaseException as e:
         from kukkiri.split import JobBusy
 

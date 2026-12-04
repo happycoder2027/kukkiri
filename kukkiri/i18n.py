@@ -3,6 +3,18 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "C/V: decrease/increase brush diameter by 5 px.": ("C/V: 브러시 지름을 5px씩 줄이기/늘리기.", "C/V：每次减小 / 增大画笔直径 5 px。", "C/V：每次減小 / 增大畫筆直徑 5 px。"),
+    "Cache folder: {folder}": ("캐시 폴더: {folder}", "缓存文件夹：{folder}", "快取資料夾：{folder}"),
+    "No reusable AI clips were found in this cache folder. This run will generate them.": (
+        "이 캐시 폴더에 재사용할 AI 클립이 없습니다. 이번 실행에서 생성합니다.",
+        "此缓存文件夹中没有可复用的 AI 片段。本次运行将生成缓存。",
+        "此快取資料夾中沒有可重用的 AI 片段。本次執行將產生快取。"),
+    "Editor help": ("편집기 도움말", "编辑器帮助", "編輯器說明"),
+    "Drag to resize the preview and side controls.": ("구분선을 끌어 미리보기와 옆 패널의 크기를 조절하세요.", "拖动分隔线可调整预览和侧栏的宽度。", "拖曳分隔線可調整預覽與側欄的寬度。"),
+    "Select a region to inspect linked frames.": ("영역을 선택해 연결된 프레임을 확인하세요.", "选择区域以查看关联帧。", "選擇區域以查看關聯影格。"),
+    "Linked frames: {start}–{end}": ("연결된 프레임: {start}–{end}", "关联帧：{start}–{end}", "關聯影格：{start}–{end}"),
+    "Could not check mask continuity": ("마스크 연속성을 확인할 수 없습니다", "无法检查蒙版连续性", "無法檢查遮罩連續性"),
+    "Merge selection: {count}": ("병합 선택: {count}", "合并选中区域：{count}", "合併選取區域：{count}"),
     "Reuse unchanged AI results after editing masks. Blending is replayed in order. Each source video uses a sibling <filename>.kukkiri-cache folder with its own disk budget.": (
         "마스크 편집 후 바뀌지 않은 AI 결과를 재사용하며 혼합을 순서대로 다시 수행합니다. 각 원본 영상 옆의 <파일명>.kukkiri-cache 폴더마다 설정한 용량을 사용합니다.",
         "编辑蒙版后复用未改变的 AI 结果，按顺序重新混合。每个源视频旁使用独立的 <文件名>.kukkiri-cache 文件夹，各自受所设容量限制。",
