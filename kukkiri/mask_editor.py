@@ -555,7 +555,8 @@ class PropagationWorker(QThread):
 
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
-                 gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None):
+                 gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
+                 detector_backend=None,detector_weights=None):
         super().__init__(parent)
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
@@ -659,6 +660,17 @@ class MaskReviewDialog(QDialog):
         self.regions.itemChanged.connect(self._enabled)
         self.regions.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.regions.customContextMenuRequested.connect(self._list_menu)
+        self.project_group=QGroupBox(tr("Mask project variants"))
+        project_layout=QVBoxLayout(self.project_group)
+        self.project_choices=QComboBox()
+        self.project_choices.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.project_choices.setMinimumContentsLength(20)
+        self.project_choices.activated.connect(self._choose_variant)
+        self.save_as_button=QPushButton(tr("Save mask project as…"))
+        self.save_as_button.clicked.connect(self._save_as)
+        self.project_location=QLabel(); self.project_location.setWordWrap(True)
+        for widget in (self.project_choices,self.save_as_button,self.project_location): project_layout.addWidget(widget)
+        self._sync_project_choices()
         self.start, self.end = QSpinBox(), QSpinBox()
         for box in (self.start, self.end):
             box.setRange(0, self.project["frames"] - 1)
@@ -739,6 +751,10 @@ class MaskReviewDialog(QDialog):
         self.confidence_group = QGroupBox(tr("Detection confidence"))
         confidence_form = QFormLayout(self.confidence_group)
         confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        from kukkiri.detector_controls import DetectorControls
+        initial_backend=detector_backend if detector_backend is not None else self.project.get("detector",{}).get("backend","rfdetr")
+        self.detector_controls=DetectorControls(self,settings=getattr(parent,"settings",None),backend=initial_backend,weights=detector_weights)
+        confidence_form.addRow(tr("Mosaic detector"),self.detector_controls)
         self.custom_confidence = QCheckBox(tr("Custom confidence"))
         self.custom_confidence.setChecked(threshold is not None)
         self.confidence = QDoubleSpinBox()
@@ -805,7 +821,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
         help_text.setWordWrap(True)
         sidebar = QVBoxLayout()
-        for widget in (self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
+        for widget in (self.project_group,self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -884,6 +900,40 @@ class MaskReviewDialog(QDialog):
 
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
+
+    def _sync_project_choices(self):
+        prefix=self.src.stem+"."
+        paths={self.project_path.resolve()}
+        paths.update(getattr(self,"known_project_paths",set()))
+        paths.update(p.resolve() for p in self.src.parent.glob("*.kukkiri-masks.json") if p.name.startswith(prefix))
+        self.known_project_paths=paths
+        self.project_choices.blockSignals(True); self.project_choices.clear()
+        for path in sorted(paths,key=lambda p:p.name.lower()):
+            self.project_choices.addItem(path.name,str(path))
+            self.project_choices.setItemData(self.project_choices.count()-1,str(path),Qt.ItemDataRole.ToolTipRole)
+        self.project_choices.setCurrentIndex(max(0,self.project_choices.findData(str(self.project_path.resolve()))))
+        self.project_choices.blockSignals(False)
+        self.project_location.setText(tr("Active mask file: {name}",name=self.project_path.name))
+        self.project_location.setToolTip(str(self.project_path))
+
+    def _choose_variant(self,index):
+        path=self.project_choices.itemData(index)
+        if path and Path(path).resolve()!=self.project_path.resolve(): self._open_project_path(path)
+        self._sync_project_choices()
+
+    def _save_as(self):
+        if self._busy(): return
+        self.canvas.finish_stroke()
+        suggested=masks.variant_path(self.src,self.detector_controls.backend.currentData())
+        path,_=QFileDialog.getSaveFileName(self,tr("Save mask project as…"),str(suggested),"Mask projects (*.json)")
+        if not path: return
+        try:
+            masks.save(self.project,Path(path))
+            self.project_path=Path(path)
+            self.dirty=False
+            self._sync_project_choices()
+            self.status.setText(tr("Mask variant saved. Save/close to attach this file to the queue."))
+        except Exception as error: QMessageBox.warning(self,tr("Review and edit masks"),str(error))
 
     def _motion_key(self):
         if self._busy(): return
@@ -1861,11 +1911,19 @@ class MaskReviewDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, tr("Open mask project"), str(self.src.parent), "Mask projects (*.json)")
         if not path:
             return
+        self._open_project_path(path)
+
+    def _open_project_path(self,path):
+        if self._busy(): return
+        self.canvas.finish_stroke()
         try:
             project = masks.load(Path(path), self.src)
             if self.dirty and QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
                 return
             self.project, self.project_path, self.current_id = project, Path(path), None
+            backend=project.get("detector",{}).get("backend","rfdetr")
+            index=self.detector_controls.backend.findData(backend)
+            if index>=0: self.detector_controls.backend.setCurrentIndex(index)
             self.last_edit = None
             self.navigation_source = None
             if "original_masks" not in self.project:
@@ -1875,6 +1933,7 @@ class MaskReviewDialog(QDialog):
             self.redo_stack.clear()
             self.undo_button.setEnabled(False)
             self.redo_button.setEnabled(False)
+            self._sync_project_choices()
             self._list()
             self._refresh()
         except Exception as e:
@@ -1890,6 +1949,14 @@ class MaskReviewDialog(QDialog):
         self.canvas.finish_stroke()
         self.scan_first, self.scan_stop = (self.fi, self.fi + 1) if frame_only else (self.first_frame, self.stop_frame)
         self.scan_frame_only = frame_only
+        selected_backend=self.detector_controls.backend.currentData()
+        previous=self.project.get("detector",{}).get("backend","rfdetr")
+        changed=selected_backend!=previous
+        if selected_backend=="yolo-custom" and not changed:
+            import hashlib
+            checkpoint=Path(self.detector_controls.weights.text())
+            if checkpoint.is_file(): changed=hashlib.sha256(checkpoint.read_bytes()).hexdigest()!=self.project.get("detector",{}).get("sha256")
+        self.scan_project_path=masks.variant_path(self.src,selected_backend) if changed else self.project_path
         self.scan_temp = tempfile.TemporaryDirectory(prefix="kukkiri_review_")
         self.scan_output = Path(self.scan_temp.name) / "detections.json"
         self.worker = QProcess(self)
@@ -1899,6 +1966,7 @@ class MaskReviewDialog(QDialog):
         self.worker.errorOccurred.connect(self._scan_error)
         args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
                 "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
+        args += self.detector_controls.arguments()
         if self.custom_confidence.isChecked():
             args += ["--threshold", str(self.confidence.value())]
         args += ["--start", str(self.scan_first / self.project["fps"]),
@@ -1919,6 +1987,7 @@ class MaskReviewDialog(QDialog):
         except OSError:
             self.scan_log = self.scan_log_path = None
         self.detect.setEnabled(False)
+        self.project_group.setEnabled(False)
         self.detect_frame.setEnabled(False)
         self.reset_masks.setEnabled(False)
         self.reset_group.setEnabled(False)
@@ -1964,6 +2033,8 @@ class MaskReviewDialog(QDialog):
                 else:
                     project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop)
                 self.project, self.current_id, self.dirty = project, None, True
+                self.project_path=self.scan_project_path
+                self._sync_project_choices()
                 self.last_edit = None
                 self.navigation_source = None
                 self._list()
@@ -1988,6 +2059,7 @@ class MaskReviewDialog(QDialog):
         self.scan_temp.cleanup()
         self.scan_temp = None
         self.detect.setEnabled(self.can_detect)
+        self.project_group.setEnabled(True)
         self.detect_frame.setEnabled(self.can_detect)
         self.reset_masks.setEnabled(True)
         self.reset_group.setEnabled(True)

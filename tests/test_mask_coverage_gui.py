@@ -43,6 +43,27 @@ def test_gui_persists_coverage_and_passes_flags_to_worker(window, tmp_path, monk
         assert args[args.index(flag) + 1] == value
 
 
+def test_alternate_detector_persists_and_reaches_automatic_restore_worker(window,tmp_path,monkeypatch):
+    window.detector_controls.backend.setCurrentIndex(window.detector_controls.backend.findData("lada-v4-fast"))
+    assert window.settings.value("detector_backend")=="lada-v4-fast"
+    args=start_worker(window,tmp_path,monkeypatch)
+    assert args[args.index("--detector")+1]=="lada-v4-fast"
+
+
+def test_active_mask_variant_is_remembered_when_readding_source_and_cut_is_kept(window,tmp_path):
+    source=tmp_path/"generated-variant-source.mp4"; source.write_bytes(b"generated metadata only")
+    baseline=source.with_suffix(".kukkiri-masks.json"); baseline.write_text("original")
+    variant=source.with_name(source.stem+".lada-v4-fast.kukkiri-masks.json"); variant.write_text("variant")
+    window.add_files([str(source)])
+    job=window.jobs[0]; job.mask_project=variant
+    window.set_section(0,"12","3")
+    window._remember_mask_project(job)
+    window.add_files([str(source)])
+    assert window.jobs[-1].mask_project==variant
+    assert (window.jobs[-1].start,window.jobs[-1].duration)==("12","3")
+    assert baseline.read_text()=="original"
+
+
 def test_default_coverage_keeps_worker_defaults(window, tmp_path, monkeypatch):
     starts = []
     monkeypatch.setattr(gui.QProcess, "start", lambda self, program, args: starts.append(args))

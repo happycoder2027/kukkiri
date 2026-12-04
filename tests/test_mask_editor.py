@@ -519,6 +519,70 @@ def test_drawing_correction_moves_with_the_mask_before_carrying(dialog):
     assert masks.region_at(r,1,(64,96)).mask[32+dy,57+dx]
 
 
+def test_switching_detectors_creates_a_separate_variant_without_overwriting_saved_masks(dialog,monkeypatch):
+    from pathlib import Path
+    r,_=add_segmented_region(dialog)
+    masks.save(dialog.project,dialog.project_path)
+    original=dialog.project_path; contents=original.read_bytes()
+    dialog.detector_controls.backend.setCurrentIndex(dialog.detector_controls.backend.findData("lada-v4-fast"))
+    calls=[]
+    monkeypatch.setattr(editor.QProcess,"start",lambda self,program,args:calls.append(args))
+    dialog._start_detection()
+    assert calls[0][calls[0].index("--detector")+1]=="lada-v4-fast"
+    fresh=masks.inspect_source(dialog.src)
+    fresh["detector"]={"backend":"lada-v4-fast"}
+    masks.save(fresh,dialog.scan_output)
+    dialog._scan_done(0)
+    assert dialog.project_path!=original and "lada-v4-fast" in dialog.project_path.name
+    variant=dialog.project_path
+    dialog._save()
+    assert original.read_bytes()==contents and variant.exists()
+    saved=masks.load(variant,dialog.src)
+    assert saved["detector"]["backend"]=="lada-v4-fast"
+
+
+def test_save_as_and_variant_picker_keep_both_projects(dialog,monkeypatch):
+    import copy
+    r,_=add_segmented_region(dialog)
+    masks.save(dialog.project,dialog.project_path)
+    original=dialog.project_path; contents=original.read_bytes()
+    alternate=masks.variant_path(dialog.src,"experiment")
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); stroke(dialog,(.7,.5))
+    expected=copy.deepcopy(dialog.project)
+    monkeypatch.setattr(editor.QFileDialog,"getSaveFileName",lambda *a:(str(alternate),""))
+    dialog._save_as()
+    assert dialog.project_path==alternate and dialog.isVisible()
+    assert original.read_bytes()==contents and masks.load(alternate,dialog.src)==expected
+    index=dialog.project_choices.findData(str(original.resolve()))
+    dialog._choose_variant(index)
+    assert dialog.project_path==original and not dialog.project["regions"][0].get("brushes")
+    index=dialog.project_choices.findData(str(alternate.resolve()))
+    dialog._choose_variant(index)
+    assert dialog.project==expected
+
+
+def test_failed_alternate_detection_keeps_current_variant_binding(dialog,monkeypatch):
+    original=dialog.project_path
+    dialog.detector_controls.backend.setCurrentIndex(dialog.detector_controls.backend.findData("lada-v4-fast"))
+    monkeypatch.setattr(editor.QProcess,"start",lambda *a:None)
+    dialog._start_detection(); dialog._scan_done(1)
+    assert dialog.project_path==original
+
+
+def test_variant_names_increment_and_picker_restores_detector_choice(dialog):
+    a=masks.variant_path(dialog.src,"lada-v4-fast")
+    project=masks.inspect_source(dialog.src); project["detector"]={"backend":"lada-v4-fast"}
+    masks.save(project,a)
+    b=masks.variant_path(dialog.src,"lada-v4-fast")
+    assert a!=b and "-2.kukkiri-masks.json" in b.name
+    masks.save(project,b)
+    c=masks.variant_path(dialog.src,"lada-v4-fast")
+    assert len({a,b,c})==3 and "-3.kukkiri-masks.json" in c.name
+    dialog._sync_project_choices()
+    dialog._choose_variant(dialog.project_choices.findData(str(a.resolve())))
+    assert dialog.project_path==a and dialog.detector_controls.backend.currentData()=="lada-v4-fast"
+
+
 def test_named_object_redrawing_stays_on_same_identity_above_detector_mask(dialog):
     auto,_=add_segmented_region(dialog)
     dialog.object_name.setText("Object A")

@@ -1,0 +1,153 @@
+"""Optional mosaic-trained YOLO detectors, independent of restoration weights."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+from pathlib import Path
+import sys
+
+import cv2
+import numpy as np
+
+CHOICES={"rfdetr":"RF-DETR (default)","lada-v4-fast":"Lada v4 Fast", "lada-v4-accurate":"Lada v4 Accurate",
+         "lada-v3.1-fast":"Lada v3.1 Fast","lada-v3.1-accurate":"Lada v3.1 Accurate",
+         "yolo-custom":"Custom YOLO segmentation (.pt)"}
+REVISION="bcf461d46d9a98981fc64b815df5178f42215cdf"
+PRESETS={
+    "lada-v4-fast":("lada_mosaic_detection_model_v4_fast.pt",5981796,"9a6b660d1d3e3797d39515e08b0e72fcc59815f38279faa7a4ab374ab2c1e3b4"),
+    "lada-v4-accurate":("lada_mosaic_detection_model_v4_accurate.pt",45136630,"c244d7e49d8f88e264b8dc15f91fb21f5908ad8fb6f300b7bc88462d0801bc1f"),
+    "lada-v3.1-fast":("lada_mosaic_detection_model_v3.1_fast.pt",6008612,"25d62894c16bba00468f3bcc160360bb84726b2f92751b5e235578bf2f9b0820"),
+    "lada-v3.1-accurate":("lada_mosaic_detection_model_v3.1_accurate.pt",20518180,"2b6e5d6cd5a795a4dcc1205b817a7323a4bd3725cef1a7de3a172cb5689f0368"),
+}
+
+
+def preset_weights(backend,folder=None):
+    from kukkiri.weights import default_dir
+    from filelock import FileLock
+    folder=Path(folder) if folder else default_dir().parent/"detectors"
+    folder.mkdir(parents=True,exist_ok=True)
+    with FileLock(str(folder/(PRESETS[backend][0]+".lock")),timeout=300):
+        return _download_preset(backend,folder)
+
+
+def _download_preset(backend,folder):
+    from kukkiri.weights import default_dir,_fetch
+    name,size,digest=PRESETS[backend]
+    folder=Path(folder) if folder else default_dir().parent/"detectors"
+    folder.mkdir(parents=True,exist_ok=True)
+    path=folder/name
+    def valid():
+        return path.is_file() and path.stat().st_size==size and hashlib.sha256(path.read_bytes()).hexdigest()==digest
+    if not valid():
+        log=logging.getLogger(__name__).warning
+        log("Downloading %s (%.1f MB); no restoration model is downloaded",CHOICES[backend],size/1e6)
+        part=path.with_suffix(".pt.part")
+        checksum,got=_fetch(f"https://huggingface.co/ladaapp/lada/resolve/{REVISION}/{name}",part,size,log,retries=3)
+        if got!=size or checksum.hexdigest()!=digest:
+            part.unlink(missing_ok=True)
+            raise RuntimeError("Detector download checksum mismatch; try again")
+        part.replace(path)
+    return path
+
+
+def _yolo_class():
+    local=Path(__file__).resolve().parent.parent/".local-runtime"/"detector-deps"
+    if local.is_dir() and str(local) not in sys.path: sys.path.insert(0,str(local))
+    os.environ.setdefault("YOLO_AUTOINSTALL","false")
+    try:
+        from ultralytics import YOLO
+        from ultralytics.models.yolo.segment import SegmentationPredictor
+        from ultralytics.utils.nms import non_max_suppression
+    except ImportError as error:
+        raise RuntimeError("Optional YOLO detector runtime is missing. Run setup-detectors.ps1 for this checkout, or install kukkiri[detectors].") from error
+    class CompleteSegmentationPredictor(SegmentationPredictor):
+        def postprocess(self,preds,img,orig_imgs):
+            return _complete_postprocess(self,preds,img,orig_imgs,non_max_suppression)
+
+    class MosaicYOLO(YOLO):
+        def predict(self,*args,**kwargs):
+            kwargs.setdefault("predictor",CompleteSegmentationPredictor)
+            return super().predict(*args,**kwargs)
+    return MosaicYOLO
+
+
+def _complete_postprocess(predictor,preds,img,orig_imgs,nms):
+    """Offline review must not silently skip batch tails after YOLO's NMS time limit.
+
+    The pinned segmentation API supplies raw detections and mask prototypes here.
+    Keep its native mask construction, but finish every frame's bounded NMS work.
+    """
+    protos=preds[0][1] if isinstance(preds[0],tuple) else preds[1]
+    args=predictor.args
+    detections=nms(preds[0],args.conf,args.iou,args.classes,args.agnostic_nms,
+                   max_det=args.max_det,nc=len(predictor.model.names),
+                   end2end=getattr(predictor.model,"end2end",False),max_time_img=float("inf"))
+    if not isinstance(orig_imgs,list): raise RuntimeError("Mosaic predictor requires a source-image list")
+    return predictor.construct_results(detections,img,orig_imgs,protos=protos)
+
+
+class YoloMosaicDetector:
+    trt=False
+    def __init__(self,weights,*,threshold=.15,device="cuda",backend="yolo-custom"):
+        path=Path(weights)
+        if not path.is_file() or path.suffix.lower()!=".pt":
+            raise ValueError("Choose an existing mosaic-trained YOLO segmentation .pt checkpoint")
+        self.weights=str(path.resolve()); self.threshold=threshold; self.device=device; self.backend=backend
+        self.checkpoint_hash=hashlib.sha256(path.read_bytes()).hexdigest()
+        self.model=_yolo_class()(self.weights)
+        if self.model.task!="segment": raise ValueError("This checkpoint is not a YOLO segmentation model")
+        names=self.model.names
+        self.class_map={}
+        for cid,name in names.items():
+            label=str(name).lower().replace("-","_")
+            if "watermark" in label or "uncensor" in label or label=="clear": continue
+            if "face" in label or "head" in label or label=="sfw": self.class_map[int(cid)]=2
+            elif any(word in label for word in ("mosaic","censor","pixelat","nsfw")): self.class_map[int(cid)]=0
+        if 0 not in self.class_map.values():
+            raise ValueError("No mosaic/censor class names found. Use mosaic-trained segmentation weights; generic COCO models are not mosaic detectors.")
+
+    def detect_frames(self,frames_bgr,batch_size=4):
+        import torch
+        from kukkiri.device import half_broken
+        batch_size=max(1,min(4,batch_size))
+        results=[]
+        for start in range(0,len(frames_bgr),batch_size):
+            batch=[np.ascontiguousarray(frame.detach().cpu().numpy() if isinstance(frame,torch.Tensor) else frame)
+                   for frame in frames_bgr[start:start+batch_size]]
+            with torch.inference_mode():
+                predictions=self.model.predict(batch,conf=self.threshold,imgsz=640,device=self.device,
+                                               retina_masks=True,half=self.device.startswith("cuda") and not half_broken(),
+                                               classes=list(self.class_map),save=False,show=False,verbose=False,max_det=100)
+            from kukkiri.detector import Detection
+            for frame,prediction in zip(batch,predictions):
+                out=[]; h,w=frame.shape[:2]
+                if prediction.masks is not None:
+                    boxes=prediction.boxes.xyxy.detach().cpu().numpy()
+                    scores=prediction.boxes.conf.detach().cpu().numpy()
+                    classes=prediction.boxes.cls.detach().cpu().numpy()
+                    masks=prediction.masks.data.detach().cpu().numpy()
+                    for box,score,cid,mask in zip(boxes,scores,classes,masks):
+                        label=self.class_map.get(int(cid))
+                        if label is None or score<self.threshold: continue
+                        if mask.shape!=(h,w): raise RuntimeError("YOLO returned non-source-aligned masks")
+                        x0,y0,x1,y1=box
+                        bounds=(max(0,min(w-1,int(x0))),max(0,min(h-1,int(y0))),min(w,max(1,int(np.ceil(x1)))),min(h,max(1,int(np.ceil(y1)))))
+                        if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
+                        scale=min(1.,4096/max(h,w))
+                        if scale<1: mask=cv2.resize(mask,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_NEAREST)
+                        mask=mask>.5
+                        if mask.any(): out.append(Detection(bounds,float(score),label,mask))
+                results.append(out)
+        if len(results)!=len(frames_bgr): raise RuntimeError("YOLO returned the wrong number of detection frames")
+        return results
+
+    def detect_frame(self,frame_bgr):
+        return self.detect_frames([frame_bgr])[0]
+
+
+def create(backend,*,threshold=.15,device="cuda",weights=None):
+    if backend not in CHOICES or backend=="rfdetr": raise ValueError("Choose an alternate detector backend")
+    path=preset_weights(backend) if backend in PRESETS else weights
+    if not path: raise ValueError("Choose custom YOLO segmentation weights first")
+    return YoloMosaicDetector(path,threshold=threshold,device=device,backend=backend)

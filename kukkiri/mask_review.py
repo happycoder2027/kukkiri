@@ -44,6 +44,19 @@ def new_project(src: Path, width: int, height: int, fps: float, frames: int) -> 
             "fps": fps, "frames": frames, "regions": [], "cuts": []}
 
 
+def variant_path(src,detector="copy"):
+    import re
+    src=Path(src)
+    name=re.sub(r"[^a-zA-Z0-9._-]","-",detector).strip(".-") or "copy"
+    base=src.parent/f"{src.stem}.{name}"
+    candidate=base.with_name(base.name+".kukkiri-masks.json")
+    number=2
+    while candidate.exists():
+        candidate=base.with_name(base.name+f"-{number}.kukkiri-masks.json")
+        number+=1
+    return candidate
+
+
 def inspect_source(src: Path) -> dict:
     cap = cv2.VideoCapture(str(src))
     try:
@@ -446,7 +459,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     project = inspect_source(src)
     first, stop = frame_range(project, start_s, duration_s)
     project["scanned_ranges"] = [[first, stop]]
-    project["detector"] = {"threshold": threshold, "gap": gap, "weights": Path(detector.weights).name}
+    project["detector"] = {"threshold": threshold, "gap": gap, "weights": Path(detector.weights).name,
+                           "backend":getattr(detector,"backend","rfdetr")}
+    if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
     cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)

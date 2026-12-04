@@ -153,6 +153,15 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
              "kukkiri": __version__}
     if not ident["config"].get("temporal_smoothing"):
         ident["config"].pop("temporal_smoothing", None)  # Keep pre-feature, smoothing-off jobs resumable.
+    if ident["config"].get("detector_backend")=="rfdetr" and not ident["config"].get("detector_weights"):
+        ident["config"].pop("detector_backend",None)
+        ident["config"].pop("detector_weights",None)
+    elif cfg.detector_weights and Path(cfg.detector_weights).is_file():
+        checkpoint=Path(cfg.detector_weights).resolve(); stamp=checkpoint.stat()
+        ident["detector_checkpoint"]={"path":str(checkpoint),"size":stamp.st_size,"mtime_ns":stamp.st_mtime_ns}
+    else:
+        from kukkiri.detector_backends import PRESETS
+        if cfg.detector_backend in PRESETS: ident["detector_sha256"]=PRESETS[cfg.detector_backend][2]
     return json.loads(json.dumps(ident))
 
 

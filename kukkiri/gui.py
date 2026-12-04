@@ -461,6 +461,8 @@ class MainWindow(QMainWindow):
         start = saved if saved in MODELS else _default_model(bool(self.settings.value("vr", "")), self.gpus, max(0, self._gpu()))
         self.model.setCurrentIndex(max(0, self.model.findData(start)))
         self.weights = QLineEdit(self.settings.value("weights", "") or str(default_dir(self._version())))
+        from kukkiri.detector_controls import DetectorControls
+        self.detector_controls=DetectorControls(self,settings=self.settings)
         self.model.currentIndexChanged.connect(self._model_changed)
         self.outdir = QLineEdit(self.settings.value("outdir", ""))
         self.sensitivity = QComboBox()
@@ -599,6 +601,7 @@ class MainWindow(QMainWindow):
                            ("", whole_row), ("", self.compile_ltx),
                            ("Output folder", self._with_browse(self.outdir, "outdir")),
                            ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
+                           ("Mosaic detector",self.detector_controls),
                            ("", confidence_row),
                            ("Fill detection gaps (frames)", self.gap),
                            ("Minimum track length (frames)", self.min_track_length),
@@ -974,6 +977,7 @@ class MainWindow(QMainWindow):
 
     def _retranslate(self) -> None:
         self._update_limits_label()
+        self.detector_controls.retranslate()
         for setter, key in self._texts:
             setter(tr(key))
         self.table.setHorizontalHeaderLabels([tr(c) if c else "" for c in COLS])
@@ -1078,6 +1082,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(not whole)
         self.confidence.setEnabled(not whole and self.custom_confidence.isChecked())
         self.sensitivity.setEnabled(not whole and not self.custom_confidence.isChecked())
+        self.detector_controls.setEnabled(not whole and not self.vr.currentData())
         self.compile_ltx.setEnabled(ltx and not whole)
 
     def _with_browse(self, edit: QLineEdit, key: str) -> QHBoxLayout:
@@ -1105,7 +1110,7 @@ class MainWindow(QMainWindow):
                 continue
             start,duration=self._load_section(path)
             job = Job(path, start, duration)
-            saved_masks = path.with_suffix(".kukkiri-masks.json")
+            saved_masks = self._load_mask_project(path) or path.with_suffix(".kukkiri-masks.json")
             if saved_masks.exists():
                 job.mask_project = saved_masks
                 self.full_frame.setChecked(False)
@@ -1122,6 +1127,25 @@ class MainWindow(QMainWindow):
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
             self.table.setCellWidget(r, _PROGRESS, bar)
+
+    def _remember_mask_project(self,job):
+        if not job.mask_project: return
+        try:
+            stamp=job.src.stat()
+            key=_section_key(job.src).replace("sections/","mask_projects/",1)
+            self.settings.setValue(key,json.dumps({"size":stamp.st_size,"mtime_ns":stamp.st_mtime_ns,"path":str(job.mask_project.resolve())}))
+            self.settings.sync()
+        except OSError: pass
+
+    def _load_mask_project(self,source):
+        try:
+            key=_section_key(source).replace("sections/","mask_projects/",1)
+            saved=json.loads(self.settings.value(key,"") or "{}")
+            stamp=source.stat()
+            path=Path(saved.get("path",""))
+            if saved.get("size")==stamp.st_size and saved.get("mtime_ns")==stamp.st_mtime_ns and path.is_file(): return path
+        except (OSError,ValueError,TypeError): pass
+        return None
 
     def set_section(self, row: int, start: str, duration: str) -> None:
         job = self.jobs[row]
@@ -1194,11 +1218,19 @@ class MainWindow(QMainWindow):
                                       model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
                                       threshold=self.confidence.value() if self.custom_confidence.isChecked() else None,
                                       temporal_smoothing=self.temporal_smoothing.value()/100,
+                                      detector_backend=self.detector_controls.backend.currentData(),
+                                      detector_weights=self.detector_controls.weights.text(),
                                       gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            result=dialog.exec()
+            if hasattr(dialog,"detector_controls"):
+                selected=dialog.detector_controls.backend.currentData()
+                self.detector_controls.backend.setCurrentIndex(self.detector_controls.backend.findData(selected))
+                self.detector_controls.weights.setText(dialog.detector_controls.weights.text())
+            if result == QDialog.DialogCode.Accepted:
                 job.mask_project = dialog.project_path
+                self._remember_mask_project(job)
                 self.full_frame.setChecked(False)
                 self.table.item(row, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
                 if job.status != "Waiting":
@@ -1379,6 +1411,7 @@ class MainWindow(QMainWindow):
         if self.temporal_smoothing.value():
             args += ["--temporal-smoothing", str(self.temporal_smoothing.value() / 100)]
         if not self.full_frame.isChecked():
+            if not job.mask_project and not self.vr.currentData(): args += self.detector_controls.arguments()
             if self.custom_confidence.isChecked():
                 args += ["--threshold", str(self.confidence.value())]
             elif self.sensitivity.currentData() != "normal":

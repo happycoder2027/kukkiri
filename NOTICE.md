@@ -24,6 +24,8 @@ upstream license file is reproduced unchanged in `licenses/APACHE-2.0.txt`.
 | component | license | note |
 |---|---|---|
 | RF-DETR | Apache-2.0 | detector library; the detector is fine-tuned from its published COCO checkpoint |
+| Ultralytics / ultralytics-thop | AGPL-3.0 | optional YOLO mosaic-detector runtime, installed separately with `kukkiri[detectors]` or `setup-detectors.ps1` |
+| Polars | MIT | optional Ultralytics runtime dependency |
 | PyTorch, torchvision | BSD-3 | |
 | NumPy | BSD-3 | |
 | OpenCV | Apache-2.0 | |

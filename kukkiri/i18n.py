@@ -3,6 +3,20 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Mosaic detector": ("모자이크 탐지기", "马赛克检测器", "馬賽克偵測器"),
+    "RF-DETR (default)": ("RF-DETR (기본)", "RF-DETR（默认）", "RF-DETR（預設）"),
+    "Custom YOLO segmentation (.pt)": ("사용자 YOLO 분할 (.pt)", "自定义 YOLO 分割模型（.pt）", "自訂 YOLO 分割模型（.pt）"),
+    "Custom mosaic-trained YOLO .pt checkpoint": ("모자이크로 학습한 YOLO .pt 파일", "经过马赛克训练的 YOLO .pt 模型文件", "經過馬賽克訓練的 YOLO .pt 模型檔"),
+    "Choose mosaic detector checkpoint": ("모자이크 탐지기 파일 선택", "选择马赛克检测模型", "選擇馬賽克偵測模型"),
+    "Detector choice does not change the restoration model. Lada presets download on first use. Redetect and Save to use new detections. A different detector creates a separate mask file.": (
+        "탐지기를 바꿔도 복원 모델은 바뀌지 않습니다. Lada는 처음 사용할 때 다운로드합니다. 새 탐지를 쓰려면 다시 탐지하고 저장하세요. 다른 탐지기는 별도 마스크 파일을 만듭니다.",
+        "检测器不影响修复模型。Lada 预设首次使用时下载。重新检测并保存后使用新结果；更换检测器会创建独立蒙版文件。",
+        "偵測器不影響修復模型。Lada 預設首次使用時下載。重新偵測並儲存後使用新結果；更換偵測器會建立獨立遮罩檔案。"),
+    "Mask project variants": ("마스크 프로젝트 버전", "蒙版方案", "遮罩方案"),
+    "Save mask project as…": ("마스크 프로젝트 다른 이름으로 저장…", "蒙版另存为…", "遮罩另存為…"),
+    "Active mask file: {name}": ("사용 중인 마스크: {name}", "当前蒙版文件：{name}", "目前遮罩檔案：{name}"),
+    "Mask variant saved. Save/close to attach this file to the queue.": (
+        "마스크 버전을 저장했습니다. 저장 후 닫으면 이 파일을 대기열에 연결합니다.", "蒙版方案已保存。点击保存并关闭后，队列将使用此文件。", "遮罩方案已儲存。點擊儲存並關閉後，佇列將使用此檔案。"),
     "Carry mode": ("전달 방식", "沿用方式", "沿用方式"),
     "Auto (existing behavior)": ("자동 (기존 동작)", "自动（原有行为）", "自動（原有行為）"),
     "Correction only": ("수동 수정만", "仅沿用手动修正", "僅沿用手動修正"),

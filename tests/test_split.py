@@ -11,6 +11,18 @@ def test_parts_are_shared_out_by_length_and_kept_in_film_order():
     assert all(ids == sorted(ids) for ids in out.values())
 
 
+def test_detector_and_changed_custom_weights_invalidate_resume(tmp_path):
+    src=tmp_path/"generated.mp4"; src.write_bytes(b"generated identity only")
+    base=_identity(src,RemasterConfig(),None,tmp_path)
+    alternate=_identity(src,RemasterConfig(detector_backend="lada-v4-fast"),None,tmp_path)
+    assert base!=alternate
+    checkpoint=tmp_path/"generated.pt"; checkpoint.write_bytes(b"version A")
+    cfg=RemasterConfig(detector_backend="yolo-custom",detector_weights=str(checkpoint))
+    before=_identity(src,cfg,None,tmp_path)
+    checkpoint.write_bytes(b"version B with new content")
+    assert before!=_identity(src,cfg,None,tmp_path)
+
+
 def test_one_gpu_takes_every_part():
     assert _assign([[0, 10], [10, 20]], [3]) == {3: [0, 1]}
 

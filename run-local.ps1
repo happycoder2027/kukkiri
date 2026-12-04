@@ -55,6 +55,7 @@ Get-ChildItem -LiteralPath $RuntimeDir -Filter '*.dll' | ForEach-Object {
     Copy-RuntimeFile $_.FullName (Join-Path $localRuntime $_.Name)
 }
 $pythonPaths = @($PSScriptRoot)
+$pythonPaths += Join-Path $localRuntime 'detector-deps'
 foreach ($line in Get-Content -LiteralPath $pathFile.FullName) {
     $line = $line.Trim()
     if (!$line -or $line.StartsWith('#')) { continue }

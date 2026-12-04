@@ -51,8 +51,13 @@ class RemasterConfig:
     ltx_compile: bool = True
     mask_review: dict | None = None
     review_offset_s: float = 0.
+    detector_backend: str = "rfdetr"
+    detector_weights: str | None = None
 
     def __post_init__(self):
+        from kukkiri.detector_backends import CHOICES
+        if self.detector_backend not in CHOICES: raise ValueError("Unknown mosaic detector backend")
+        if self.vr and self.detector_backend!="rfdetr": raise ValueError("Alternative mosaic detectors currently support flat video only")
         if (not isinstance(self.temporal_smoothing, (int, float)) or isinstance(self.temporal_smoothing, bool)
                 or not math.isfinite(self.temporal_smoothing) or not 0 <= self.temporal_smoothing <= .9):
             raise ValueError("temporal_smoothing must be between 0 and 0.9")
@@ -203,7 +208,10 @@ def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
     if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
         return _build_models(weights_dir, cfg, threshold, batch, big)
-    key = (str(weights_dir), cfg.detector_size, cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_compile,
+    stamp=None
+    if cfg.detector_weights and Path(cfg.detector_weights).is_file():
+        stat=Path(cfg.detector_weights).stat(); stamp=(stat.st_size,stat.st_mtime_ns)
+    key = (str(weights_dir), cfg.detector_size, cfg.detector_backend,cfg.detector_weights,stamp,cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_compile,
            cfg.mask_review is not None, threshold, batch)
     if key not in _MODEL_CACHE:
         _MODEL_CACHE.clear()
@@ -227,10 +235,14 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
     det_dir = Path(weights_dir) / "vr" if cfg.vr else restore_detector_dir(weights_dir)
     detector = None
     if cfg.mask_review is None:
-        detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
-                                  device=device.pick().value)
-        detector.fast = True
-        detector.trt = device.pick() is Device.CUDA
+        if cfg.detector_backend=="rfdetr":
+            detector = CensorDetector(detector_checkpoint(det_dir), size=RFDETRSize(cfg.detector_size), threshold=threshold,
+                                      device=device.pick().value)
+            detector.fast = True
+            detector.trt = device.pick() is Device.CUDA
+        else:
+            from kukkiri.detector_backends import create
+            detector=create(cfg.detector_backend,weights=cfg.detector_weights,threshold=threshold,device=device.pick().value)
     small = _small_card()
     if small:
         os.environ.setdefault("KUKKIRI_FRAME_BUDGET_GB", "1")
@@ -558,7 +570,8 @@ def _remaster_once(
 
         threshold = round(THRESHOLD * cfg.threshold_scale, 3)
     if threshold is None:
-        threshold = round((0.2 if 0 < height < 720 else 0.35) * cfg.threshold_scale, 3)
+        base=(0.2 if 0 < height < 720 else 0.35) if cfg.detector_backend=="rfdetr" else .15
+        threshold = round(base * cfg.threshold_scale, 3)
     if cfg.vr:
         max_bitrate = max(max_bitrate, VR_MAX_BITRATE)
 

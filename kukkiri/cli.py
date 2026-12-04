@@ -420,7 +420,7 @@ def _restore_one(src: Path, dst: Path, args) -> int:
             print(f"cutting {args.start or '0'} {until}", file=sys.stderr)
             section = cut_section(src, Path(tmp) / "section.mp4", start, duration, ffmpeg=args.ffmpeg)
             return _run_remaster(remaster, section, dst, weights, args, original=src, section=(start, duration))
-    if not args.skip_check and not args.full_frame and not getattr(args, "mask_project", None):
+    if not args.skip_check and not args.full_frame and not getattr(args, "mask_project", None) and getattr(args,"detector","rfdetr")=="rfdetr":
         from kukkiri.weights import detector_size, version_of
 
         scan = scan_keyframes(src, detector_checkpoint(weights), ffmpeg=args.ffmpeg, size=detector_size(version_of(args.model)))
@@ -471,6 +471,7 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
     if small:
         print("videos above 1080p are restored at 1080p on GPUs under 8 GB", file=sys.stderr)
     cfg = RemasterConfig(detector_size=detector_size(version),
+                         detector_backend=getattr(args,"detector","rfdetr"),detector_weights=getattr(args,"detector_weights",None),
                          max_pixels=1920 * 1088 if args.max_1080p or small else None,
                          threshold_scale=(SENSITIVITY if getattr(args, "vr", None) else RESTORE_SENSITIVITY)[args.sensitivity],
                          ltx=is_ltx(version), max_fps=0.0 if args.keep_fps else None, vr=getattr(args, "vr", None),
@@ -832,6 +833,10 @@ def main(argv: list[str] | None = None) -> None:
     review.add_argument("--start", type=_seconds, default=0., help="detect only from this source time")
     review.add_argument("--duration", type=_seconds, help="detect only this long; masks keep original frame numbers")
     review.add_argument("--gpu", type=int)
+    from kukkiri.detector_backends import CHOICES
+    for detector_parser in (r,review):
+        detector_parser.add_argument("--detector",choices=list(CHOICES),default="rfdetr",help="mosaic detector, independent of restoration model")
+        detector_parser.add_argument("--detector-weights",help="custom mosaic-trained YOLO segmentation .pt checkpoint")
     w = sub.add_parser("_parts")
     w.add_argument("job")
     w.add_argument("parts")
@@ -847,6 +852,12 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     c.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
     args = p.parse_args(argv)
+    if getattr(args,"detector_weights",None) and getattr(args,"detector","rfdetr")!="yolo-custom":
+        p.error("--detector-weights requires --detector yolo-custom")
+    if getattr(args,"detector",None)=="yolo-custom":
+        checkpoint=Path(args.detector_weights) if args.detector_weights else None
+        if checkpoint is None or not checkpoint.is_file() or checkpoint.suffix.lower()!=".pt":
+            p.error("choose an existing YOLO segmentation .pt file with --detector-weights")
     if getattr(args, "gpus", None):
         args.gpu = _parse_gpus(args.gpus)[0]
     if getattr(args, "gpu", None) is not None:
@@ -877,11 +888,15 @@ def main(argv: list[str] | None = None) -> None:
             from kukkiri.mask_review import frame_range
 
             frame_range(info, args.start, args.duration)
-            threshold = args.threshold if args.threshold is not None else (
-                (.2 if info["height"] < 720 else .35) * RESTORE_SENSITIVITY[args.sensitivity])
-            detector = CensorDetector(detector_checkpoint(restore_detector_dir(weights)), size=detector_size(version),
-                                      threshold=threshold, device=args.device or pick().value)
-            detector.trt = (args.device or pick().value) == "cuda"
+            base=(.2 if info["height"] < 720 else .35) if args.detector=="rfdetr" else .15
+            threshold = args.threshold if args.threshold is not None else base * RESTORE_SENSITIVITY[args.sensitivity]
+            if args.detector=="rfdetr":
+                detector = CensorDetector(detector_checkpoint(restore_detector_dir(weights)), size=detector_size(version),
+                                          threshold=threshold, device=args.device or pick().value)
+                detector.trt = (args.device or pick().value) == "cuda"
+            else:
+                from kukkiri.detector_backends import create
+                detector=create(args.detector,weights=args.detector_weights,threshold=threshold,device=args.device or pick().value)
             project = scan(Path(args.input), detector, gap=args.gap, threshold=threshold,
                            start_s=args.start, duration_s=args.duration,
                            progress=lambda done, total: print(f"detect: {done / total * 100:.1f}% ({done}/{total})", flush=True))

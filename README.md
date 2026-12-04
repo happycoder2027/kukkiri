@@ -446,7 +446,8 @@ The source video is not modified. A `.kukkiri-masks.json` project stores compres
 normalized polygon keyframes, tied to the source file's path, size and modification time. Reopen **Review masks**
 to edit it later. To attach a project from another path, use **Open mask project** in the editor.
 Redetection replaces all masks and customizations in its interval. Mask projects currently support flat video.
-Re-adding a video automatically attaches its existing sidecar, including after restarting the GUI.
+Re-adding a video automatically attaches its last chosen mask project and retains its cut range, including
+after restarting the GUI. The default sidecar is used if no saved selection is available.
 Each save keeps the previous file as `.kukkiri-masks.json.bak`. Invalid existing projects produce an
 error instead of silently opening an empty replacement. Save and restore logs include matching mask
 fingerprints. Restoration checks that every scheduled reviewed frame was processed; skipped reviewed
@@ -462,8 +463,30 @@ kukkiri detect input.mp4 -o masks.json --weights /path/to/installed/weights
 kukkiri restore input.mp4 --mask-project masks.json
 ```
 
-`detect --device cpu` runs detection without occupying the GPU. Missing detector weights must be installed
-first. Projects with changed masks invalidate saved split-job resumes, so old parts are not reused incorrectly.
+`detect --device cpu` runs detection without occupying the GPU. RF-DETR weights must be installed first;
+the optional Lada presets download their detector weights on first use. Projects with changed masks
+invalidate saved split-job resumes, so old parts are not reused incorrectly.
+
+### Alternative detectors and separate mask projects
+
+Choose **Mosaic detector / 马赛克检测器** in Advanced settings or in the mask editor's detection-confidence
+section. RF-DETR remains the default. Alternatives are **Lada v4 Fast / Accurate**, **Lada v3.1 Fast / Accurate**,
+and a custom mosaic-trained YOLO segmentation `.pt` file. Detector and restoration model are independent.
+These alternatives currently support flat video. Head/face detections remain excluded by default.
+
+For this Windows checkout, run `powershell -ExecutionPolicy Bypass -File .\setup-detectors.ps1` once,
+then restart `run-local.ps1`. This installs the optional runtime locally without replacing bundled
+Torch/CUDA/OpenCV. A normal Python installation can use `pip install 'kukkiri[detectors]'`.
+
+In **Review masks / 检查蒙版**, choose a detector, rerun detection, review the results, then **Save**.
+Changing detector creates a new filename, such as `clip.lada-v4-fast.kukkiri-masks.json`, leaving the old
+project intact. Existing names get `-2`, `-3`, etc. The **Mask project variants / 蒙版方案** picker switches
+between files. **Save mask project as… / 蒙版另存为…** makes another experiment with the same detector
+(for example, a different confidence threshold). The active filename is displayed there.
+
+Rerunning the same detector replaces the current project's selected period, including manual edits;
+use **Save as** first to preserve an experiment. Changing the dropdown alone does not redetect saved masks.
+See [alternative-detectors.md](docs/alternative-detectors.md) for comparison steps, model sources and tests.
 
 For self-contained SFW tests, `scripts/generate_mask_review_samples.py` generates two geometric clips in
 `test-videos/`, clean references and known mask projects. The second clip has a scene cut. No real people or
