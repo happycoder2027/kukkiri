@@ -218,7 +218,7 @@ def _blend_alpha(track, frame, rect, frame_hw, device):
     if cache is not None and cache[0] == key and same(cache[1], mask) and same(cache[2], erased):
         cuda_record(cache[3])
         return cache[3]
-    alpha = blend_mask(mask, rect, frame_hw, track.mask_padding)
+    alpha = blend_mask(mask, rect, frame_hw, track.mask_padding,device=device)
     if track.object_id and mask is not None:
         alpha*=(_region_under(mask,rect,frame_hw)>.5)[...,None]
     if erased is not None:

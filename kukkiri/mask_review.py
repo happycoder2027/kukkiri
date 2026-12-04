@@ -496,7 +496,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     prev, fi = None, first
     # A fixed TensorRT engine executes its full batch even for a short input.
     # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
-    batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else 4
+    batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else getattr(detector,"review_batch_size",4)
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.}
     encoded = {}
@@ -552,7 +552,16 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 # the CPU, then uploading the same frames separately.
                 if gpu_preprocess:
                     batch = [torch.from_numpy(f).to("cuda") for f in batch]
-                cuts, prev = _cut_flags([f if isinstance(f, torch.Tensor) else torch.from_numpy(f) for f in batch], prev, .3)
+                cut_batch=[f if isinstance(f,torch.Tensor) else torch.from_numpy(f) for f in batch]
+                if (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
+                        and torch.cuda.is_available()):
+                    try:
+                        cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev,.3)
+                    except torch.OutOfMemoryError:
+                        cuts,prev=_cut_flags(cut_batch,prev,.3)
+                else:
+                    cuts,prev=_cut_flags(cut_batch,prev,.3)
+                del cut_batch
                 timings["cuts_s"] += time.perf_counter() - started
                 started = time.perf_counter()
                 detections = detector.detect_frames(batch, batch_size=batch_size)

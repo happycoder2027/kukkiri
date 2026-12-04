@@ -94,6 +94,9 @@ class YoloMosaicDetector:
         if not path.is_file() or path.suffix.lower()!=".pt":
             raise ValueError("Choose an existing mosaic-trained YOLO segmentation .pt checkpoint")
         self.weights=str(path.resolve()); self.threshold=threshold; self.device=device; self.backend=backend
+        self.batch_capacity=16 if str(device).startswith("cuda") else 4
+        self.review_batch_size=self.batch_capacity
+        self.cuda_scene_cuts=str(device).startswith("cuda")
         self.checkpoint_hash=hashlib.sha256(path.read_bytes()).hexdigest()
         self.model=_yolo_class()(self.weights)
         if self.model.task!="segment": raise ValueError("This checkpoint is not a YOLO segmentation model")
@@ -107,18 +110,28 @@ class YoloMosaicDetector:
         if 0 not in self.class_map.values():
             raise ValueError("No mosaic/censor class names found. Use mosaic-trained segmentation weights; generic COCO models are not mosaic detectors.")
 
-    def detect_frames(self,frames_bgr,batch_size=4):
+    def detect_frames(self,frames_bgr,batch_size=16):
         import torch
         from kukkiri.device import half_broken
-        batch_size=max(1,min(4,batch_size))
+        batch_size=max(1,min(self.batch_capacity,batch_size))
         results=[]
-        for start in range(0,len(frames_bgr),batch_size):
+        start=0
+        while start<len(frames_bgr):
+            count=min(batch_size,self.batch_capacity)
             batch=[np.ascontiguousarray(frame.detach().cpu().numpy() if isinstance(frame,torch.Tensor) else frame)
-                   for frame in frames_bgr[start:start+batch_size]]
-            with torch.inference_mode():
-                predictions=self.model.predict(batch,conf=self.threshold,imgsz=640,device=self.device,
-                                               retina_masks=True,half=self.device.startswith("cuda") and not half_broken(),
-                                               classes=list(self.class_map),save=False,show=False,verbose=False,max_det=100)
+                   for frame in frames_bgr[start:start+count]]
+            try:
+                with torch.inference_mode():
+                    predictions=self.model.predict(batch,conf=self.threshold,imgsz=640,device=self.device,
+                                                   retina_masks=True,half=self.device.startswith("cuda") and not half_broken(),
+                                                   classes=list(self.class_map),save=False,show=False,verbose=False,max_det=100)
+            except torch.OutOfMemoryError:
+                if len(batch)<=1: raise
+                self.batch_capacity=max(1,len(batch)//2)
+                self.review_batch_size=self.batch_capacity
+                logging.getLogger(__name__).warning("Reducing YOLO batch to %s after GPU memory pressure",self.batch_capacity)
+                if torch.cuda.is_available(): torch.cuda.empty_cache()
+                continue  # Retry the same source frames; never skip a batch.
             from kukkiri.detector import Detection
             for frame,prediction in zip(batch,predictions):
                 out=[]; h,w=frame.shape[:2]
@@ -139,6 +152,7 @@ class YoloMosaicDetector:
                         mask=mask>.5
                         if mask.any(): out.append(Detection(bounds,float(score),label,mask))
                 results.append(out)
+            start+=len(batch)
         if len(results)!=len(frames_bgr): raise RuntimeError("YOLO returned the wrong number of detection frames")
         return results
 

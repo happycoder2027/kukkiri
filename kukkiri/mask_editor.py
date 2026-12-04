@@ -44,10 +44,15 @@ class MaskCanvas(QWidget):
         self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
         self.image_rect = QRectF()
         self.brush_size, self.stroke, self.cursor = 65, None, None
+        self.preview_export=False
+        self.mask_padding=0
+        self.processing_hw=None
+        self._export_cache=None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def set_frame(self, frame, project, fi, region_id, selected_ids=None):
+        self._export_cache=None
         if fi!=self.fi or project is not self.project or region_id!=self.region_id:
             self.cancel_move()
         self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
@@ -97,6 +102,12 @@ class MaskCanvas(QWidget):
         painter.drawImage(self.image_rect, QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888))
         if self.overlays or self.stroke is not None:
             enabled, excluded, overlap, outlines = self.overlay_layers((h, w))
+            if self.preview_export and self.stroke is None and self.move_drag is None:
+                coverage=self.export_coverage(enabled.shape)
+                rgba=np.zeros((*coverage.shape,4),np.uint8)
+                rgba[...,:3]=(255,174,45)
+                rgba[...,3]=np.rint(coverage*(~enabled)*150).astype(np.uint8)
+                painter.drawImage(self.image_rect,QImage(rgba.data,coverage.shape[1],coverage.shape[0],coverage.shape[1]*4,QImage.Format.Format_RGBA8888))
             for mask, color in ((excluded & ~enabled, (255, 106, 106)), (enabled, (57, 224, 123))):
                 mh, mw = mask.shape
                 rgba = np.zeros((mh, mw, 4), np.uint8)
@@ -141,6 +152,36 @@ class MaskCanvas(QWidget):
             radius = self.brush_size * self.image_rect.width() / w / 2
             painter.setPen(QPen(QColor("white"), 1))
             painter.drawEllipse(self.cursor, radius, radius)
+
+    def export_coverage(self,preview_hw):
+        """Export alpha before temporal/fade weights; show extra coverage in orange.
+
+        Use the real processing-resolution feather/expansion, exclusions and
+        named-object ownership. Only the final display image is downsampled.
+        """
+        key=(preview_hw,self.mask_padding,self.processing_hw)
+        if self._export_cache is not None and self._export_cache[0]==key: return self._export_cache[1]
+        from kukkiri.geometry import blend_mask,mosaic_block,_region_under
+        from kukkiri.mask_objects import frame_detections
+        h,w=self.processing_hw or self.frame.shape[:2]
+        ph,pw=preview_hw
+        result=np.zeros((ph,pw),np.float32)
+        margin=mosaic_block(h)+self.mask_padding+1
+        for _,d,obj in frame_detections(self.project,self.fi,(h,w)):
+            x0,y0,x1,y1=d.box
+            rect=(max(0,x0-margin),max(0,y0-margin),min(w,x1+margin),min(h,y1+margin))
+            alpha=blend_mask(d.mask,rect,(h,w),self.mask_padding)[...,0]
+            if obj is not None: alpha*=(_region_under(d.mask,rect,(h,w))>.5)
+            if d.erase_mask is not None: alpha[_region_under(d.erase_mask,rect,(h,w))>.5]=0
+            a,b,c,e=rect
+            left,top=round(a*pw/w),round(b*ph/h)
+            right,bottom=max(left+1,round(c*pw/w)),max(top+1,round(e*ph/h))
+            right,bottom=min(pw,right),min(ph,bottom)
+            if right>left and bottom>top:
+                view=result[top:bottom,left:right]
+                np.maximum(view,cv2.resize(alpha,(right-left,bottom-top),interpolation=cv2.INTER_AREA),out=view)
+        self._export_cache=key,result
+        return result
 
     def overlay_layers(self, hw):
         """One green coverage layer: overlapping masks never imply extra strength."""
@@ -557,7 +598,7 @@ class PropagationWorker(QThread):
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
-                 detector_backend=None,detector_weights=None):
+                 detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None):
         super().__init__(parent)
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
@@ -591,6 +632,10 @@ class MaskReviewDialog(QDialog):
         self.continuity_timer.timeout.connect(self._launch_continuity)
         self.scan_log = self.scan_log_path = None
         self.canvas = MaskCanvas()
+        from kukkiri.remaster import _output_size
+        self.canvas.processing_hw=(_output_size(self.project["height"],self.project["width"],processing_max_pixels)
+                                   or (self.project["height"],self.project["width"]))
+        self.canvas.mask_padding=mask_padding
         self.canvas.edited.connect(self._edited)
         self.canvas.painted.connect(self._painted)
         self.canvas.moved.connect(self._moved)
@@ -674,6 +719,19 @@ class MaskReviewDialog(QDialog):
         self.project_location=QLabel(); self.project_location.setWordWrap(True)
         for widget in (self.project_choices,self.save_as_button,self.project_location): project_layout.addWidget(widget)
         self._sync_project_choices()
+        self.coverage_group=QGroupBox(tr("Export mask coverage"))
+        coverage_form=QFormLayout(self.coverage_group)
+        self.export_preview=QCheckBox(tr("Preview export coverage (orange)"))
+        self.export_preview.setChecked(mask_padding>0)
+        self.canvas.preview_export=self.export_preview.isChecked()
+        self.export_preview.toggled.connect(lambda on:(setattr(self.canvas,"preview_export",on),self.canvas.update()))
+        self.mask_padding=QSpinBox(); self.mask_padding.setRange(0,256); self.mask_padding.setValue(mask_padding)
+        self.mask_padding.setSuffix(" px")
+        self.mask_padding.valueChanged.connect(self._preview_padding)
+        coverage_form.addRow(self.export_preview)
+        coverage_form.addRow(tr("Extra mask expansion (pixels)"),self.mask_padding)
+        coverage_help=QLabel(tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged."))
+        coverage_help.setWordWrap(True); coverage_form.addRow(coverage_help)
         self.start, self.end = QSpinBox(), QSpinBox()
         for box in (self.start, self.end):
             box.setRange(0, self.project["frames"] - 1)
@@ -824,7 +882,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge."))
         help_text.setWordWrap(True)
         sidebar = QVBoxLayout()
-        for widget in (self.project_group,self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
+        for widget in (self.project_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, help_text, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -903,6 +961,12 @@ class MaskReviewDialog(QDialog):
 
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
+
+    def _preview_padding(self,value):
+        self.canvas.mask_padding=value
+        self.canvas._export_cache=None
+        self.export_preview.setChecked(True)
+        self.canvas.update()
 
     def _sync_project_choices(self):
         prefix=self.src.stem+"."
@@ -1995,6 +2059,7 @@ class MaskReviewDialog(QDialog):
             self.scan_log = self.scan_log_path = None
         self.detect.setEnabled(False)
         self.project_group.setEnabled(False)
+        self.coverage_group.setEnabled(False)
         self.detect_frame.setEnabled(False)
         self.reset_masks.setEnabled(False)
         self.reset_group.setEnabled(False)
@@ -2067,6 +2132,7 @@ class MaskReviewDialog(QDialog):
         self.scan_temp = None
         self.detect.setEnabled(self.can_detect)
         self.project_group.setEnabled(True)
+        self.coverage_group.setEnabled(True)
         self.detect_frame.setEnabled(self.can_detect)
         self.reset_masks.setEnabled(True)
         self.reset_group.setEnabled(True)

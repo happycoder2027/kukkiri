@@ -583,6 +583,47 @@ def test_save_failure_keeps_edits_and_previous_file_intact(dialog,monkeypatch):
     assert dialog.project_path.read_bytes()==original and warnings==["generated write failure"]
 
 
+def test_export_coverage_matches_export_alpha_and_does_not_edit_saved_masks(dialog):
+    import copy
+    from kukkiri.geometry import blend_mask
+    r,original=add_segmented_region(dialog)
+    before=copy.deepcopy(dialog.project)
+    dialog.mask_padding.setValue(8)
+    assert dialog.export_preview.isChecked() and dialog.canvas.preview_export
+    actual=dialog.canvas.export_coverage((64,96))
+    expected=blend_mask(original,(0,0,96,64),(64,96),8)[...,0]
+    np.testing.assert_array_equal(actual,expected)
+    assert (actual>0).sum()>original.sum()
+    assert dialog.project==before
+
+
+def test_export_preview_honors_erased_pixels_and_reuses_coverage_between_repaints(dialog,monkeypatch):
+    from kukkiri import geometry
+    r,original=add_segmented_region(dialog)
+    erase=np.zeros_like(original); erase[20:27,25:31]=True
+    r["samples"]["0"]["erase_mask"]=masks.pack_mask(erase)
+    dialog._refresh(); dialog.mask_padding.setValue(8)
+    calls=[]; blend=geometry.blend_mask
+    def counted(*args,**kwargs): calls.append(1); return blend(*args,**kwargs)
+    monkeypatch.setattr(geometry,"blend_mask",counted)
+    first=dialog.canvas.export_coverage((64,96))
+    assert not first[20:27,25:31].any()
+    assert dialog.canvas.export_coverage((64,96)) is first and len(calls)==1
+
+
+def test_export_preview_keeps_named_object_outlines_exact(dialog):
+    r,_=add_segmented_region(dialog)
+    dialog._select_id(r["id"])
+    dialog.object_name.setText("Generated object")
+    dialog.object_new.click()
+    obj=dialog._region()
+    r["enabled"]=False
+    dialog.mask_padding.setValue(16); dialog._refresh()
+    actual=dialog.canvas.export_coverage((64,96))
+    mask=masks.region_at(obj,0,(64,96)).mask
+    assert actual[mask].any() and not actual[~mask].any()
+
+
 def test_variant_names_increment_and_picker_restores_detector_choice(dialog):
     a=masks.variant_path(dialog.src,"lada-v4-fast")
     project=masks.inspect_source(dialog.src); project["detector"]={"backend":"lada-v4-fast"}

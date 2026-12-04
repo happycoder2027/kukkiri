@@ -3,6 +3,12 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Export mask coverage": ("내보내기 마스크 범위", "导出蒙版覆盖范围", "匯出遮罩涵蓋範圍"),
+    "Preview export coverage (orange)": ("내보내기 범위 미리보기 (주황)", "预览导出覆盖范围（橙色）", "預覽匯出涵蓋範圍（橘色）"),
+    "Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged.": (
+        "주황색은 녹색 마스크 밖의 내보내기 범위이며 기본 페더링과 추가 확장을 포함합니다. 지운 영역은 보호되며 이름 있는 물체와 애니메이션 마스크는 정확한 윤곽을 유지합니다. 브러시 획 이후 갱신됩니다. 저장된 탐지 마스크는 바뀌지 않습니다.",
+        "橙色显示绿色蒙版之外的导出覆盖范围，包含默认羽化和额外扩展。擦除区域保持受保护；命名对象或动画蒙版保持精确轮廓。笔画结束后更新；不修改已保存的检测蒙版。",
+        "橘色顯示綠色遮罩之外的匯出涵蓋範圍，包含預設羽化與額外擴展。擦除區域保持受保護；命名物件或動畫遮罩保持精確輪廓。筆畫結束後更新；不修改已儲存的偵測遮罩。"),
     "Loading mask project…": ("마스크 프로젝트 읽는 중…", "正在加载蒙版方案…", "正在載入遮罩方案…"),
     "Saving mask project…": ("마스크 프로젝트 저장 중…", "正在保存蒙版方案…", "正在儲存遮罩方案…"),
     "Mosaic detector": ("모자이크 탐지기", "马赛克检测器", "馬賽克偵測器"),

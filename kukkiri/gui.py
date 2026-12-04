@@ -1220,6 +1220,8 @@ class MainWindow(QMainWindow):
                                       temporal_smoothing=self.temporal_smoothing.value()/100,
                                       detector_backend=self.detector_controls.backend.currentData(),
                                       detector_weights=self.detector_controls.weights.text(),
+                                      mask_padding=self.mask_padding.value(),
+                                      processing_max_pixels=1920*1088 if self.max_1080p.isChecked() else None,
                                       gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
@@ -1229,6 +1231,7 @@ class MainWindow(QMainWindow):
                 self.detector_controls.backend.setCurrentIndex(self.detector_controls.backend.findData(selected))
                 self.detector_controls.weights.setText(dialog.detector_controls.weights.text())
             if result == QDialog.DialogCode.Accepted:
+                if hasattr(dialog,"mask_padding"): self.mask_padding.setValue(dialog.mask_padding.value())
                 job.mask_project = dialog.project_path
                 self._remember_mask_project(job)
                 self.full_frame.setChecked(False)

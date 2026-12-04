@@ -147,6 +147,11 @@ saved cut rather than inheriting a range from its old contents.
 
 In the desktop app, open **Advanced** and adjust **Detection sensitivity**, **Fill detection gaps (frames)**,
 **Minimum track length (frames)** and **Extra mask expansion (pixels)**. The settings are remembered for later runs.
+Expansion is applied during restoration to crop margins and final blending; it does not rewrite saved
+detection masks. In **Review masks**, **Export mask coverage / 导出蒙版覆盖范围** previews the additional
+coverage in orange and lets you adjust expansion. Orange includes normal feathering as well as extra
+pixels. Erased areas remain protected; named objects and animated masks retain their exact outlines.
+For those strict masks, extra padding can enlarge model context without painting outside the outline.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
 
 ```

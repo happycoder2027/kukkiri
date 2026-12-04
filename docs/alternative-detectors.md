@@ -77,6 +77,18 @@ CLI output paths remain explicit; choose different `-o` filenames to preserve co
 
 ## Validation
 
+CUDA detectors now use batches of up to 16, reducing batch size and retrying the same frames if memory
+is tight. CPU/MPS keep batches of 4. Detection-only Lada scans also compute scene-cut histograms on the
+GPU when available. Native source-aligned masks, confidence, model resolution and face-class mapping
+remain the same. Batch changes can cause small FP16 numerical differences at mask boundaries; on the
+generated stress clip, batch 16 retained all detection counts/classes, unchanged integer boxes and
+minimum mask IoU 0.9999826 against batch 4.
+
+On the RTX 5090, a generated 120-frame 1080p scan improved from 135 to 212 fps (1.57×); warmed model
+inference alone improved from 349 to 658 fps (1.89×). These are synthetic integration measurements,
+not representative detection-quality or full-video restoration benchmarks. See
+[coverage-and-performance.md](coverage-and-performance.md) for export/blending behavior and measurements.
+
 `scripts/validate_detectors_generated.py` creates its own 72-frame geometric clip, runs all four real
 checkpoints, saves four independent projects and reloads/validates each. It takes no input-media argument.
 The generated square is not representative training footage: at smoke-test confidence 0.01, all four

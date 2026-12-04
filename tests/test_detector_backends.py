@@ -44,6 +44,21 @@ def test_letterbox_coordinate_mismatch_is_reported_instead_of_saving_misaligned_
         d.detect_frame(np.zeros((64,96,3),np.uint8))
 
 
+def test_gpu_memory_retry_reduces_batch_without_losing_frames(monkeypatch,tmp_path):
+    d=backends.YoloMosaicDetector(model(monkeypatch,tmp_path),device="cpu")
+    d.batch_capacity=16
+    predict=d.model.predict; calls=[]
+    def pressure(frames,**kwargs):
+        calls.append(len(frames))
+        if len(frames)>2: raise torch.OutOfMemoryError("generated pressure")
+        return predict(frames,**kwargs)
+    monkeypatch.setattr(d.model,"predict",pressure)
+    frames=[np.zeros((64,96,3),np.uint8)]*9
+    result=d.detect_frames(frames,batch_size=16)
+    assert len(result)==9 and all(len(r)==2 for r in result)
+    assert d.batch_capacity==2 and calls[:3]==[9,4,2]
+
+
 @pytest.mark.parametrize("task,names",[("detect",{0:"mosaic"}),("segment",{0:"person",1:"car"})])
 def test_incompatible_checkpoints_rejected(monkeypatch,tmp_path,task,names):
     with pytest.raises(ValueError): backends.YoloMosaicDetector(model(monkeypatch,tmp_path,task=task,names=names),device="cpu")

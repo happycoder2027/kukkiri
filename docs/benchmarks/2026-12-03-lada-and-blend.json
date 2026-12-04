@@ -1,0 +1,95 @@
+{
+  "inference": {
+    "generated_only": true,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "frames": 96,
+    "results": [
+      {
+        "batch": 4,
+        "seconds": 0.2749370999990788,
+        "fps": 349.1707739709252,
+        "detections": 10,
+        "same_counts_and_classes": true,
+        "max_box_difference_px": 0.0,
+        "min_mask_iou": 1.0
+      },
+      {
+        "batch": 8,
+        "seconds": 0.18875809999735793,
+        "fps": 508.58744605579164,
+        "detections": 10,
+        "same_counts_and_classes": true,
+        "max_box_difference_px": 1,
+        "min_mask_iou": 0.9967532192297585
+      },
+      {
+        "batch": 16,
+        "seconds": 0.14583060000222758,
+        "fps": 658.2980526620173,
+        "detections": 10,
+        "same_counts_and_classes": true,
+        "max_box_difference_px": 0.0,
+        "min_mask_iou": 0.9999826133824795
+      },
+      {
+        "batch": 32,
+        "seconds": 0.12873099999706028,
+        "fps": 745.7411190947967,
+        "detections": 10,
+        "same_counts_and_classes": true,
+        "max_box_difference_px": 1,
+        "min_mask_iou": 0.9973890339425587
+      }
+    ]
+  },
+  "pipeline": {
+    "generated_only": true,
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "detection": [
+      {
+        "batch_size": 4,
+        "batches": 30,
+        "decode_s": 0.20470109997404506,
+        "cuts_s": 0.25169080001069233,
+        "inference_s": 0.37279440000565955,
+        "first_batch_s": 0.019500499998684973,
+        "tracking_s": 0.03532180002366658,
+        "seconds": 0.8877292000033776,
+        "frames": 120,
+        "fps": 135.17635783473543,
+        "regions": 2,
+        "enabled_regions": 0
+      },
+      {
+        "batch_size": 16,
+        "batches": 8,
+        "decode_s": 0.19473949998791795,
+        "cuts_s": 0.0781463000093936,
+        "inference_s": 0.2394956999924034,
+        "first_batch_s": 0.04130810000060592,
+        "tracking_s": 0.031645100003515836,
+        "seconds": 0.5657618999975966,
+        "frames": 120,
+        "fps": 212.1033600893057,
+        "regions": 2,
+        "enabled_regions": 0
+      }
+    ],
+    "blend": [
+      {
+        "mode": "CPU expansion",
+        "seconds": 1.0587618999998085,
+        "fps": 30.22398142585768,
+        "last_frame_sha256": "895d7dd9ba51f1b7250aaa539982f7c6f12cb817c65c594640f81b00651367e9"
+      },
+      {
+        "mode": "CUDA expansion",
+        "seconds": 0.6492595999952755,
+        "fps": 49.286910813845275,
+        "last_frame_sha256": "895d7dd9ba51f1b7250aaa539982f7c6f12cb817c65c594640f81b00651367e9"
+      }
+    ],
+    "blend_simulated_restoration": true,
+    "identical_final_blended_frame": true
+  }
+}

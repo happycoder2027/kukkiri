@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -278,13 +279,36 @@ def looks_mosaic(frame, grid_mask: np.ndarray) -> bool:
             and min(hits) >= 1 and sum(hits) >= 3)
 
 
-def blend_mask(mask_full: np.ndarray | None, rect: Box, frame_hw: tuple[int, int], padding: int = 0) -> np.ndarray:
+@lru_cache(maxsize=8)
+def _dilation_weight(radius,device):
+    import torch
+    kernel=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*radius+1,2*radius+1))
+    return torch.from_numpy(kernel.astype(np.float32)).to(device)[None,None]
+
+
+def _dilate(mask,radius,device=None):
+    """Exact OpenCV ellipse footprint; accelerate large kernels on CUDA."""
+    if device is not None and str(device).startswith("cuda") and 12<=radius<=64 and mask.size>=256**2:
+        import torch
+        import torch.nn.functional as F
+        try:
+            target=torch.device(device)
+            if target.index is None: target=torch.device("cuda",torch.cuda.current_device())
+            source=torch.from_numpy(mask).to(target,dtype=torch.float32)[None,None]
+            result=F.conv2d(source,_dilation_weight(radius,str(target)),padding=radius)
+            return (result[0,0]>.5).to(torch.uint8).cpu().numpy()
+        except torch.OutOfMemoryError:
+            pass  # The CPU path retains identical coverage with no GPU scratch.
+    return cv2.dilate(mask,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*radius+1,2*radius+1)))
+
+
+def blend_mask(mask_full: np.ndarray | None, rect: Box, frame_hw: tuple[int, int], padding: int = 0, *, device=None) -> np.ndarray:
     x0, y0, x1, y1 = rect
     if mask_full is None:
         return np.ones((y1 - y0, x1 - x0, 1), np.float32)
     b = mosaic_block(frame_hw[0])
     m = (_region_under(mask_full, rect, frame_hw) > 0.5).astype(np.uint8)
     radius = b + padding
-    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)))
+    m = _dilate(m,radius,device)
     alpha = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 5) / b, 0.0, 1.0)
     return alpha[..., None].astype(np.float32)
