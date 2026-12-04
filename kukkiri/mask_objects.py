@@ -131,6 +131,8 @@ def frame_detections(project, frame, hw, regions=None):
              min(hw[1],math.ceil(x1*hw[1]/grid[1])),min(hw[0],math.ceil(y1*hw[0]/grid[0])))
         return Detection(box,1.,0,mask,excluded if excluded is not None and excluded.any() else None)
     for oid,parts in sorted(named.items(),key=lambda item:max(r["object_layer"] for r in item[1]),reverse=True):
+        from kukkiri.mask_motion import object_parts
+        parts=object_parts(parts,frame)
         union=np.zeros(grid,bool)
         for r in parts:
             if not hidden(r,frame) and (d:=masks.region_at(r,frame,hw)) is not None:

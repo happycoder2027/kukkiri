@@ -2,10 +2,69 @@
 from __future__ import annotations
 
 import bisect
+from collections import OrderedDict
 import math
+import threading
 
 import cv2
 import numpy as np
+
+
+_FIELDS=OrderedDict()
+_FIELD_BYTES=32*2**20
+_FIELD_LOCK=threading.RLock()
+
+
+def object_parts(parts,frame):
+    """Animated masks replace older fragments of their own object in the keyed span.
+
+    Keep hidden animated parts here: visibility is applied by the caller after
+    ownership, so an occluded object cannot reveal an old unanimated fragment.
+    """
+    animated=[part for part in parts if active(part,frame)]
+    return animated or parts
+
+
+def _distance(packed,shape):
+    """Bounded cache of normalized endpoint fields; no per-frame model work."""
+    from kukkiri import mask_review as masks
+    key=(*packed['shape'],packed['data'],*shape)
+    with _FIELD_LOCK:
+        cached=_FIELDS.pop(key,None)
+        if cached is not None:
+            _FIELDS[key]=cached
+            return cached
+    mask=cv2.resize(masks.unpack_mask(packed).astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST)
+    padded=np.pad(mask,1)
+    field=(cv2.distanceTransform(padded,cv2.DIST_L2,5)-cv2.distanceTransform(1-padded,cv2.DIST_L2,5))[1:-1,1:-1].copy()
+    field.setflags(write=False)
+    if field.nbytes<=_FIELD_BYTES:
+        with _FIELD_LOCK:
+            _FIELDS.pop(key,None)
+            while _FIELDS and (len(_FIELDS)>=16 or sum(v.nbytes for v in _FIELDS.values())+field.nbytes>_FIELD_BYTES):
+                _FIELDS.popitem(last=False)
+            _FIELDS[key]=field
+    return field
+
+
+def _silhouette(region,frame,shape,a,b):
+    """Interpolate silhouettes in object-local coordinates, not source position."""
+    from kukkiri import mask_review as masks
+    ka,kb=region['motion_keys'][str(a)],region['motion_keys'][str(b)]
+    if a==b or frame<=a or ka['mask']==kb['mask']:
+        return cv2.resize(masks.unpack_mask(ka['mask']).astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+    if frame>=b:
+        return cv2.resize(masks.unpack_mask(kb['mask']).astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+    normalized=tuple(max(x,y) for x,y in zip(ka['mask']['shape'],kb['mask']['shape']))
+    t=(frame-a)/(b-a)
+    field=_distance(ka['mask'],normalized)*(1-t)+_distance(kb['mask'],normalized)*t
+    blended=field>=0
+    if not blended.any():
+        # Thin/disjoint endpoint shapes can have no zero-level crossing. Keep
+        # the closest endpoint rather than making a visible object disappear.
+        packed=ka['mask'] if t<.5 else kb['mask']
+        blended=masks.unpack_mask(packed)
+    return cv2.resize(blended.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
 
 
 def active(region, frame):
@@ -35,7 +94,7 @@ def validate(region, frames):
 
 
 def pose(region, frame, *, hold=False):
-    """Linear interpolation of mask bounds, preserving its normalized shape."""
+    """Linear interpolation of mask bounds; endpoint IDs locate shape morphing."""
     keys=region.get("motion_keys",{})
     if not keys: return None
     frames=sorted(map(int,keys))
@@ -53,14 +112,13 @@ def detection(region, frame, hw, *, hold=False):
     from kukkiri.detector import Detection
     value=pose(region,frame,hold=hold)
     if value is None: return None
-    box,packed,_,_=value
+    box,packed,a,b=value
     shape=masks.brush_shape(hw)
     h,w=shape
     x0,y0=max(0,min(w-1,round(box[0]*w))),max(0,min(h-1,round(box[1]*h)))
     x1,y1=min(w,max(x0+1,round(box[2]*w))),min(h,max(y0+1,round(box[3]*h)))
     mask=np.zeros(shape,bool)
-    template=masks.unpack_mask(packed)
-    mask[y0:y1,x0:x1]=cv2.resize(template.astype(np.uint8),(x1-x0,y1-y0),interpolation=cv2.INTER_NEAREST).astype(bool)
+    mask[y0:y1,x0:x1]=_silhouette(region,frame,(y1-y0,x1-x0),a,b)
     # Exact coverage protects holes and the vacated path from blend dilation.
     bounds=(int(x0*hw[1]/w),int(y0*hw[0]/h),min(hw[1],math.ceil(x1*hw[1]/w)),min(hw[0],math.ceil(y1*hw[0]/h)))
     return Detection(bounds,1.,0,mask,~mask)
@@ -114,8 +172,10 @@ def add(region,frame,hw,*,cuts=()):
     existing=pose(region,frame,hold=True)
     if existing is not None:
         patch=correction(region,frame,hw,hold=True)
-        box,template,_,_=existing
-        set_key(region,frame,{"box":box,"mask":template},cuts=cuts)
+        # Capture what is actually visible, including shape interpolation.
+        # Reusing only the left key's template would jump when K is inserted.
+        current=detection(region,frame,hw,hold=True)
+        set_mask(region,frame,current.mask,hw,cuts=cuts)
     else:
         patch=masks.carry_correction(region,frame,hw)
         det=masks.region_at(region,frame,hw)

@@ -3,6 +3,54 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Start key here": ("여기서 첫 키 설정", "在此设置起始关键帧", "在此設定起始關鍵影格"),
+    "Capture this frame's visible mask as the first key. Then seek to another frame and press K. Existing detections stay unchanged outside the animation span.": (
+        "현재 보이는 마스크를 첫 키로 저장합니다. 다른 프레임으로 이동해 K를 누르세요. 애니메이션 구간 밖의 기존 탐지는 유지됩니다.",
+        "将当前帧可见的蒙版设为第一个关键帧，再跳到另一帧按 K。动画区间以外的原有检测保持不变。",
+        "將目前影格可見的遮罩設為第一個關鍵影格，再跳到另一影格按 K。動畫區間以外的原有偵測保持不變。"),
+    "Choose a motion key": ("모션 키 선택", "选择运动关键帧", "選擇移動關鍵影格"),
+    "Previous motion key": ("이전 모션 키", "上一个运动关键帧", "上一個移動關鍵影格"),
+    "Next motion key": ("다음 모션 키", "下一个运动关键帧", "下一個移動關鍵影格"),
+    "Position, size and silhouette interpolate between neighboring keys. Paint, erase, move or resize on a generated frame to add an intermediate key; both neighboring spans update. Inspect complex shape changes and add more keys where needed.": (
+        "인접 키 사이에서 위치, 크기, 윤곽을 보간합니다. 생성 프레임을 칠하거나 지우거나 이동/크기 조절하면 중간 키가 추가되고 양쪽 구간이 갱신됩니다. 복잡한 모양 변화는 확인하고 필요한 키를 추가하세요.",
+        "相邻关键帧之间会插值位置、大小和轮廓。在生成帧上绘制、擦除、移动或缩放会新增中间关键帧，并更新两侧区间。复杂形变请检查并按需补充关键帧。",
+        "相鄰關鍵影格之間會插值位置、大小與輪廓。在產生的影格上繪製、擦除、移動或縮放會新增中間關鍵影格，並更新兩側區間。複雜形變請檢查並依需要補充關鍵影格。"),
+    "First motion key for {name}: frame {frame}. Seek to another frame and press K to add the next key.": (
+        "{name} 첫 모션 키: {frame} 프레임. 다른 프레임으로 이동해 K로 다음 키를 추가하세요.",
+        "{name} 的第一个运动关键帧：第 {frame} 帧。跳到另一帧按 K 添加下一个关键帧。",
+        "{name} 的第一個移動關鍵影格：第 {frame} 影格。跳到另一影格按 K 新增下一個關鍵影格。"),
+    "Motion key saved for {name}. Start {start}, end {end}; {count} keys.": (
+        "{name} 모션 키 저장. 시작 {start}, 끝 {end}; 키 {count}개.",
+        "已保存 {name} 的运动关键帧。起始 {start}，结束 {end}；共 {count} 个关键帧。",
+        "已儲存 {name} 的移動關鍵影格。起始 {start}，結束 {end}；共 {count} 個關鍵影格。"),
+    "Start key": ("시작 키", "起始关键帧", "起始關鍵影格"),
+    "End key": ("종료 키", "结束关键帧", "結束關鍵影格"),
+    "Intermediate key": ("중간 키", "中间关键帧", "中間關鍵影格"),
+    "{kind}: frame {frame} ({time:.3f}s)": ("{kind}: {frame} 프레임 ({time:.3f}초)", "{kind}：第 {frame} 帧（{time:.3f} 秒）", "{kind}：第 {frame} 影格（{time:.3f} 秒）"),
+    "Select a mask, then Start key here or K.": ("마스크를 선택하고 첫 키 설정 또는 K를 누르세요.", "选择蒙版，然后点击“在此设置起始关键帧”或按 K。", "選擇遮罩，然後點擊「在此設定起始關鍵影格」或按 K。"),
+    "{name}: start {start} → end {end} · {count} keys": ("{name}: 시작 {start} → 끝 {end} · 키 {count}개", "{name}：起始 {start} → 结束 {end} · {count} 个关键帧", "{name}：起始 {start} → 結束 {end} · {count} 個關鍵影格"),
+    "First key set. Seek to another frame and press K.": ("첫 키 설정 완료. 다른 프레임으로 이동해 K를 누르세요.", "已设置第一个关键帧。跳到另一帧按 K。", "已設定第一個關鍵影格。跳到另一影格按 K。"),
+    "Current frame: start key": ("현재: 시작 키", "当前帧：起始关键帧", "目前影格：起始關鍵影格"),
+    "Current frame: end key": ("현재: 종료 키", "当前帧：结束关键帧", "目前影格：結束關鍵影格"),
+    "Current frame: intermediate key": ("현재: 중간 키", "当前帧：中间关键帧", "目前影格：中間關鍵影格"),
+    "Generated between {start} and {end}; edit here to add a key.": (
+        "{start}–{end} 사이의 생성 프레임입니다. 여기서 편집하면 키를 추가합니다.",
+        "在 {start} 与 {end} 之间生成；编辑此帧会新增关键帧。",
+        "在 {start} 與 {end} 之間產生；編輯此影格會新增關鍵影格。"),
+    "Paint: {name}": ("칠하기: {name}", "绘制：{name}", "繪製：{name}"),
+    "Erase: {name}": ("지우기: {name}", "擦除：{name}", "擦除：{name}"),
+    "No brush target": ("브러시 대상 없음", "无画笔目标", "無畫筆目標"),
+    "New region": ("새 영역", "新区域", "新區域"),
+    "Save recovery checkpoints": ("복구 체크포인트 저장", "保存恢复检查点", "儲存復原檢查點"),
+    "Recovery interval": ("복구 저장 간격", "恢复保存间隔", "復原儲存間隔"),
+    "Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Recovery files are stored beside the source video and survive Clear render cache.": (
+        "원본, 마스크, 설정이 일치하는 중단 작업을 자동으로 이어갑니다. AI 클립 캐시를 사용하는 검토된 평면 영상만 지원하며 자동 탐지, 분할 작업, 단계별 LTX는 제외됩니다. 복구 파일은 원본 영상 옆에 저장되며 캐시 지우기로 삭제되지 않습니다.",
+        "源文件、蒙版和设置一致时自动继续中断的任务。适用于启用 AI 片段缓存、使用已检查蒙版的普通视频；不支持自动检测、分段任务及分阶段 LTX。恢复文件保存在源视频旁，清空修复缓存时会保留。",
+        "來源檔案、遮罩與設定一致時自動繼續中斷的工作。適用於啟用 AI 片段快取、使用已檢查遮罩的一般影片；不支援自動偵測、分段工作及分階段 LTX。復原檔案儲存在來源影片旁，清除修復快取時會保留。"),
+    "Save recovery progress at safe frame boundaries near this interval.": (
+        "이 처리 시간 간격에 가까운 안전한 프레임 경계에서 복구 진행 상황을 저장합니다.",
+        "按此处理时间间隔，在安全的帧边界附近保存恢复进度。",
+        "依此處理時間間隔，在安全的影格邊界附近儲存復原進度。"),
     "Reset view ({percent}%)": ("보기 초기화 ({percent}%)", "重置视图（{percent}%）", "重設檢視（{percent}%）"),
     "Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels.": (
         "휠: 커서 위치 확대/축소. 가운데 버튼 드래그: 화면 이동. 초기화하면 원래 창 맞춤 보기로 돌아갑니다. 브러시 크기는 원본 픽셀 기준입니다.",
