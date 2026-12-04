@@ -76,3 +76,50 @@ Raw timing reports/logs are local ignored artifacts under `.devdeps/dev-profile-
 CPU suite skips are not evidence that CUDA behavior was verified. Test timings
 also do not measure model reasoning, context recovery or time spent implementing
 a change, so they cannot explain every minute of a past development iteration.
+
+## Agent development profiles
+
+Each new feature/fix now starts a local profile. The exporter reads only the
+current thread selected by `CODEX_THREAD_ID` / `CODEX_SESSION_ID`; it does not
+change Codex, intercept model calls, run a background service or read other chats.
+
+```powershell
+.local-runtime\python.exe scripts/profile_agent.py start --label "feature name"
+# Normal development and focused validation.
+.local-runtime\python.exe scripts/profile_agent.py report --finish
+```
+
+Reports stay in ignored `.devdeps/agent-profile/`:
+
+- `features.csv`: one row per feature for comparing time, rounds and token growth.
+- Per-feature `summary.md`: each Codex turn's duration, recorded reasoning-item
+  time, command totals, model-request count and token use.
+- `commands.csv`: every recorded shell command, full command text, working
+  directory, start/end timestamps, process duration, status and exit code.
+- `requests.csv`: each individual model request's token counts and attributed
+  reasoning-item elapsed time. Request attribution uses preceding completed
+  same-turn reasoning items in log order; it is not an independent provider
+  compute timer. The underlying item IDs/timestamps remain in JSON for inspection.
+- `profile.json`: per-model-request token records and timing metadata for
+  reasoning, commands, file edits and other tools. It contains no reasoning text,
+  messages, command output or patch bodies. Known credential patterns are redacted.
+
+A turn means one prompt-processing run; it can contain many model requests and
+tool calls. Thinking-time reporting uses the union of the client's recorded
+`Reasoning` item intervals. This is measured client telemetry, not pure model
+compute time: queueing, prefill and other overhead cannot be fully isolated here.
+Parallel command durations can overlap each other and model work, so their sums
+must not be added to turn wall time. Missing fields remain unavailable.
+
+Input tokens include cached input; output tokens include reasoning output. The
+report preserves those separate fields instead of double counting. Usage fields
+are also documented in the [official Codex event types](https://github.com/openai/codex/blob/main/sdk/typescript/src/events.ts).
+
+The final assistant reply has not yet finished when its pre-final report is
+written; that report is clearly marked in progress. Starting the next feature
+refreshes the preceding profile, including final usage. To refresh immediately
+after a turn finishes, run `profile_agent.py report` again. No watcher is needed.
+Outside Codex, supply `--session <thread UUID>` to refresh that thread's active
+profile. Active manifests are separate per thread, so another chat cannot
+accidentally refresh this chat's raw telemetry.
+For a read-only sample of recent turns, use `report --last 3 --output .devdeps/agent-profile/recent-example`.
