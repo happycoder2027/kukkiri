@@ -306,6 +306,12 @@ detail. The first boosted render regenerates affected small-object AI clips; unm
 can retain their cache hits. Preview rendering and cache estimates use the same crop policy.
 For CLI use `--small-object-boost`. If an old anchor already contains visible blocks, compare a
 boosted render with that anchor disabled and approve a cleaner replacement afterward.
+Select a mask in the editor and pause briefly: its canvas label shows **Planned boost ×N /
+预计增强 ×N** when the current review plan actually enlarges it. **Render → Export mask coverage**
+shows the status/reason; hover for processing dimensions, target size in the model input, AI-clip
+range and route. This reports the current plan through the cursor, not an older saved render.
+A clip sharing any object extent of at least 128 processing pixels on its longer side stays on the
+normal crop path, even if the selected frame is smaller. LTX and context-limited cases are labelled.
 
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain

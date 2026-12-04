@@ -68,6 +68,7 @@ class MaskCanvas(QWidget):
         self._export_cache=None
         self._brush_owner_hint=None
         self._brush_wheel=0.
+        self.small_object_badges={}; self.small_object_badge_frame=None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -280,6 +281,7 @@ class MaskCanvas(QWidget):
             self._notify_brush_owner(info)
 
     def region_annotation(self,region,project=None):
+        show_badge=project is None
         project=project if project is not None else self.project
         if region.get('object_track'):
             from kukkiri.mask_objects import layer_ranks
@@ -287,8 +289,10 @@ class MaskCanvas(QWidget):
             if (region.get('samples',{}).get(str(self.fi),{}).get('estimated_split')
                     and str(self.fi) not in region.get('brushes',{}) and not region.get('motion_keys')):
                 tag+=' · '+tr('Estimated split')
-            return tag
-        return f"R{next(i for i,r in enumerate(project['regions'],1) if r['id']==region['id'])}"
+        else: tag=f"R{next(i for i,r in enumerate(project['regions'],1) if r['id']==region['id'])}"
+        key='object:'+region['object_id'] if region.get('object_track') else region['id']
+        badge=self.small_object_badges.get(key) if show_badge and self.small_object_badge_frame==self.fi else None
+        return tag+' · '+badge if badge else tag
 
     def export_coverage(self,preview_hw):
         """Export alpha before temporal/fade weights; show extra coverage in orange.
@@ -877,6 +881,7 @@ class MaskReviewDialog(QDialog):
         self.render_stopping=False
         self.render_warnings=[]; self.render_output_tail=''
         self.cache_timeline_worker=None; self.cache_timeline_revision=0
+        self.small_object_report=None; self.small_object_error=None
         self.cache_timeline_timer=QTimer(self); self.cache_timeline_timer.setSingleShot(True)
         self.cache_timeline_timer.timeout.connect(self._launch_cache_timeline)
         self.export_temporal_smoothing=temporal_smoothing
@@ -1012,6 +1017,8 @@ class MaskReviewDialog(QDialog):
         self.mask_padding.valueChanged.connect(self._preview_padding)
         coverage_form.addRow(self.export_preview)
         coverage_form.addRow(tr("Extra mask expansion (pixels)"),self.mask_padding)
+        self.small_object_info=QLabel(); self.small_object_info.setWordWrap(True)
+        coverage_form.addRow(self.small_object_info)
         _help_on(tr("Orange shows export coverage beyond green masks, including normal feathering and extra expansion. Erased areas stay protected; named or animated masks keep exact outlines. Updates after a brush stroke. Saved detection masks stay unchanged."),
                  self.coverage_group,self.export_preview,self.mask_padding)
         self.start, self.end = QSpinBox(), QSpinBox()
@@ -2191,6 +2198,9 @@ class MaskReviewDialog(QDialog):
     def _queue_cache_timeline(self):
         if self.continuity_closed or not hasattr(self,'cache_timeline_label'): return
         if self.render_worker is not None: return
+        self.small_object_report=None
+        self.small_object_error=None
+        self._small_object_details()
         self.cache_timeline_label.setVisible(self.render_options is not None)
         self.cache_timeline_revision+=1
         self.timeline.set_cache_spans([])
@@ -2221,6 +2231,7 @@ class MaskReviewDialog(QDialog):
         except Exception as error:
             self.cache_timeline_label.setText(tr('AI cache estimate unavailable'))
             self.cache_timeline_label.setToolTip(str(error)+'\n\n'+self.cache_timeline_help)
+            self.small_object_error=str(error); self._small_object_details()
 
     def _cache_timeline_done(self):
         worker=self.cache_timeline_worker
@@ -2229,6 +2240,8 @@ class MaskReviewDialog(QDialog):
         if not self.continuity_closed and worker.revision==self.cache_timeline_revision:
             if worker.result is not None:
                 report,spans=worker.result
+                self.small_object_report=(report,worker.first,worker.stop)
+                self._small_object_details()
                 self.timeline.set_cache_spans(spans)
                 text=tr('AI cache → {frame}: green {reuse} · red {new} · yellow {unknown} · gray {plain}',
                         frame=worker.stop-1,reuse=report['estimated_reusable_frames'],
@@ -2238,9 +2251,68 @@ class MaskReviewDialog(QDialog):
             elif worker.error:
                 self.cache_timeline_label.setText(tr('AI cache estimate unavailable'))
                 self.cache_timeline_label.setToolTip(worker.error+'\n\n'+self.cache_timeline_help)
+                self.small_object_error=worker.error; self._small_object_details()
         elif not self.continuity_closed:
             self.cache_timeline_timer.start(0)
         worker.deleteLater()
+
+    def _small_object_details(self):
+        if not hasattr(self,'small_object_info'): return
+        self.canvas.small_object_badges={}; self.canvas.small_object_badge_frame=self.fi
+        region=self._region()
+        text=tr('Select a mask to inspect small-object enhancement.')
+        badge=None; detail=''
+        if region is not None:
+            if self.render_options is None: text=tr('Small-object enhancement: render settings unavailable.')
+            elif '--small-object-boost' not in self.render_options:
+                text=tr('Small-object enhancement: off. Enable it under Advanced in the main window, then reopen this editor.')
+                badge=tr('Enhancement off')
+            elif self.small_object_error:
+                text=tr('Small-object enhancement: unable to inspect the plan. Hover for details.')
+                detail=self.small_object_error
+            elif self.small_object_report is None: text=tr('Small-object enhancement: calculating the current review plan…')
+            else:
+                report,first,stop=self.small_object_report
+                frame=int(math.floor((self.fi-first)*report['processing_fps']/self.project['fps']+1e-6))
+                oid=region.get('object_id') if region.get('object_track') else None
+                jobs=[j for j in report['jobs'] if frame in j['spec']['frames'] and j.get('small_object')
+                      and (j.get('object_id')==oid if oid else j.get('region_id')==region['id'])]
+                if not first<=self.fi<stop or not jobs:
+                    text=tr('No planned AI mask here: check enabled masks, visibility and the review range.')
+                else:
+                    enhanced=[j for j in jobs if j['small_object']['applied']]
+                    if enhanced:
+                        gain=max(j['small_object']['gain'] for j in enhanced)
+                        badge=tr('Planned boost ×{gain:.2f}',gain=gain)
+                        text=(tr('Part of the overlapping AI clips will be enhanced.') if len(enhanced)<len(jobs) else tr('Small-object enhancement will apply.'))
+                        text+=' '+badge
+                    else:
+                        badge=tr('No boost')
+                        reasons={'ltx':tr('This clip uses LTX; this enhancement applies only to the primary model.'),
+                                 'large':tr('At least one frame in this AI clip reaches {limit:.0f} px on its longer object side.',limit=jobs[0]['small_object']['threshold']),
+                                 'context':tr('Context, padding, lookback or source bounds leave no extra enlargement.'),
+                                 'disabled':tr('Enhancement off')}
+                        text=tr('Small-object enhancement will not apply.')+' '+reasons.get(jobs[0]['small_object']['reason'],'')
+                    lines=[]
+                    for job in jobs:
+                        info=job['small_object']; i=job['spec']['frames'].index(frame)
+                        w,h=info['target_sizes'][i]; scale=info['scale']; normal=info['normal_scale']
+                        step=self.project['fps']/report['processing_fps']
+                        a=first+math.floor(job['spec']['frames'][0]*step+1e-6)
+                        b=first+math.floor(job['spec']['frames'][-1]*step+1e-6)
+                        lines.append(tr('AI clip: source frames {first}–{last}, route {route}.',first=a,last=b,route=job['spec']['route']))
+                        sampled=first+math.floor(frame*step+1e-6)
+                        if sampled!=self.fi:
+                            lines.append(tr('This source frame is represented by sampled frame {frame}; keep source FPS to process every frame separately.',frame=sampled))
+                        lines.append(tr('Target at processing resolution: {w}×{h} px; model input: {iw:.0f}×{ih:.0f} px (normal {nw:.0f}×{nh:.0f}). Extra enlargement ×{gain:.2f}; largest side in clip {largest:.0f} px.',
+                                        w=w,h=h,iw=w*scale,ih=h*scale,nw=w*normal,nh=h*normal,gain=info['gain'],largest=info['largest_side']))
+                    detail='\n'.join(lines)
+            if badge:
+                key='object:'+region['object_id'] if region.get('object_track') else region['id']
+                self.canvas.small_object_badges[key]=badge
+        self.small_object_info.setText(text)
+        self.small_object_info.setToolTip(text+'\n'+detail+'\n\n'+tr('This is the plan through the current cursor, not proof that an older render snapshot used these settings. Rerender after changing settings. A small current mask can share a clip with larger frames; hidden parts of an object still count in its full extent.'))
+        self.canvas.update()
 
     def _launch_continuity(self):
         if self.continuity_closed:
@@ -2555,6 +2627,7 @@ class MaskReviewDialog(QDialog):
 
     def _refresh(self):
         self._object_history_details()
+        self._small_object_details()
         obj=self._object_region() if hasattr(self,"object_combo") else None
         self.canvas.locked_region_id=obj["id"] if obj is not None and self.object_edit.isChecked() else None
         if self.frame is not None:

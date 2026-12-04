@@ -3,6 +3,34 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'This source frame is represented by sampled frame {frame}; keep source FPS to process every frame separately.': (
+        '이 원본 프레임은 샘플 프레임 {frame}으로 표현됩니다. 모든 프레임을 따로 처리하려면 원본 FPS를 유지하세요.',
+        '此源帧由采样帧 {frame} 表示；如需逐帧分别处理，请保留源视频帧率。',
+        '此來源影格由取樣影格 {frame} 表示；如需逐影格分別處理，請保留來源影片影格率。'),
+    'Select a mask to inspect small-object enhancement.': ('작은 물체 개선을 확인할 마스크를 선택하세요.', '选择蒙版可查看小目标增强状态。', '選擇遮罩可檢視小物件增強狀態。'),
+    'Small-object enhancement: render settings unavailable.': ('작은 물체 개선: 렌더 설정 없음.', '小目标增强：当前没有可用的渲染设置。', '小物件增強：目前沒有可用的算繪設定。'),
+    'Small-object enhancement: off. Enable it under Advanced in the main window, then reopen this editor.': ('작은 물체 개선 꺼짐. 메인 창 고급에서 켠 뒤 편집기를 다시 여세요.', '小目标增强未启用。请在主窗口“高级”开启后重新打开蒙版窗口。', '小物件增強未啟用。請在主視窗「進階」開啟後重新開啟遮罩視窗。'),
+    'Enhancement off': ('개선 꺼짐', '增强未启用', '增強未啟用'),
+    'Small-object enhancement: calculating the current review plan…': ('작은 물체 개선: 현재 검토 계획 계산 중…', '小目标增强：正在计算当前检查区间…', '小物件增強：正在計算目前檢查區間…'),
+    'Small-object enhancement: unable to inspect the plan. Hover for details.': ('작은 물체 개선 계획 확인 불가. 마우스를 올려 확인하세요.', '小目标增强：暂时无法判定，悬停查看原因。', '小物件增強：暫時無法判定，懸停檢視原因。'),
+    'No planned AI mask here: check enabled masks, visibility and the review range.': ('여기에 계획된 AI 마스크가 없습니다. 활성화, 가시성, 구간을 확인하세요.', '此帧没有对应的 AI 修复计划，请检查蒙版勾选、可见性及检查范围。', '此影格沒有對應的 AI 修復計畫，請檢查遮罩勾選、可見性及檢查範圍。'),
+    'Planned boost ×{gain:.2f}': ('개선 예정 ×{gain:.2f}', '预计增强 ×{gain:.2f}', '預計增強 ×{gain:.2f}'),
+    'Part of the overlapping AI clips will be enhanced.': ('겹치는 AI 클립 중 일부만 개선됩니다.', '此帧参与多个 AI 片段，其中部分片段会增强。', '此影格參與多個 AI 片段，其中部分片段會增強。'),
+    'Small-object enhancement will apply.': ('작은 물체 개선 적용 예정.', '此蒙版会应用小目标增强。', '此遮罩會套用小物件增強。'),
+    'No boost': ('추가 확대 없음', '不额外放大', '不額外放大'),
+    'This clip uses LTX; this enhancement applies only to the primary model.': ('이 클립은 LTX를 사용합니다. 이 개선은 주 모델에만 적용됩니다.', '此片段走 LTX；小目标增强只作用于基础修复模型。', '此片段走 LTX；小物件增強只作用於基礎修復模型。'),
+    'At least one frame in this AI clip reaches {limit:.0f} px on its longer object side.': ('이 AI 클립의 일부 프레임은 물체 긴 변이 {limit:.0f}px 이상입니다.', '同一 AI 片段中至少一帧的对象长边达到 {limit:.0f} 像素，因此整段不触发小目标放大。', '同一 AI 片段中至少一影格的物件長邊達到 {limit:.0f} 像素，因此整段不觸發小物件放大。'),
+    'Context, padding, lookback or source bounds leave no extra enlargement.': ('문맥, 패딩, 이전 범위 또는 영상 경계 때문에 추가 확대가 없습니다.', '受周边上下文、蒙版扩张、历史范围或画面边界限制，没有额外放大。', '受周邊上下文、遮罩擴張、歷史範圍或畫面邊界限制，沒有額外放大。'),
+    'Small-object enhancement will not apply.': ('작은 물체 개선 미적용 예정.', '此蒙版不会额外放大。', '此遮罩不會額外放大。'),
+    'AI clip: source frames {first}–{last}, route {route}.': ('AI 클립: 원본 {first}–{last}프레임, 경로 {route}.', 'AI 片段：源视频第 {first}–{last} 帧，处理路径 {route}。', 'AI 片段：來源影片第 {first}–{last} 影格，處理路徑 {route}。'),
+    'Target at processing resolution: {w}×{h} px; model input: {iw:.0f}×{ih:.0f} px (normal {nw:.0f}×{nh:.0f}). Extra enlargement ×{gain:.2f}; largest side in clip {largest:.0f} px.': (
+        '처리 해상도 물체: {w}×{h}px, 모델 입력: {iw:.0f}×{ih:.0f}px (기본 {nw:.0f}×{nh:.0f}). 추가 확대 ×{gain:.2f}, 클립 최대 긴 변 {largest:.0f}px.',
+        '处理分辨率下对象：{w}×{h} 像素；模型输入中：{iw:.0f}×{ih:.0f} 像素（原流程 {nw:.0f}×{nh:.0f}）。额外放大 ×{gain:.2f}，本片段最大长边 {largest:.0f} 像素。',
+        '處理解析度下物件：{w}×{h} 像素；模型輸入中：{iw:.0f}×{ih:.0f} 像素（原流程 {nw:.0f}×{nh:.0f}）。額外放大 ×{gain:.2f}，本片段最大長邊 {largest:.0f} 像素。'),
+    'This is the plan through the current cursor, not proof that an older render snapshot used these settings. Rerender after changing settings. A small current mask can share a clip with larger frames; hidden parts of an object still count in its full extent.': (
+        '현재 커서까지의 계획이며 이전 렌더의 설정을 뜻하지 않습니다. 변경 후 다시 렌더하세요. 작은 현재 마스크도 큰 프레임과 같은 클립을 공유할 수 있으며 가려진 부분도 전체 범위에 포함됩니다.',
+        '这是截至当前游标的检查渲染计划，不代表旧渲染快照已使用这些设置；修改后需重新渲染。当前帧很小，也可能与较大帧共享同一 AI 片段；被遮挡的部分仍计入对象完整范围。',
+        '這是截至目前游標的檢查算繪計畫，不代表舊算繪快照已使用這些設定；修改後需重新算繪。目前影格很小，也可能與較大影格共用同一 AI 片段；被遮擋的部分仍計入物件完整範圍。'),
     'Enhance small objects (local zoom)': ('작은 물체 개선 (부분 확대)', '增强小目标修复（局部放大）', '增強小物件修復（局部放大）'),
     'Enlarge small targets up to 4x inside the existing primary-model input while retaining context. Helps tiny mosaic blocks survive model downsampling. Large/LTX crops and VR keep their original path. No additional model pass; compare off if detail looks artificial.': (
         '기존 주 모델 입력에서 문맥을 유지하며 작은 물체를 최대 4배 확대합니다. 작은 모자이크가 다운샘플링에서 사라지는 것을 줄입니다. 큰/LTX 영역과 VR은 기존 경로를 유지합니다. 추가 추론 없이 동작하며 부자연스러우면 꺼서 비교하세요.',

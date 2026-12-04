@@ -2122,6 +2122,45 @@ def test_cache_colors_live_on_seek_slider_and_edits_invalidate_them(dialog,monke
     assert not d.timeline.cache_spans
 
 
+@pytest.mark.parametrize('named',[False,True])
+def test_selected_mask_shows_planned_zoom_and_pixel_dimensions_without_stale_list_badges(dialog,named):
+    from kukkiri import cache_preflight,mask_objects
+    from kukkiri.remaster import RemasterConfig
+    d=dialog
+    region=masks.add_region(d.project,0,[[.2,.2],[.3,.2],[.3,.35],[.2,.35]],0,5)
+    if named:
+        original=region
+        region=mask_objects.create(d.project,'Generated cup',0,6,[original['id']]);original['enabled']=False
+    d._list();d._select_id(region['id'])
+    cfg=RemasterConfig(small_object_boost=True)
+    jobs=cache_preflight._plan(d.project,cache_preflight._ShapeFrames(6,(64,96),6.,1,lambda:False,None),cfg,8)
+    d.render_options=['--model','kiyo-v4','--small-object-boost']
+    d.small_object_report=({'processing_fps':6.,'jobs':jobs},0,6)
+    d._small_object_details()
+    badge=editor.tr('Planned boost ×{gain:.2f}',gain=1.5)
+    assert badge in d.small_object_info.text()
+    assert badge in d.canvas.region_annotation(region)
+    assert badge not in d.canvas.region_annotation(region,d.project)  # Persistent list labels stay stable.
+    assert 'source' in d.small_object_info.toolTip().lower() or editor.tr('AI clip: source frames {first}–{last}, route {route}.',first=0,last=5,route='primary') in d.small_object_info.toolTip()
+    d.render_options=['--model','kiyo-v4']; d._small_object_details()
+    assert editor.tr('Enhancement off') in d.canvas.region_annotation(region)
+    d.render_options.append('--small-object-boost');d._queue_cache_timeline()
+    assert not d.canvas.small_object_badges and d.small_object_report is None
+
+
+def test_selected_mask_explains_ltx_instead_of_claiming_zoom(dialog):
+    d=dialog
+    region=masks.add_region(d.project,0,[[.1,.1],[.8,.1],[.8,.8],[.1,.8]],0,5)
+    d._list();d._select_id(region['id']);d.render_options=['--small-object-boost']
+    info={'applied':False,'reason':'ltx','gain':1.,'scale':2.,'normal_scale':2.,
+          'largest_side':200,'threshold':128,'target_sizes':[[200,200]]*6}
+    d.small_object_report=({'processing_fps':6.,'jobs':[{'spec':{'frames':list(range(6)),'route':'ltx'},
+                            'region_id':region['id'],'object_id':None,'small_object':info}]},0,6)
+    d._small_object_details()
+    assert 'LTX' in d.small_object_info.text()
+    assert editor.tr('No boost') in d.canvas.region_annotation(region)
+
+
 def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
     from PySide6.QtWidgets import QApplication
     d=dialog

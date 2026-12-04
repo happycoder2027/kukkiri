@@ -908,6 +908,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     present.add(key)
                     if key not in active:
                         active[key] = Track(next_id, mask_padding=padding)
+                        active[key].review_region_id=key
                         active[key].render_start=fi
                         if object_region is not None:
                             import bisect

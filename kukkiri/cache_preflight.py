@@ -216,6 +216,7 @@ def _plan(project,frames,cfg,batch):
         def put(self,job):
             end,tr,span,wts=job
             lean=Track(tr.track_id,boxes=dict(tr.boxes),mask_padding=tr.mask_padding,object_id=tr.object_id)
+            lean.review_region_id=getattr(tr,'review_region_id',None)
             captured.append((end,lean,list(span),wts))
         def advance(self,frontier): frames._low=max(frames._low,frontier)
         def close(self,n): pass
@@ -239,7 +240,17 @@ def _plan(project,frames,cfg,batch):
                         'length_slot':peers.index(index),'primary_batch':batch}
             parent=previous.pop((tr.track_id,span[0]),None) if route=='ltx' else None
             if len(span)<geometry.LEAD: parent=None
-            current=len(jobs); jobs.append({'spec':describe(cc,route,policy),'parent':parent})
+            current=len(jobs)
+            normal=geometry.clip_canvas_layout(tr,span,frames.hw,CANVAS_SIZE) if route=='primary' else cc
+            gain=cc.scale_hw[0]/normal.scale_hw[0] if route=='primary' else 1.
+            largest=max(max(tr.boxes[f][2]-tr.boxes[f][0],tr.boxes[f][3]-tr.boxes[f][1]) for f in span)
+            reason=('disabled' if not cfg.small_object_boost else 'ltx' if route=='ltx' else
+                    'enhanced' if gain>1.00001 else 'large' if largest>=CANVAS_SIZE/2 else 'context')
+            info={'applied':reason=='enhanced','reason':reason,'gain':gain,'scale':cc.scale_hw[0],
+                  'normal_scale':normal.scale_hw[0],'largest_side':largest,'threshold':CANVAS_SIZE/2,
+                  'target_sizes':[[tr.boxes[f][2]-tr.boxes[f][0],tr.boxes[f][3]-tr.boxes[f][1]] for f in span]}
+            jobs.append({'spec':describe(cc,route,policy),'parent':parent,'object_id':tr.object_id,
+                         'region_id':getattr(tr,'review_region_id',None),'small_object':info})
             if route=='ltx' and wts.get(span[-1],1.)<1.:
                 previous[(tr.track_id,span[-1]-geometry.SEAM+1)]=current
     for job in captured:

@@ -108,3 +108,21 @@ def test_metadata_preflight_and_actual_pipeline_use_same_boosted_windows(tmp_pat
     streaming.restore_stream(source,frames,Model(),lambda fi,value:output.append(value),min_ahead=1,
                              small_object_boost=True,cache_history=History())
     assert len(output)==4 and records==[p['spec'] for p in plan]
+    assert plan[0]['small_object']['applied'] and plan[0]['small_object']['gain']>1
+    assert plan[0]['region_id']==('object:'+project['regions'][-1]['object_id'] if named else region['id'])
+
+
+def test_plan_explains_why_a_small_current_mask_can_be_ineligible(tmp_path):
+    from kukkiri import mask_review as masks,cache_preflight
+    from kukkiri.remaster import RemasterConfig
+    source=tmp_path/'generated-meta.mp4';source.write_bytes(b'generated metadata')
+    project=masks.new_project(source,640,384,30.,4)
+    region=masks.add_region(project,0,[[.3,.3],[.32,.3],[.32,.33],[.3,.33]],0,3)
+    # A wider first frame shares one AI clip with the tiny current frame.
+    region['keyframes']=[{'frame':0,'points':[[.2,.2],[.6,.2],[.6,.6],[.2,.6]]},
+                         {'frame':1,'points':[[.3,.3],[.32,.3],[.32,.33],[.3,.33]]}]
+    frames=cache_preflight._ShapeFrames(4,(384,640),30.,1,lambda:False,None)
+    plan=cache_preflight._plan(project,frames,RemasterConfig(small_object_boost=True),8)
+    info=plan[0]['small_object']
+    assert info['reason']=='large' and not info['applied']
+    assert info['largest_side']>=128 and max(info['target_sizes'][-1])<128
