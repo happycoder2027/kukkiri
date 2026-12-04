@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = ["pytest>=9,<10", "pytest-xdist>=3.8,<4"]
 detectors = ["ultralytics==8.4.4"]  # Optional mosaic-trained YOLO checkpoints; matches upstream Lada runtime.
 gui = ["PySide6>=6.8", "nvidia-ml-py>=12", "psutil>=5"]  # nvidia-ml-py + psutil: the usage meters
 ltx = [

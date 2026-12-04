@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import json
 import sys
+from types import SimpleNamespace
 import zipfile
 from pathlib import Path
 
@@ -17,6 +18,10 @@ def _launcher():
     spec = importlib.util.spec_from_file_location("kukkiri_launcher", LAUNCHER, loader=loader)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # Rollback intentionally purges kukkiri from sys.modules. Give the loaded
+    # launcher its own registry so later tests keep their collected modules,
+    # exception classes and monkeypatch targets regardless of worker ordering.
+    mod.sys=SimpleNamespace(**{**vars(sys),'modules':dict(sys.modules)})
     return mod
 
 
@@ -111,6 +116,8 @@ def test_the_launcher_rolls_back_and_remembers_a_failed_version(tmp_path):
     (site / update.MARKER).write_text(json.dumps({"version": "0.14.1", "dist_info": None, "state": "staged"}))
     assert launcher.apply_update(site) == "0.14.1"
     launcher.roll_back(site, "0.14.1")
+    assert 'kukkiri' not in launcher.sys.modules
+    assert sys.modules['kukkiri.update'] is update
     assert '"0.14.0"' in (site / "kukkiri" / "__init__.py").read_text()
     assert update.failed(app) == {"0.14.1"} and not (site / update.MARKER).exists()
 
