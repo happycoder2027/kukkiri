@@ -81,6 +81,15 @@ def _render_cache_budget(text: str) -> float:
     raise argparse.ArgumentTypeError("render cache budget must be between 0.1 and 10000 GB")
 
 
+def _checkpoint_interval(text):
+    import math
+    try:
+        value=float(text)
+        if math.isfinite(value) and 10<=value<=3600: return value
+    except ValueError: pass
+    raise argparse.ArgumentTypeError('checkpoint interval must be between 10 and 3600 seconds')
+
+
 def _seconds(text: str) -> float:
     total = 0.0
     for part in text.split(":"):
@@ -493,6 +502,8 @@ def _run_remaster(remaster, src: Path, dst: Path, weights: Path, args, original:
                          render_cache=not getattr(args,"no_render_cache",False),
                          render_cache_dir=getattr(args,"render_cache_dir",None),
                          render_cache_gb=getattr(args,"render_cache_gb",10.),
+                         checkpoint=not getattr(args,'no_checkpoints',False),
+                         checkpoint_interval_s=getattr(args,'checkpoint_seconds',120.),
                          ltx_compile=not getattr(args, "no_ltx_compile", False),
                          mask_review=getattr(args, "_mask_review", None),
                          review_offset_s=section[0] if section else 0.,
@@ -577,6 +588,8 @@ def _split_gpus(args, src: Path, dst: Path, cfg) -> list[int | None] | None:
             return None
     if job_dir(dst).exists() and not getattr(args, "restart", False):
         return [args.gpu]
+    if cfg.mask_review is not None and cfg.checkpoint and cfg.render_cache:
+        return None  # Preserve continuous object history in the recovery pipeline.
     return [args.gpu] if float(info.get("duration") or 0) >= SPLIT_FROM_MIN * 60 else None
 
 
@@ -794,6 +807,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--render-cache-dir",help="persistent AI clip cache folder (default: <source filename>.kukkiri-cache beside the source)")
     r.add_argument("--render-cache-gb",type=_render_cache_budget,default=10.,metavar="GB",
                    help="maximum disk space per cache folder for AI clips (0.1-10000 GB, default: 10)")
+    r.add_argument('--no-checkpoints',action='store_true',help='disable durable reviewed-mask recovery checkpoints')
+    r.add_argument('--checkpoint-seconds',type=_checkpoint_interval,default=120.,metavar='SECONDS',
+                   help='reviewed-mask checkpoint interval in processing time (10-3600 seconds, default: 120)')
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)

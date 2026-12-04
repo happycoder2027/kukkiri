@@ -153,7 +153,7 @@ def _identity(src: Path, cfg, threshold: float | None, weights_dir: Path, sectio
              "kukkiri": __version__}
     if not ident["config"].get("temporal_smoothing"):
         ident["config"].pop("temporal_smoothing", None)  # Keep pre-feature, smoothing-off jobs resumable.
-    for name in ('render_cache','render_cache_dir','render_cache_gb'):
+    for name in ('render_cache','render_cache_dir','render_cache_gb','checkpoint','checkpoint_interval_s'):
         ident['config'].pop(name,None)  # Storage preferences do not change rendered content.
     if ident["config"].get("detector_backend")=="rfdetr" and not ident["config"].get("detector_weights"):
         ident["config"].pop("detector_backend",None)

@@ -838,6 +838,7 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     present.add(key)
                     if key not in active:
                         active[key] = Track(next_id, mask_padding=padding)
+                        active[key].render_start=fi
                         if object_region is not None:
                             import bisect
                             active[key].object_id=object_region["object_id"]
@@ -868,6 +869,8 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     # Staged planning retains jobs for later replay; their
                     # referenced tracks must retain masks until replay finishes.
                     low = 0 if hasattr(source, "events") else max(0, getattr(frames, "_low", 0) - 12)
+                    if getattr(source,'resume_frame',0):
+                        low=max(0,min(getattr(frames,'_low',0),source.geometry_low,emitter.next_start(track))-12)
                     for f in [f for f in track.boxes if f < low]:
                         track.boxes.pop(f, None)
                         track.masks.pop(f, None)
@@ -878,6 +881,9 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     if key not in present:
                         close(key)
                 source.advance(min([emitter.next_start(tr) for tr in active.values()] + [fi + 1]))
+                if fi<getattr(source,'resume_frame',0):
+                    release=getattr(frames,'release',None)
+                    if release is not None: release(fi)
                 prev_src_frame, fi = src_frame, fi + 1
         for key in list(active):
             close(key)

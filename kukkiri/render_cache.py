@@ -356,3 +356,8 @@ class AsyncClipCache:
             finally: self._finished.set()
         else:
             self._finished.wait()
+
+    def flush(self):
+        """Wait for accepted publications without closing the writer."""
+        with self._lock: pending=list(self._pending.values())
+        for future in pending: self._wait(future)

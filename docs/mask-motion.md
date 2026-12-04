@@ -75,9 +75,10 @@ evaluated with zero bounding-box error against the independently calculated path
 or restoration model is used. Unit/editor tests also cover holes, reverse key placement, intermediate
 edits, known cuts, reset, all-frame scheduling, save/reload, menus, renaming, deletion and wheel focus.
 
-Windows validation on 2026-12-03: the full regression run passed 552 tests with 9 skips. The final
-editor/motion checks passed 109 tests after the last UI refinements. Both explicit CUDA parity tests
-passed separately. The Chinese layout was inspected using only the generated geometric clip.
+Windows validation on 2026-12-03: the latest complete regression run passed 768 tests with 15 skips.
+The focused editor/motion/brush suite passed 147 tests. This release was checked with generated
+content and CPU-only inference stubs, with no GPU workloads or personal-media access. The English
+and Chinese layouts were inspected using a generated geometric clip.
 
 Brush sessions now seed from effective visible coverage, including forwarded full-mask records outside
 an animation's key range. Previously, such a record could have no detector-only base; clearing its brush

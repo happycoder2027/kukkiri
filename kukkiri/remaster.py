@@ -56,8 +56,14 @@ class RemasterConfig:
     render_cache: bool = True
     render_cache_dir: str | None = None
     render_cache_gb: float = 10.
+    checkpoint: bool = True
+    checkpoint_interval_s: float = 120.
 
     def __post_init__(self):
+        if (not isinstance(self.checkpoint,bool) or isinstance(self.checkpoint_interval_s,bool)
+                or not isinstance(self.checkpoint_interval_s,(float,int)) or not math.isfinite(self.checkpoint_interval_s)
+                or not 10<=self.checkpoint_interval_s<=3600):
+            raise ValueError('Checkpoint interval must be between 10 and 3600 seconds')
         from kukkiri.detector_backends import CHOICES
         if (not isinstance(self.render_cache,bool) or isinstance(self.render_cache_gb,bool)
                 or not isinstance(self.render_cache_gb,(float,int)) or not math.isfinite(self.render_cache_gb)
@@ -568,6 +574,7 @@ def _remaster_once(
     cache_source=Path(cache_source or original or src)
     work = Path(tempfile.mkdtemp(prefix="kukkiri_", dir=str(scratch) if scratch else None))
     readable = gpu_readable_source(src, work, ffmpeg=ffmpeg)
+    checkpoint_readable=readable==src
     info = probe(readable)
     input_bitrate = info.get("bit_rate") if readable == src and not original else probe(original or src).get("bit_rate")
     src = readable
@@ -590,6 +597,50 @@ def _remaster_once(
         health.set_progress(detail)
         if progress:
             progress(ProgressEvent(0.0, "preparing", 0, n_frames, detail=detail))
+
+    # A fully restored run that only failed final muxing needs no model load,
+    # video decode, inference or video encoding on retry.
+    if (cfg.checkpoint and cfg.render_cache and cfg.mask_review is not None and not part and not cfg.vr
+            and not cfg.full_frame and checkpoint_readable and frame_range is None and n_frames):
+        from kukkiri.cache_preflight import profile_for
+        from kukkiri.checkpoints import completed_candidate,RecoveryJob,feed_segment
+        from kukkiri.render_cache import ClipCache,default_dir
+        output_fps=fps/stride
+        expected=-(-n_frames//stride)
+        scaled=_output_size(height,int(info.get('width') or 0),cfg.max_pixels)
+        profile=profile_for(cache_source,weights_dir,cfg,
+            {'fps':output_fps,'stride':stride,'scale_to':scaled,'offset_s':cfg.review_offset_s,'start_frame':0})
+        candidate=completed_candidate(cache_source,cfg,profile,expected)
+        if candidate is not None:
+            preparing('Recovering completed video segments; no AI or encoding required')
+            cache=ClipCache(Path(cfg.render_cache_dir) if cfg.render_cache_dir else default_dir(cache_source),
+                            max_bytes=int(cfg.render_cache_gb*2**30))
+            recovered=RecoveryJob(cache_source,candidate,cache,interval_s=cfg.checkpoint_interval_s)
+            saved_mux=None
+            try:
+                if recovered.resume_frame==expected and isinstance(recovered.current.get('result'),dict):
+                    fields=dict(recovered.current['result'])
+                    saved_mux=LiveMuxer(src,dst,output_fps,expected/output_fps,
+                        live_dir=Path(live_dir) if live_dir else None,ffmpeg=ffmpeg,sar=info.get('sar'),
+                        size=(fields['width'],fields['height']),rotation=info.get('rotation',0),codec=cfg.codec)
+                    for segment in recovered.parts: feed_segment(recovered,saved_mux,segment)
+                    saved_mux.close()
+                    checked=probe(dst)
+                    if checked.get('nb_frames') and int(checked['nb_frames'])!=expected:
+                        raise RuntimeError('Recovered output frame count does not match its checkpoint')
+                    if checked.get('width') and (int(checked['width']),int(checked['height']))!=(fields['width'],fields['height']):
+                        raise RuntimeError('Recovered output dimensions do not match its checkpoint')
+                    fields.update(output=str(dst),total_s=round(time.time()-t0,1),remaster_s=0.,
+                                  output_bytes=dst.stat().st_size,output_bitrate=int(checked.get('bit_rate') or 0))
+                    result=RemasterResult(**fields)
+                    recovered.complete()
+                    shutil.rmtree(work,ignore_errors=True)
+                    if progress: progress(ProgressEvent(100.,'remux',expected,expected,0.))
+                    return result
+            except BaseException:
+                if saved_mux is not None: saved_mux.kill()
+                raise
+            finally: recovered.release()
 
     if cfg.full_frame:
         from kukkiri import health
@@ -662,20 +713,16 @@ def _remaster_once(
         cap = int(cap * HEVC_BITRATE_SHARE)
     logger.info(f"encode: source {(input_bitrate or 0) / 1e6:.2f} Mbps -> cap {cap / 1e6 if cap else None} Mbps")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    mux = _RawPart(dst) if part else LiveMuxer(
-        src, dst, fps, n_out / fps, live_dir=Path(live_dir) if live_dir else None, ffmpeg=ffmpeg,
-        sar=info.get("sar"), size=(frames.hw[1], frames.hw[0]), rotation=info.get("rotation", 0), codec=cfg.codec,
-    )
-    idr_period = mux.idr_period(fps) if live_dir else None
-    if device.pick() is Device.CUDA:
-        writer = GpuVideoWriter(
-            work / "video.mp4", frames.hw[1], frames.hw[0], fps, qp=qp, ffmpeg=ffmpeg, max_bitrate=cap, preset=cfg.preset,
-            stream=mux.stdin, idr_period=idr_period, codec=cfg.codec,
-        )
-    else:
-        writer = FfmpegVideoWriter(frames.hw[1], frames.hw[0], fps, qp, mux.stdin, max_bitrate=cap, idr_period=idr_period,
-                                   ffmpeg=ffmpeg, codec=cfg.codec)
+    mux=writer=checkpoint=None
+    def make_writer(stream):
+        idr_period=LiveMuxer.idr_period(fps) if live_dir else None
+        if device.pick() is Device.CUDA:
+            return GpuVideoWriter(work/'video.mp4',frames.hw[1],frames.hw[0],fps,qp=qp,ffmpeg=ffmpeg,
+                                  max_bitrate=cap,preset=cfg.preset,stream=stream,idr_period=idr_period,codec=cfg.codec)
+        return FfmpegVideoWriter(frames.hw[1],frames.hw[0],fps,qp,stream,max_bitrate=cap,
+                                 idr_period=idr_period,ffmpeg=ffmpeg,codec=cfg.codec)
     done = 0
+    resume_done=0
     span = [0.0, 100.0]
     last = [0.0]
     first = [0.0]
@@ -691,13 +738,13 @@ def _remaster_once(
             writer.write(f)
         done += 1
         now = time.time()
-        if done == 1:
+        if not first[0]:
             first[0] = now
         if now - last[0] > 2:
             last[0] = now
             publish_live()
             if progress and n_frames:
-                eta = _eta_s(done, n_frames, now - first[0])
+                eta = _eta_s(done-resume_done, n_frames-resume_done, now - first[0])
                 pct = span[0] + (span[1] - span[0]) * done / n_frames
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
 
@@ -727,6 +774,28 @@ def _remaster_once(
                 logger.warning('Restored-clip cache unavailable; continuing without reuse: %s',error)
                 if clip_cache is not None: clip_cache.finish()
                 clip_cache=cache_namespace=cache_history=None
+        eligible=(cfg.checkpoint and cfg.mask_review is not None and clip_cache is not None and not part
+                  and not cfg.vr and not cfg.full_frame and not hasattr(restorer,'make_ltx')
+                  and checkpoint_readable and (not repeats or all(value==1 for value in repeats)))
+        if eligible:
+            from kukkiri.checkpoints import RecoveryJob,SegmentWriter,HistoryRecorder,identity as recovery_identity,feed_segment
+            preparing('Checking saved recovery progress')
+            checkpoint=RecoveryJob(cache_source,recovery_identity(cache_namespace,cfg,n_frames,n_out,cache_history.profile,frames.hw),clip_cache,
+                                   interval_s=cfg.checkpoint_interval_s)
+            done=resume_done=checkpoint.resume_frame
+        elif cfg.checkpoint and cfg.mask_review is not None:
+            logger.warning('Recovery checkpoints unavailable for this run: requires AI cache, single-pass reviewed flat video, constant frame timing and unchanged readable source')
+        mux = _RawPart(dst) if part else LiveMuxer(
+            src,dst,fps,n_out/fps,live_dir=Path(live_dir) if live_dir else None,ffmpeg=ffmpeg,
+            sar=info.get('sar'),size=(frames.hw[1],frames.hw[0]),rotation=info.get('rotation',0),codec=cfg.codec)
+        if checkpoint is not None:
+            writer=SegmentWriter(checkpoint,make_writer,cfg.codec)
+            checkpoint.feed=lambda segment:feed_segment(checkpoint,mux,segment)
+            for segment in checkpoint.parts: checkpoint.feed(segment)
+            render_history=HistoryRecorder(cache_history,checkpoint)
+        else:
+            writer=make_writer(mux.stdin)
+            render_history=cache_history
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
@@ -830,16 +899,16 @@ def _remaster_once(
             producer = threading.Thread(target=replay, daemon=True)
         else:
             preparing("Preparing kiyo GPU engines (the first run builds them)")
-            restorer.warm(CANVAS_SIZE)
-            if getattr(restorer, "ltx", None) is not None and restorer.ltx.compiled:
+            if checkpoint is None or checkpoint.resume_frame<n_frames: restorer.warm(CANVAS_SIZE)
+            if (checkpoint is None or checkpoint.resume_frame<n_frames) and getattr(restorer, "ltx", None) is not None and restorer.ltx.compiled:
                 preparing("Compiling and warming LTX (the first run can take several minutes)")
                 restorer.ltx.warm(CLIP)
-            source = JobSource(len(frames), maxsize=256)
+            source = JobSource(len(frames), maxsize=256,resume_frame=checkpoint.resume_frame if checkpoint is not None else 0)
             producer = threading.Thread(target=produce, args=(frames, source), daemon=True)
         if producer:
             producer.start()
             touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing,
-                                     clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=cache_history)
+                                     clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=render_history,checkpoint=checkpoint)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
@@ -866,9 +935,10 @@ def _remaster_once(
             source.abort()
         if producer is not None:
             producer.join(timeout=30)
-        writer.abort()
-        why = mux.failure()
-        mux.kill()
+        if writer is not None: writer.abort()
+        why = mux.failure() if mux is not None else None
+        if mux is not None: mux.kill()
+        if checkpoint is not None: checkpoint.release()
         shutil.rmtree(work, ignore_errors=True)
         if why and isinstance(e, (RuntimeError, OSError, FFmpegError)) and not isinstance(e, SourceTruncated):
             raise RuntimeError(why) from e
@@ -899,27 +969,34 @@ def _remaster_once(
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
-    mux.close()
-    publish_live()
+    try:
+        if checkpoint is not None:
+            checkpoint.set_result(asdict(RemasterResult(output=str(dst),
+                duration_s=float(info.get('duration') or n_frames/fps),frames=n_frames,
+                frames_touched=len(touched),n_tracks=int(d.get('n_tracks',0)),n_clips=int(d.get('n_windows',0)),
+                detect_s=0.,remaster_s=round(remaster_s,1),total_s=round(time.time()-t0,1),
+                width=frames.hw[1],height=frames.hw[0],fps=round(fps,3),source_bitrate=int(input_bitrate or 0),tracks=tracks,
+                n_face_tracks=pstats.get('n_face_tracks',0))))
+        mux.close()
+        publish_live()
+        output_info={} if part else probe(dst)
+        if not part and output_info.get('nb_frames') and int(output_info['nb_frames'])!=n_out:
+            raise RuntimeError('Encoded output frame count does not match the completed restoration')
+        if not part and output_info.get('width') and (int(output_info['width']),int(output_info['height']))!=(frames.hw[1],frames.hw[0]):
+            raise RuntimeError('Encoded output dimensions do not match the completed restoration')
+        result=RemasterResult(
+            output=str(dst),duration_s=float(info.get('duration') or n_frames/fps),frames=n_frames,
+            frames_touched=int(d.get('n_frames_touched',0)),n_tracks=int(d.get('n_tracks',0)),
+            n_clips=int(d.get('n_windows',0)),detect_s=0.,remaster_s=round(remaster_s,1),
+            total_s=round(time.time()-t0,1),width=frames.hw[1],height=frames.hw[0],fps=round(fps,3),
+            source_bitrate=int(input_bitrate or 0),output_bitrate=int(output_info.get('bit_rate') or 0),
+            output_bytes=dst.stat().st_size,tracks=tracks,n_face_tracks=pstats.get('n_face_tracks',0))
+        if progress: progress(ProgressEvent(100.0,'remux',n_frames,n_frames,0.0))
+        if checkpoint is not None: checkpoint.complete()
+    except BaseException:
+        mux.kill()
+        raise
+    finally:
+        if checkpoint is not None: checkpoint.release()
     shutil.rmtree(work, ignore_errors=True)
-    if progress:
-        progress(ProgressEvent(100.0, "remux", n_frames, n_frames, 0.0))
-    return RemasterResult(
-        output=str(dst),
-        duration_s=float(info.get("duration") or (n_frames / fps if fps else 0.0)),
-        frames=n_frames,
-        frames_touched=int(d.get("n_frames_touched", 0)),
-        n_tracks=int(d.get("n_tracks", 0)),
-        n_clips=int(d.get("n_windows", 0)),
-        detect_s=0.0,
-        remaster_s=round(remaster_s, 1),
-        total_s=round(time.time() - t0, 1),
-        width=frames.hw[1],
-        height=frames.hw[0],
-        fps=round(fps, 3),
-        source_bitrate=int(input_bitrate or 0),
-        output_bitrate=0 if part else int(probe(dst).get("bit_rate") or 0),
-        output_bytes=dst.stat().st_size,
-        tracks=tracks,
-        n_face_tracks=pstats.get("n_face_tracks", 0),
-    )
+    return result

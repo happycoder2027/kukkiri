@@ -112,6 +112,8 @@ twice the output's size on the output's disk.
 | `--mask-padding 12` | expand the restore mask by 12 extra pixels at processing resolution (default 0, range 0–256), to cover mosaic edges |
 | `--no-render-cache` | disable persistent reuse of unchanged AI restoration clips (enabled by default) |
 | `--render-cache-gb 10` | lossless AI clip-cache budget in GiB per source video; `--render-cache-dir` overrides its folder |
+| `--checkpoint-seconds 120` | reviewed-mask recovery interval in processing seconds (10–3600); enabled by default with AI caching |
+| `--no-checkpoints` | disable new reviewed-mask recovery checkpoints |
 | `--max-1080p` | restore sources above 1080p (4K) at 1080p: faster, smaller files |
 | `--keep-fps` | kiyo-ltx: keep sources above 30 fps at their full rate (about twice as slow; by default 59.94 becomes 29.97) |
 | `--full-frame` | kiyo-ltx: redraw the whole picture, for mosaics that are not found otherwise (see Limitations) |
@@ -172,6 +174,18 @@ still run. In the mask editor, select a named object, seek to a frame and click
 and masks remain intact; purple timeline marks show resets. Save before checking cache reuse or rendering.
 See [incremental-restoration-cache.md](docs/incremental-restoration-cache.md) for
 the actual dependencies, cache location, validation and remaining work.
+
+**Save recovery checkpoints / 保存恢复检查点** keeps interrupted reviewed-mask runs recoverable.
+In Advanced, **Recovery interval** defaults to 120 seconds of processing time. Resume with the same
+source, cut, saved masks and render settings; the log shows the saved frame boundary. Recovery files
+live beside the source in `<filename>.kukkiri-checkpoints/` and survive **Clear render cache**.
+Completed encoded segments, exact smoothing state and protected boundary AI clips are retained; a
+damaged newest checkpoint falls back to the previous valid one. Large recovery data is removed only
+after final output verification. This initial feature requires reviewed flat video, AI caching,
+single-pass restoration and constant frame timing; staged LTX, explicit split jobs, automatic detection,
+VR, whole-picture mode and repaired/transcoded decoder inputs are excluded. Partial resume still
+rebuilds/decodes the source prefix, while skipping its AI, blending and encoding. Recovery storage is
+additional to the ordinary cache budget. See the cache document's recovery section for limits.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
 
 ```
@@ -295,10 +309,15 @@ other frames/regions stay intact. The preview follows the cursor and stops at th
 the mask inside. Release to apply, **Esc** to cancel the drag, or **Undo** to reverse it. Save keeps the
 move. Use F, Shift+F or motion tracking afterward to carry the adjusted mask to other frames.
 
-For gradual position/size animation, press **K** on the selected mask, jump to another frame and press
-**K** again. **M** moves the endpoint; **T** resizes it using its corner handles. The intervening frames
-interpolate automatically. Moving, resizing or painting an intermediate frame adds a key there; its
-neighbours update too. The keyframe list supports seeking/deleting keys, Undo/Redo and Save/reopen.
+For position/size/shape animation, select the mask and use **Start key here / 在此设置起始关键帧**
+to explicitly capture the current frame as the start. Jump to another frame and press **K**; move it
+with **M**, resize with **T**, or paint/erase its outline. Position, size and silhouette interpolate
+between keys. Editing a generated frame adds an intermediate key and updates both neighboring spans.
+The sidebar shows the source start/end frames and whether the current frame is a start, end,
+intermediate key or generated frame. Use its key picker and previous/next buttons to navigate.
+K on a named object's later fragment continues its existing animation. Inside the keyed interval,
+that animation replaces older masks of the same object; other objects stay independent.
+The keyframe list supports seeking/deleting keys, Undo/Redo and Save/reopen.
 This works with automatic, merged and named-object masks, including missed detector frames. See
 [motion-key workflow and generated tests](docs/mask-motion.md).
 
@@ -440,6 +459,12 @@ layers in the mask project. They appear as **Painted frame** entries
 in the keyframe list, where deleting an entry restores that frame's unpainted mask. Polygon keyframes
 continue to interpolate separately. The detector itself predicts a lower-resolution segmentation grid;
 the displayed outline is not a guarantee of exact source-pixel accuracy.
+
+With a named object selected, both painting and erasing stay locked to that object across B/E toggles.
+The cursor uses its color and displays **Paint: object name** or **Erase: object name**; in-progress
+paint uses the same color. Erasing outside that object's mask does nothing, including over another
+object. Hidden objects must be made visible before brushing. Ordinary unassigned regions retain the
+automatic eraser selection behavior described above. During animation, brush edits update a motion key.
 
 A rectangle around an automatic detection is its bounding box, not a filled restoration mask. The region
 is cropped with extra context for the model; the result is blended back through the colored mask and a

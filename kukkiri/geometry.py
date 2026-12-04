@@ -73,6 +73,13 @@ def build_clip_canvas(track, frames_idx: list[int], frames, size: int) -> ClipCa
     return ClipCanvas(list(frames_idx), rects, (s, s), sizes, pads, np.stack(crops))
 
 
+def clip_canvas_layout(track,frames_idx,frame_hw,size):
+    """The exact primary layout, without fetching source pixels."""
+    rects,s=_windows_and_scale(track,frames_idx,frame_hw,size)
+    sizes,pads=zip(*(_fit(rect,s,size) for rect in rects))
+    return ClipCanvas(list(frames_idx),rects,(s,s),list(sizes),list(pads),None)
+
+
 def build_clip_canvas_gpu(track, frames_idx: list[int], frames, size: int) -> ClipCanvas:
     hw = getattr(frames, "hw", None) or tuple(frames[0].shape[:2])
     rects, s = _windows_and_scale(track, frames_idx, hw, size)

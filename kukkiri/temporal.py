@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import copy
 import math
 import logging
 import time
@@ -40,6 +41,121 @@ class TemporalStabilizer:
         self.history_bytes = 0
         self.fi = self.gray = self.previous_gray = None
         self.fields.clear()
+
+    def export_state(self):
+        """Copy a lossless checkpoint, preserving LRU and hidden-object anchors."""
+        import torch
+        def plain(value):
+            if isinstance(value,np.generic): return value.item()
+            if isinstance(value,tuple): return tuple(plain(v) for v in value)
+            if isinstance(value,list): return [plain(v) for v in value]
+            if isinstance(value,dict): return {plain(k):plain(v) for k,v in value.items()}
+            return copy.deepcopy(value)
+        history=[]
+        for key,(fi,rect,data,event) in self.history.items():
+            if event is not None: event.synchronize()
+            pixels=data.detach().to(device="cpu",dtype=torch.float32).contiguous().numpy().copy()
+            history.append((plain(key),int(fi),plain(tuple(rect)),pixels))
+        return {"schema":1,"strength":float(self.strength),"max_history_bytes":int(self.max_history_bytes),
+                "max_guide_pixels":int(self.max_guide_pixels),"fi":None if self.fi is None else int(self.fi),"hw":plain(self.hw),
+                "gray":None if self.gray is None else self.gray.copy(),
+                "previous_gray":None if self.previous_gray is None else self.previous_gray.copy(),
+                "history":history,"history_bytes":sum(entry[3].nbytes for entry in history),
+                "object_limits":plain(self.object_limits),"object_boxes":plain(self.object_boxes),
+                "object_areas":plain(self.object_areas),"stats":plain(self.stats)}
+
+    def load_state(self,state,device="cpu"):
+        """Validate a checkpoint fully, then replace history on the target device.
+
+        The receiving stabilizer's configured history budget remains a safety cap.
+        Optical-flow scratch, guide indices and CUDA events are regenerated.
+        """
+        import torch
+        fields={"schema","strength","max_history_bytes","max_guide_pixels","fi","hw","gray","previous_gray",
+                "history","history_bytes","object_limits","object_boxes","object_areas","stats"}
+        if not isinstance(state,dict) or set(state)!=fields or type(state["schema"]) is not int or state["schema"]!=1:
+            raise ValueError("Invalid temporal checkpoint schema")
+        def integer(value,low=0):
+            return isinstance(value,int) and not isinstance(value,bool) and low<=value<=2**63-1
+        def number(value):
+            return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
+        def key_valid(key,depth=0):
+            return depth<=16 and (key is None or isinstance(key,(bool,str,int)) or isinstance(key,float) and math.isfinite(key)
+                                 or isinstance(key,tuple) and len(key)<=16 and all(key_valid(v,depth+1) for v in key))
+        strength=state["strength"]
+        if not number(strength) or not 0<=strength<=.9: raise ValueError("Invalid checkpoint smoothing strength")
+        budget=state["max_history_bytes"]; guide_limit=state["max_guide_pixels"]
+        if not integer(budget) or budget>self.max_history_bytes or not integer(guide_limit,1):
+            raise ValueError("Invalid checkpoint history/guide budget")
+        fi=state["fi"]; hw=state["hw"]
+        if fi is not None and not integer(fi): raise ValueError("Invalid checkpoint frame")
+        if hw is not None and (not isinstance(hw,(tuple,list)) or len(hw)!=2 or any(not integer(v,1) or v>65536 for v in hw)):
+            raise ValueError("Invalid checkpoint frame dimensions")
+        hw=None if hw is None else tuple(hw)
+        gray,previous=state["gray"],state["previous_gray"]
+        if fi is None:
+            if gray is not None or previous is not None: raise ValueError("Guide without a checkpoint frame")
+        elif hw is None or not isinstance(gray,np.ndarray):
+            raise ValueError("Missing checkpoint guide")
+        if gray is not None:
+            scale=min(1.,640/max(hw),math.sqrt(guide_limit/(hw[0]*hw[1])))
+            expected=tuple(max(12,round(v*scale)) for v in hw)
+            if gray.dtype!=np.uint8 or gray.shape!=expected: raise ValueError("Invalid checkpoint guide")
+        if previous is not None and (not isinstance(previous,np.ndarray) or previous.dtype!=np.uint8 or previous.shape!=gray.shape):
+            raise ValueError("Invalid previous checkpoint guide")
+        def rect_valid(rect):
+            return (hw is not None and isinstance(rect,(tuple,list)) and len(rect)==4 and all(number(v) for v in rect)
+                    and 0<=rect[0]<rect[2]<=hw[1] and 0<=rect[1]<rect[3]<=hw[0])
+        entries=state["history"]
+        if not isinstance(entries,(tuple,list)) or len(entries)>4096: raise ValueError("Invalid checkpoint history")
+        checked=[]; keys=set(); total=0
+        for entry in entries:
+            if not isinstance(entry,(tuple,list)) or len(entry)!=4: raise ValueError("Invalid checkpoint history entry")
+            key,frame,rect,data=entry
+            if not key_valid(key) or key in keys or fi is None or not integer(frame) or frame>fi or not rect_valid(rect):
+                raise ValueError("Invalid checkpoint history metadata")
+            if (not isinstance(data,np.ndarray) or data.dtype!=np.float32 or data.ndim!=3 or data.shape[0]!=4
+                    or data.shape[1]<1 or data.shape[2]<1):
+                raise ValueError("Invalid checkpoint history pixels")
+            total+=data.nbytes
+            if total>budget: raise ValueError("Checkpoint exceeds history budget")
+            if not np.isfinite(data).all() or (data[:3]<0).any() or (data[:3]>255).any() or (data[3]<0).any() or (data[3]>1).any():
+                raise ValueError("Invalid checkpoint history pixel range")
+            keys.add(key); checked.append((key,frame,tuple(rect),data))
+        if not integer(state["history_bytes"]) or state["history_bytes"]!=total:
+            raise ValueError("Invalid checkpoint history byte count")
+        limits,boxes,areas=state["object_limits"],state["object_boxes"],state["object_areas"]
+        if (not all(isinstance(v,dict) for v in (limits,boxes,areas)) or set(limits)!=set(boxes) or set(limits)!=set(areas)
+                or not set(limits)<=keys): raise ValueError("Invalid checkpoint object maps")
+        for key,limit in limits.items():
+            if (not isinstance(key,tuple) or len(key)<2 or key[0] not in ("object","object-reference")
+                    or not integer(limit,1) or not rect_valid(boxes[key]) or not number(areas[key]) or areas[key]<0):
+                raise ValueError("Invalid checkpoint object metadata")
+        for key,frame,rect,data in checked:
+            if fi-frame>limits.get(key,1): raise ValueError("Expired checkpoint history entry")
+            if key in areas and areas[key]>data.shape[1]*data.shape[2]+1:
+                raise ValueError("Invalid checkpoint object area")
+        stats=state["stats"]
+        if not isinstance(stats,dict) or len(stats)>4096 or any(not isinstance(k,str) for k in stats):
+            raise ValueError("Invalid checkpoint statistics")
+        for name,value in stats.items():
+            if name=="guide_hw" and (not isinstance(value,(tuple,list)) or len(value)!=2
+                                     or any(not integer(v,1) for v in value) or gray is not None and tuple(value)!=gray.shape):
+                raise ValueError("Invalid checkpoint guide statistics")
+            if isinstance(value,bool): continue
+            values=value if isinstance(value,(tuple,list)) else [value]
+            if len(values)>16 or any(not number(v) or v<0 for v in values): raise ValueError("Invalid checkpoint statistics")
+        # Build new tensors before touching current state, including on CUDA OOM.
+        history=OrderedDict((key,(frame,rect,torch.from_numpy(data.copy()).to(device),None)) for key,frame,rect,data in checked)
+        self.history=history; self.history_bytes=total
+        self.strength=strength; self.max_history_bytes=budget; self.max_guide_pixels=guide_limit
+        self.fi,self.hw=fi,hw
+        self.gray=None if gray is None else gray.copy()
+        self.previous_gray=None if previous is None else previous.copy()
+        self.object_limits=copy.deepcopy(limits); self.object_boxes=copy.deepcopy(boxes); self.object_areas=copy.deepcopy(areas)
+        self.stats=copy.deepcopy(stats)
+        self.indices=self.flow=None; self.fields={}
+        return self
 
     def forget(self, key):
         self.object_limits.pop(key,None)
@@ -151,6 +267,7 @@ class TemporalStabilizer:
             if data.device == crop.device:
                 if event is not None:
                     torch.cuda.current_stream(crop.device).wait_event(event)
+                if data.is_cuda:
                     data.record_stream(torch.cuda.current_stream(crop.device))
                 x0, y0, x1, y1 = rect
                 ph, pw = crop.shape[-2:]
@@ -227,6 +344,7 @@ class TemporalStabilizer:
             if 1<=age<=max_gap and data.device==crop.device:
                 if event is not None:
                     torch.cuda.current_stream(crop.device).wait_event(event)
+                if data.is_cuda:
                     data.record_stream(torch.cuda.current_stream(crop.device))
                 x0,y0,x1,y1=rect
                 ys,xs=torch.meshgrid(torch.arange(y0,y1,device=crop.device,dtype=torch.float32),

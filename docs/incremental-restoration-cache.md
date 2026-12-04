@@ -157,6 +157,14 @@ execution policies; cache hits retain the exact saved output bytes.
 
 ## Validation
 
+The checkpoint/zoom/object-brush/keyframe release passed the complete CPU-only regression suite:
+**768 passed, 15 skipped**. New recovery tests compare pre-encode frames and temporal state after
+mid-seam interruption for primary/LTX routes, clearing ordinary AI cache, bounded prefix decoding,
+generation corruption/fallback and failed manifest publication. Generated CLI video/audio tests cover
+mid-render failure, final-mux failure and output-verification failure; completed-output retry forbids
+model and decoder construction. Semantic state/manifest corruption and optional completion-marker
+failure are also checked. No personal media or GPU inference was used for this release.
+
 The preview/cut-cache fixes passed the full CPU-only suite: **701 passed, 14 skipped**. The mask
 editor was also rendered offscreen in English and Simplified Chinese with generated geometric video;
 at a 1150×730 window its visible image increased from 480×270 to 811×456. Interaction tests cover
@@ -202,24 +210,58 @@ are not whole-video speedup claims. Scripts: `benchmark_render_cache.py` and
 `validate_ltx_render_cache.py` under `scripts/`. Neither accepts a personal-media input path or writes
 restored media; reports contain hashes and timing only.
 
-## When state checkpoints are justified
+## Recovery checkpoints
 
-Sparse persisted blending-state checkpoints are not implemented in this first version. If blending replay
-remains a material cost in warm-cache measurements, checkpoints can be added to the
-compositing stage, preferably at clip/scene boundaries. Resume from the newest valid checkpoint before
-the first changed contribution, not simply before the frame where the user brushed.
+**Save recovery checkpoints / 保存恢复检查点** is enabled by default for reviewed-mask, single-pass flat
+restoration with AI clip caching enabled. **Recovery interval** defaults to 120 seconds of processing
+time (10–3600 seconds), not 120 seconds of video. A safe completed-frame boundary is saved near that
+interval; model startup and an in-progress AI clip can delay the first save. Short tests may only save
+the terminal checkpoint. CLI controls are `--checkpoint-seconds 30` and `--no-checkpoints`.
 
-Each checkpoint must losslessly retain previous restored region tensors and alpha, coordinate/frame
-metadata, source guide history, named-object/reference histories and expiration/layer/epoch metadata.
-Reconstruct overlap accumulators from cached AI clips intersecting the resume boundary; saving only the
-previous displayed RGB frame loses information. LTX model references remain separate dependencies.
+An interrupted run resumes automatically when Start is pressed with the same source, cut, saved masks,
+render settings, model and compatible renderer version. Readding the source after closing the app works
+too; keep the same remembered cut and mask variant. Object names/colors, detection-only settings and
+storage preferences do not invalidate restoration progress. Changed render content creates a separate
+run; old unfinished recovery files are retained. These checkpoints recover a fixed run; edits to masks
+or smoothing still use the ordinary AI cache and replay output rather than patching a completed prefix.
 
-Bind checkpoints to the exact unchanged render prefix and compatible settings/schema. Per-object
-checkpoints can avoid advancing an unrelated object, but shared-pixel dependencies must still be
-resolved. Stop invalidation at a real dependency reset or a validated identical state, not at an arbitrary
-number of frames or an assumed small residual smoothing weight.
+Files are stored beside the source in `<filename>.kukkiri-checkpoints/<run-id>/`, separately from
+`<filename>.kukkiri-cache/`. **Clear render cache never deletes recovery jobs.** A job contains:
 
-Acceptance tests should cover no-change rerenders, interior paint/erase, motion keys, crop changes,
-overlap, hidden-object return, scene cuts, changed settings/models/source, corrupt cache entries and
-memory/disk limits. Compare incremental output and restored starting states against a complete render.
-Per-frame float-state snapshots and a dependency database are unnecessary for the first implementation.
+- Independently encoded H.264/HEVC segments for the completed prefix.
+- Two generations of lossless current smoothing state: region RGB/alpha tensors, guides, hidden-object
+  anchors, identity/epoch/expiry metadata and history order. The stabilizer normally caps history at
+  128 MiB per generation; full-video float snapshots are not stored.
+- Protected AI clips needed at the boundary or already computed ahead. Hard links are used when
+  supported, with copies as fallback. Their survival does not depend on normal cache LRU eviction.
+- Atomic, flushed, checksummed manifests and bounded numeric array files; no pickle or CUDA-context dumps.
+
+Resume rebuilds the original mask plan, skips completed AI jobs, restores smoothing state, and
+reconstructs crossing overlap contributions and LTX references from pinned clips. It does not reset
+object continuity. This initial partial-resume path still decodes/scans the source prefix to rebuild
+the plan; it skips prefix AI, blending and encoding. Terminal output that only needs remuxing has a
+model/decoder-free retry path when source frame metadata matches. Encoding/audio assembly and output
+verification must succeed before large recovery data is removed. Periodic encoder restarts can change
+compressed bytes/rate control; exact comparisons are made before encoding, with frame counts and audio
+checked independently.
+
+New generations are published only after state and encoded segments are durable. A damaged newest
+generation falls back to the previous valid one. If none remain valid, the run fails explicitly and keeps
+the files. A failed checkpoint save also preserves the last durable generation. Optional final cleanup
+failures retain data and log a warning rather than failing a verified output. Abandoned jobs can be
+removed manually from their source-sibling folder when recovery is no longer needed.
+
+The AI-cache budget excludes encoded recovery segments and state. Disk use is approximately the completed
+compressed video prefix, plus two state generations and their pinned boundary clips, plus ordinary cache
+usage. Completed jobs retain only a small marker when cleanup succeeds. Do not assume a fixed two-minute
+source-video loss bound: the interval measures processing time and only committed boundaries survive.
+
+Automatic detection, VR, whole-picture restoration, explicit split jobs, staged LTX, non-unit frame-repeat
+timing and temporary repaired/transcoded decoder inputs are excluded initially; the log states when
+checkpointing is unavailable. Existing split-job recovery remains available. Default reviewed single-pass
+runs use continuous checkpointing instead of automatically splitting long videos at scene cuts.
+
+**Check cache reuse** estimates ordinary AI clip reuse; it does not include recovery-output reuse. Start
+logs `Recovery checkpoint resumed` and the durable frame boundary. Performance data includes
+`checkpoint_frames_reused` and `checkpoint_clips_reused`; ordinary cache hits can be zero after clearing
+that cache while protected recovery clips are still reused.

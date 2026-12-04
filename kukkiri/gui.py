@@ -556,6 +556,18 @@ class MainWindow(QMainWindow):
         cache_row=QWidget()
         cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
         cache_layout.addWidget(self.render_cache_gb); cache_layout.addWidget(self.clear_render_cache)
+        self.checkpoint=QCheckBox()
+        self._t(self.checkpoint.setText,"Save recovery checkpoints")
+        self.checkpoint.setChecked(self.settings.value("checkpoint","true")=="true")
+        self._t(self.checkpoint.setToolTip,"Automatically resume an interrupted run with matching source, masks and settings. Available for reviewed masks in flat video with AI clip caching; excludes automatic detection, split runs and staged LTX. Recovery files are stored beside the source video and survive Clear render cache.")
+        self.checkpoint_seconds=QSpinBox()
+        self.checkpoint_seconds.setRange(10,3600)
+        self.checkpoint_seconds.setSingleStep(10)
+        self.checkpoint_seconds.setSuffix(" s")
+        self.checkpoint_seconds.setValue(int(self.settings.value("checkpoint_seconds",120)))
+        self._t(self.checkpoint_seconds.setToolTip,"Save recovery progress at safe frame boundaries near this interval.")
+        self.checkpoint.toggled.connect(lambda on:(self.settings.setValue("checkpoint","true" if on else "false"),self._restore_cache_controls()))
+        self.checkpoint_seconds.valueChanged.connect(lambda value:self.settings.setValue("checkpoint_seconds",value))
         self.vr = QComboBox()
         for key, value in (("No (flat video)", ""), ("Side-by-side 180°", "sbs"),
                            ("Side-by-side 180°, fisheye mosaic (blocks bend into fans near the bottom)", "sbs-fisheye")):
@@ -653,6 +665,7 @@ class MainWindow(QMainWindow):
                            ("Extra mask expansion (pixels)", self.mask_padding),
                            ("Temporal smoothing", self.temporal_smoothing),
                            ("",self.render_cache), ("Render cache budget",cache_row),
+                           ("",self.checkpoint),("Recovery interval",self.checkpoint_seconds),
                            ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
                            ("", self.max_1080p),
                            ("", self.skip_check),
@@ -1143,6 +1156,9 @@ class MainWindow(QMainWindow):
         self.render_cache.setEnabled(available)
         self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
         self.clear_render_cache.setEnabled(available and self.proc is None and bool(self._cache_clear_sources()))
+        checkpoint_available=available and self.render_cache.isChecked() and self.proc is None
+        self.checkpoint.setEnabled(checkpoint_available)
+        self.checkpoint_seconds.setEnabled(checkpoint_available and self.checkpoint.isChecked())
         if hasattr(self,"cache_report_btn"): self._update_cache_report()
 
     def _cache_clear_sources(self):
@@ -1545,6 +1561,10 @@ class MainWindow(QMainWindow):
             if not self.render_cache.isChecked(): args.append("--no-render-cache")
             if self.render_cache_gb.value()!=10.:
                 args += ["--render-cache-gb",str(self.render_cache_gb.value())]
+            if job.mask_project and self.render_cache.isChecked():
+                if not self.checkpoint.isChecked(): args.append("--no-checkpoints")
+                if self.checkpoint_seconds.value()!=120:
+                    args += ["--checkpoint-seconds",str(self.checkpoint_seconds.value())]
         if not self.full_frame.isChecked():
             if not job.mask_project and not self.vr.currentData(): args += self.detector_controls.arguments()
             if self.custom_confidence.isChecked():

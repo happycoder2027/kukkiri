@@ -77,7 +77,7 @@ class PlanHistory:
     def __init__(self,root,profile):
         self.root=Path(root); self.profile=_plain(profile); self.records=[]; self.limited=False
 
-    def record(self,cc,route,key,group_policy=None,parent_key=None):
+    def record(self,cc,route,key,group_policy=None,parent_key=None,job_id=None):
         if key is not None:
             self.records.append({'spec':describe(cc,route,group_policy),'key':key,'parent_key':parent_key})
             if len(self.records)>2000:

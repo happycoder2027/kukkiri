@@ -63,10 +63,11 @@ class SpanEmitter:
         return [(e, tr, sp, seam_weights(sp, has_parent, False, self.seam))]
 
 
-def _accumulate_job_gpu(track: Track, sp, wts, cc, restored, scale, acc: dict) -> None:
+def _accumulate_job_gpu(track: Track, sp, wts, cc, restored, scale, acc: dict, start_frame=0) -> None:
     import torch.nn.functional as F
 
     for k, fi in enumerate(sp):
+        if fi<start_frame: continue
         w = wts.get(fi, 0.0)
         if w <= 0:
             continue
@@ -231,7 +232,7 @@ def _blend_alpha(track, frame, rect, frame_hw, device):
 
 class JobSource:
 
-    def __init__(self, n_frames: int, maxsize: int = 0):
+    def __init__(self, n_frames: int, maxsize: int = 0, *,resume_frame=0):
         import queue
         import threading
 
@@ -242,11 +243,19 @@ class JobSource:
         self.frontier = 0
         self.n_jobs = 0
         self.aborted = False
+        self.resume_frame=resume_frame
+        self.geometry_low=max(0,resume_frame-2*CLIP)
 
     def put(self, job: tuple) -> None:
         _, tr, sp, _ = job
+        if self.resume_frame and sp[-1]<self.resume_frame:
+            import copy
+            tr=copy.copy(tr); tr.boxes=dict(tr.boxes)
+            tr.masks={}; tr.erase_masks={}; tr.object_boxes={}
+            job=(job[0],tr,sp,job[3])
         with self.lock:
             for fi in sp:
+                if fi<self.resume_frame: continue
                 self.pending[fi] += 1
                 lst = self.by_frame.setdefault(fi, [])
                 if tr not in lst:
@@ -312,16 +321,19 @@ def _hand_back_idle() -> None:
     torch.cuda.empty_cache()
 
 def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.,
-                   *,clip_cache=None,cache_namespace=None,cache_history=None) -> set[int]:
+                   *,clip_cache=None,cache_namespace=None,cache_history=None,checkpoint=None) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
-    touched: set[int] = set()
-    nxt = 0
+    resume_frame=checkpoint.resume_frame if checkpoint is not None else 0
+    touched: set[int] = checkpoint.touched if checkpoint is not None else set()
+    nxt = resume_frame
     temporal = None
     if temporal_smoothing:
         from kukkiri.temporal import TemporalStabilizer
         temporal = TemporalStabilizer(temporal_smoothing)
+        if checkpoint is not None and checkpoint.state.get('temporal') is not None:
+            temporal.load_state(checkpoint.state['temporal'],device=getattr(frames,'device',None) or getattr(restorer,'device','cpu'))
 
     import time as _time
 
@@ -344,7 +356,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
 
     def flush() -> None:
         nonlocal nxt
-        while nxt < source.frontier and pending[nxt] == 0:
+        while not err and nxt < source.frontier and pending[nxt] == 0:
             f = frames[nxt]
             if isinstance(f, torch.Tensor):
                 cuda_record(f)
@@ -355,7 +367,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 temporal.begin_frame(nxt,f)
             elif temporal is not None:
                 temporal.clear()
-            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.object_layer,nxt in t.fade, t.start, t.track_id)), acc, f, frame_hw, temporal):
+            if trs and _blend_frame_gpu(nxt, sorted(trs, key=lambda t: (t.object_layer,nxt in t.fade, getattr(t,'render_start',t.start), t.track_id)), acc, f, frame_hw, temporal):
                 touched.add(nxt)
             t1 = _time.time()
             sink(nxt, f)
@@ -365,6 +377,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if release is not None:
                 release(nxt)
             nxt += 1
+            if resume_frame: source.geometry_low=nxt
+            if checkpoint is not None: checkpoint.after_frame(nxt,temporal,touched)
 
     import queue
     import threading
@@ -437,11 +451,11 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     tr, sp, wts, cc, restored, scale = item
                     cuda_record(restored)
                     t0 = _time.time()
-                    _accumulate_job_gpu(tr, sp, wts, cc, restored, scale, acc)
+                    _accumulate_job_gpu(tr, sp, wts, cc, restored, scale, acc,start_frame=resume_frame)
                     tstats["accumulate"] += _time.time() - t0
                     with source.lock:
                         for fi in sp:
-                            pending[fi] -= 1
+                            if fi>=resume_frame: pending[fi] -= 1
                     t0 = _time.time()
                     flush()
                     tstats["flush"] += _time.time() - t0
@@ -503,27 +517,40 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
 
     def run_group(group) -> None:
         from kukkiri.render_identity import lookup
+        from kukkiri.geometry import clip_canvas_layout
+        skipped={k for k,job in enumerate(group) if job[2][-1]<resume_frame}
+        if len(skipped)==len(group): return
+        first_active=next(k for k in range(len(group)) if k not in skipped)
         _bcc = (
             build_clip_canvas_gpu
-            if getattr(frames, "device", None) is not None or isinstance(frames[group[0][2][0]], torch.Tensor)
+            if getattr(frames, "device", None) is not None or isinstance(frames[group[first_active][2][0]], torch.Tensor)
             else build_clip_canvas
         )
         to_ltx = [ltx is not None and large(tr, sp) for _, tr, sp, _ in group]
         ccs, outs = [None] * len(group), [None] * len(group)
         small = [k for k, t in enumerate(to_ltx) if not t]
-        if small:
-            for k in small:
-                _, tr, sp, _ = group[k]
-                ccs[k] = _bcc(tr, sp, frames, CANVAS_SIZE)
+        active_small=[k for k in small if k not in skipped]
+        if active_small:
             keys={}
             for slot,k in enumerate(small):
+                if k in skipped: continue
+                _,tr,sp,wts=group[k]
                 length=len(group[k][2])
                 peers=[i for i in small if len(group[i][2])==length]
                 policy={'group_size':len(small),'slot':slot,'length_group_size':len(peers),
                         'length_slot':peers.index(k),'primary_batch':B}
-                keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
-                if cache_history is not None: cache_history.record(ccs[k],'primary',keys[k],group_policy=policy)
-            misses=[k for k in small if outs[k] is None]
+                saved=None
+                if checkpoint is not None and resume_frame:
+                    ccs[k]=clip_canvas_layout(tr,sp,frame_hw,CANVAS_SIZE)
+                    saved=checkpoint.lookup(tr.track_id,ccs[k],'primary',CANVAS_SIZE)
+                if saved is not None:
+                    record,outs[k]=saved; keys[k]=record['key']; policy=record['spec'].get('group_policy')
+                    tstats['checkpoint_clips_reused']=tstats.get('checkpoint_clips_reused',0)+1
+                else:
+                    ccs[k]=_bcc(tr,sp,frames,CANVAS_SIZE)
+                    keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
+                if cache_history is not None: cache_history.record(ccs[k],'primary',keys[k],group_policy=policy,job_id=tr.track_id)
+            misses=[k for k in active_small if outs[k] is None]
             token = limits.begin()
             started = _time.perf_counter()
             try:
@@ -531,25 +558,45 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     # Keep the original execution batch/slot layout on partial
                     # misses. Rebatching just misses may change FP16/TRT results.
                     with gpu_lock():
+                        template=ccs[misses[0]].crops
+                        inputs=[]
+                        for k in small:
+                            if k not in skipped and ccs[k].crops is not None: inputs.append(ccs[k].crops)
+                            else:
+                                shape=(len(group[k][2]),CANVAS_SIZE,CANVAS_SIZE,3)
+                                inputs.append(torch.zeros(shape,dtype=template.dtype,device=template.device)
+                                              if isinstance(template,torch.Tensor) else np.zeros(shape,np.uint8))
                         if hasattr(restorer, "restore_canvases"):
-                            res = restorer.restore_canvases([ccs[k].crops for k in small])
+                            res = restorer.restore_canvases(inputs)
                         else:
-                            res = [restorer.restore_canvas(ccs[k].crops) for k in small]
+                            res = [restorer.restore_canvas(value) for value in inputs]
                     for k,r in zip(small,res):
-                        if outs[k] is None:
+                        if k in misses:
                             outs[k]=r
                             if keys[k] is not None: clip_cache.put(keys[k],r)
             finally:
                 limits.end(token)
             tstats["primary_s"] += _time.perf_counter() - started
             tstats["primary_clips"] += len(small) if misses else 0
-            tstats['primary_clips_reused']=tstats.get('primary_clips_reused',0)+len(small)-len(misses)
-        for k in (k for k, t in enumerate(to_ltx) if t):
+            tstats['primary_clips_reused']=tstats.get('primary_clips_reused',0)+len(active_small)-len(misses)
+        for k in (k for k, t in enumerate(to_ltx) if t and k not in skipped):
             started = _time.perf_counter()
             _, tr, sp, wts = group[k]
             tr.ltx_frames.update(sp)
             prev = leads.pop((tr.track_id, sp[0]), None)
             parent_key=lead_keys.pop((tr.track_id,sp[0]),None)
+            saved=None
+            if checkpoint is not None and resume_frame:
+                ccs[k]=fixed_canvas_layout(tr,sp,frame_hw,ltx.canvas)
+                saved=checkpoint.lookup(tr.track_id,ccs[k],'ltx',ltx.canvas)
+            if saved is not None:
+                record,outs[k]=saved; key=record['key']
+                tstats['checkpoint_clips_reused']=tstats.get('checkpoint_clips_reused',0)+1
+                if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=record.get('parent_key'),job_id=tr.track_id)
+                if wts.get(sp[-1],1.)<1.:
+                    leads[(tr.track_id,sp[-1]-SEAM+1)]=keep_lead(ccs[k],outs[k])
+                    lead_keys[(tr.track_id,sp[-1]-SEAM+1)]=key
+                continue
             if getattr(ltx, "needs_pixels", True) or getattr(tr, "fisheye", None):
                 ccs[k] = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             else:
@@ -557,7 +604,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
                 key,outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'ltx',ltx,lead=lead)
-                if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=parent_key if lead is not None else None)
+                if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=parent_key if lead is not None else None,job_id=tr.track_id)
                 if outs[k] is None:
                     outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
                     tstats["ltx_clips"] += 1
@@ -577,6 +624,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
         _hand_back_idle()
         for (_, tr, sp, wts), cc, restored in zip(group, ccs, outs):
+            if sp[-1]<resume_frame: continue
             while not err:
                 try:
                     q1.put((tr, sp, wts, cc, restored), timeout=5)
@@ -623,7 +671,6 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             run_full()
     except BaseException as e:
         err.append(e)
-        raise
     while True:
         try:
             q1.put(None, timeout=5)
@@ -639,6 +686,9 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     if err:
         raise err[0]
     flush()
+    if checkpoint is not None:
+        checkpoint.after_frame(nxt,temporal,touched,force=True)
+        tstats['checkpoint_frames_reused']=resume_frame
     if temporal is not None:
         tstats["temporal"] = dict(temporal.stats)
         temporal.clear()
