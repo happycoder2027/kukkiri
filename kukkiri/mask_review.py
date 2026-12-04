@@ -566,6 +566,12 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.,result_wait_s=0.,checkpoint_wait_s=0.)
     coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
     checkpoint_writer=None
+    slot_pool=None
+    if object_slots and tracker.prepare_workers:
+        from concurrent.futures import ThreadPoolExecutor
+        from kukkiri.mask_instances import prepare_slot_batch
+        slot_pool=ThreadPoolExecutor(tracker.prepare_workers,thread_name_prefix='slot-components')
+        timings['slot_prepare_wait_s']=0.
     if preparer is not None:
         from concurrent.futures import ThreadPoolExecutor
         coordinator=ThreadPoolExecutor(1,thread_name_prefix='detection-results')
@@ -613,12 +619,19 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
 
     def accept(cuts,detections):
         nonlocal fi
+        prepared=prepare_slot_batch(detections,slot_pool) if slot_pool is not None else None
         for cut,dets in zip(cuts,detections):
             if cut and fi:
                 project['cuts'].append(fi)
                 for track in tracker.finish():
                     collect(track);encoded.pop(track.track_id,None)
-            closed=tracker.push(fi,[d for d in dets if d.label in (0,2)])
+            if prepared is not None:
+                started=time.perf_counter()
+                components=next(prepared)
+                timings['slot_prepare_wait_s']+=time.perf_counter()-started
+                closed=tracker.push(fi,dets,prepared=components)
+            else:
+                closed=tracker.push(fi,[d for d in dets if d.label in (0,2)])
             for track in closed+tracker.active: collect(track)
             for track in closed: encoded.pop(track.track_id,None)
             for track in tracker.active:
@@ -745,7 +758,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         timings,elapsed_s=round(elapsed_scan,3),frames_submitted=produced-first,
                         frames_ready=ready-first,decode_s=reader.decode_s,prepare_s=reader.prepare_s,
                         decode_wait_s=reader.wait_s,backend=project['detector']['backend'],decoder=decoder,
-                        object_slots=object_slots,threshold=threshold)))
+                        object_slots=object_slots,threshold=threshold,
+                        **(tracker.timing if object_slots else {}))))
                     next_snapshot_s=elapsed_scan+10.
         if pending is not None: wait_for_results(pending);pending=None
         for track in tracker.finish():
@@ -765,12 +779,16 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         if checkpoint_writer is not None: checkpoint_writer.shutdown(wait=True,cancel_futures=False)
                         if preparer is not None: preparer.close()
                     finally:
-                        if journal is not None: journal.close()
+                        try:
+                            if slot_pool is not None: slot_pool.shutdown(wait=True,cancel_futures=True)
+                        finally:
+                            if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
     timings['decode_wait_s']=reader.wait_s
     timings['prepare_s']=reader.prepare_s
     timings['cpu_workers']=preparer.workers if preparer is not None else 0
     timings['background_results']=coordinator is not None
+    if object_slots: timings.update(tracker.timing)
     timings['frames']=fi-first
     finalize_started=time.perf_counter()
     if fi==first:

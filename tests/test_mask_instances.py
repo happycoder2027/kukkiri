@@ -71,6 +71,85 @@ def test_disconnected_detector_blob_splits_into_slots_and_extra_detections_are_c
     assert len(tracker.active)==2 and tracker.dropped>=1
 
 
+def test_parallel_slot_preparation_has_exact_legacy_masks_and_assignments():
+    from concurrent.futures import ThreadPoolExecutor
+    from kukkiri.detector import Detection
+
+    hw=(96,160)
+    def proposal(rects, shape=hw, score=.8):
+        mask=np.zeros(shape,bool)
+        for x,y,w,h in rects:
+            mask[y:y+h,x:x+w]=True
+        return instances.from_mask(mask,hw,score)
+
+    specks=[(2*x,2*y,1,1) for y in range(8) for x in range(9)]
+    equal_size=proposal([(3,5,15,18),(31,7,15,18),(64,5,15,18)])
+    detections=[
+        [proposal([(0,3,20,21)]),proposal([(36,3,20,21)])],
+        [proposal([(3,3,20,21)]),proposal([(33,3,20,21)])],
+        [proposal([(6,3,45,21)])],
+        [proposal([(5,3,12,10),(18,3,10,10)],(48,80))],
+        [],
+        [Detection((0,0,13,13),.5,0,None)],
+        [], [], [],
+        [equal_size,proposal([(0,1,3,3)],score=.1)],
+        [proposal(specks)],
+        [Detection((1,1,10,10),.5,0,np.zeros(hw,bool)),Detection((1,1,15,18),.6,2,equal_size.mask[:,::-1])],
+        [Detection((20,10,100,80),.8,0,equal_size.mask[:,::-1])],
+    ]
+
+    def tracks_state(tracks):
+        return [(t.track_id, t.score, tuple(t.seen), t.boxes.copy(),
+                 tuple((f,m.shape,m.tobytes()) for f,m in t.masks.items())) for t in tracks]
+
+    for count in (1,2,4):
+        baseline=instances.SlotTracker(count,hw,max_gap=2,optimized=False)
+        changed=instances.SlotTracker(count,hw,max_gap=2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            prepared=instances.prepare_slot_batch(detections,pool)
+            for fi,(dets,parts) in enumerate(zip(detections,prepared,strict=True)):
+                if fi==9:
+                    assert tracks_state(changed.finish())==tracks_state(baseline.finish())
+                baseline.push(fi,dets)
+                changed.push(fi,dets,prepared=parts)
+                assert tracks_state(changed.active)==tracks_state(baseline.active),fi
+                assert changed.dropped==baseline.dropped and changed.estimates==baseline.estimates
+
+
+def test_exact_slot_translation_preserves_border_clipping_and_fractional_warp():
+    import cv2
+    rng=np.random.default_rng(52)
+    mask=rng.random((97,126))>.78
+    for variant in (mask,mask[:,::-1]):
+        for dx in (-200,-14,-1,0,.49,.5,1,13,200):
+            for dy in (-150,-7,0,.5,9,150):
+                matrix=np.float32([[1,0,dx],[0,1,dy]])
+                expected=cv2.warpAffine(variant.astype(np.uint8),matrix,variant.shape[::-1],flags=cv2.INTER_NEAREST).astype(bool)
+                assert np.array_equal(instances._translate_mask(variant,dx,dy),expected)
+
+
+def test_clipped_partition_keeps_exact_seeds_and_first_winner_on_distance_ties():
+    shape=(151,213)
+    def proposal(x0,x1):
+        mask=np.zeros(shape,bool)
+        mask[17:104,x0:x1]=True
+        return instances.from_mask(mask,shape)
+
+    initial=[proposal(14,35),proposal(86,107)]
+    merged=proposal(14,107)
+    merged.mask[25:35,49:76]=False
+    baseline=instances.SlotTracker(2,shape,optimized=False)
+    changed=instances.SlotTracker(2,shape)
+    for tracker in (baseline,changed):
+        tracker.push(0,initial)
+        tracker.push(1,[merged])
+        assert tracker.estimates=={(0,1),(1,1)}
+    for left,right in zip(baseline.active,changed.active,strict=True):
+        assert left.boxes==right.boxes
+        assert np.array_equal(left.masks[1],right.masks[1])
+    assert changed.active[0].masks[1][50,60]
+
+
 def generated_video(tmp_path):
     source=tmp_path/'generated-fixed-slots.mp4'
     writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),10,(96,64))

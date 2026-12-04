@@ -6,6 +6,8 @@ stay empty. Seeded partitions of a joined blob are marked for human review.
 from __future__ import annotations
 
 import math
+from collections import deque
+from time import perf_counter
 
 import cv2
 import numpy as np
@@ -17,6 +19,11 @@ from kukkiri.tracker import Track,iou
 def from_mask(mask,hw,score=1.,*,estimated=False):
     x,y,w,h=cv2.boundingRect(mask.astype(np.uint8))
     if not w or not h: return None
+    return _from_bounds(mask,hw,score,(x,y,w,h),estimated)
+
+
+def _from_bounds(mask,hw,score,rect,estimated):
+    x,y,w,h=rect
     mh,mw=mask.shape
     box=(int(x*hw[1]/mw),int(y*hw[0]/mh),min(hw[1],math.ceil((x+w)*hw[1]/mw)),min(hw[0],math.ceil((y+h)*hw[0]/mh)))
     result=Detection(box,float(score),0,mask)
@@ -54,6 +61,10 @@ class MaskIoUCache:
     """A single assignment step owns these immutable masks and cached areas."""
     def __init__(self): self.items={}
 
+    def remember(self,mask,rect,area):
+        x,y,w,h=rect
+        self.items[id(mask)]=(mask,mask,(x,y,x+w,y+h),area)
+
     def geometry(self,mask):
         key=id(mask)
         if key not in self.items:
@@ -62,15 +73,112 @@ class MaskIoUCache:
             self.items[key]=(mask,binary,(x,y,x+w,y+h),int(np.count_nonzero(binary)))
         return self.items[key][1:]
 
+    def intersection(self,a,b):
+        """Return the tight common window and its intersection pixels."""
+        a,ba,_=self.geometry(a);b,bb,_=self.geometry(b)
+        return self._intersection(a,ba,b,bb)
+
+    @staticmethod
+    def _intersection(a,ba,b,bb):
+        x0,y0=max(ba[0],bb[0]),max(ba[1],bb[1])
+        x1,y1=min(ba[2],bb[2]),min(ba[3],bb[3])
+        if x0>=x1 or y0>=y1: return None,None
+        window=np.s_[y0:y1,x0:x1]
+        return window,np.logical_and(a[window],b[window])
+
     def __call__(self,a,b):
         if a is None or b is None: return 0.
         if a.shape!=b.shape: return mask_iou(a,b)
         a,ba,aa=self.geometry(a);b,bb,ab=self.geometry(b)
-        x0,y0=max(ba[0],bb[0]),max(ba[1],bb[1])
-        x1,y1=min(ba[2],bb[2]),min(ba[3],bb[3])
-        if x0>=x1 or y0>=y1: return 0.
-        intersection=int(np.count_nonzero(np.logical_and(a[y0:y1,x0:x1],b[y0:y1,x0:x1])))
+        _,common=self._intersection(a,ba,b,bb)
+        if common is None: return 0.
+        intersection=int(np.count_nonzero(common))
         return float(intersection/max(1,aa+ab-intersection))
+
+
+def _mask_bytes(mask):
+    if mask.dtype==np.bool_:
+        return np.ascontiguousarray(mask).view(np.uint8)
+    return mask.astype(np.uint8)
+
+
+def _translate_mask(mask,dx,dy):
+    """Use exact integer indexing when OpenCV's fixed-point warp is an integer shift."""
+    if mask.dtype==np.bool_ and float(dx).is_integer() and float(dy).is_integer():
+        h,w=mask.shape
+        ox,oy=int(dx),int(dy)
+        if ox==0 and oy==0:
+            return mask
+        if max(h+abs(oy),w+abs(ox))<32767:
+            translated=np.zeros_like(mask)
+            x0,x1=max(0,ox),min(w,w+ox)
+            y0,y1=max(0,oy),min(h,h+oy)
+            if x0<x1 and y0<y1:
+                translated[y0:y1,x0:x1]=mask[y0-oy:y1-oy,x0-ox:x1-ox]
+            return translated
+    h,w=mask.shape
+    result=cv2.warpAffine(_mask_bytes(mask),np.float32([[1,0,dx],[0,1,dy]]),(w,h),flags=cv2.INTER_NEAREST)
+    return result.view(bool) if mask.dtype==np.bool_ else result.astype(bool)
+
+
+def _slot_components(detections):
+    started=perf_counter()
+    prepared=[]
+    for det in detections:
+        if det.label!=0: continue
+        if det.mask is None:
+            prepared.append((det,None,()))
+            continue
+        if not det.mask.any(): continue
+        count,labels,stats,_=cv2.connectedComponentsWithStats(_mask_bytes(det.mask),connectivity=8)
+        indices=sorted(range(1,count),key=lambda n:int(stats[n,cv2.CC_STAT_AREA]),reverse=True)[:64]
+        if not indices: continue
+        # A single boolean component contains exactly the source foreground.
+        if count==2 and det.mask.dtype==np.bool_: labels=None
+        prepared.append((det,labels,tuple((index,tuple(map(int,stats[index,:4])),int(stats[index,4])) for index in indices)))
+    return prepared,perf_counter()-started
+
+
+def _materialize_components(prepared,hw,cache):
+    result=[]
+    for det,labels,parts in prepared:
+        if det.mask is None:
+            result.append(det)
+            continue
+        for index,rect,area in parts:
+            if labels is None:
+                mask=det.mask
+            else:
+                x,y,w,h=rect
+                mask=np.zeros(labels.shape,bool)
+                window=np.s_[y:y+h,x:x+w]
+                np.equal(labels[window],index,out=mask[window])
+            cache.remember(mask,rect,area)
+            result.append(_from_bounds(mask,hw,det.score,rect,len(parts)>1))
+    return result
+
+
+def prepare_slot_batch(detections,pool):
+    """Prepare independent frames in order with a bounded label-map queue."""
+    pending=deque()
+    retained=0
+    limit=192*2**20
+    for dets in detections:
+        nbytes=sum(det.mask.size*4 for det in dets if det.label==0 and det.mask is not None)
+        while pending and (len(pending)>=4 or retained+nbytes>limit):
+            task,size=pending.popleft()
+            retained-=size
+            yield task.result() if task is not None else ([],0.)
+        if nbytes>limit:
+            # An unusually large frame uses the same ordered algorithm without
+            # being queued alongside other label maps.
+            yield _slot_components(dets)
+            continue
+        task=pool.submit(_slot_components,dets) if any(det.label==0 for det in dets) else None
+        pending.append((task,nbytes))
+        retained+=nbytes
+    for task,_ in pending:
+        yield task.result() if task is not None else ([],0.)
 
 
 def rescan_slot_mapping(previous,detected,existing,first,stop):
@@ -112,11 +220,15 @@ def rescan_slot_mapping(previous,detected,existing,first,stop):
 
 
 class SlotTracker:
-    def __init__(self,count,hw,max_gap=6):
+    def __init__(self,count,hw,max_gap=6,*,optimized=None,prepare_workers=2):
+        from kukkiri.detection_pipeline import enabled
         if type(count) is not int or not 1<=count<=32: raise ValueError('Object slots must be between 1 and 32')
         self.slots=[Track(n) for n in range(count)]; self.hw=hw; self.max_gap=max_gap
         self.dropped=0; self.estimates=set()
         self._predictions=None;self._mask_iou=mask_iou
+        self.optimized=enabled() if optimized is None else optimized
+        self.prepare_workers=prepare_workers if self.optimized else 0
+        self.timing=dict(slot_components_s=0.,slot_materialize_s=0.,slot_partition_s=0.,slot_assign_s=0.,slot_prediction_s=0.)
 
     @property
     def active(self): return [track for track in self.slots if track.seen]
@@ -126,32 +238,55 @@ class SlotTracker:
         key=(track.track_id,frame,shape)
         if cache is not None and key in cache: return cache[key]
         last=track.seen[-1]; box=track.boxes[last]
+        started=perf_counter()
         predicted=track.predict(min(frame,last+max(1,self.max_gap)))
         mask=track.masks.get(last)
         if mask is None: return predicted,None
-        if mask.shape!=shape: mask=cv2.resize(mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+        if mask.shape!=shape:
+            source=_mask_bytes(mask) if self.optimized else mask.astype(np.uint8)
+            mask=cv2.resize(source,shape[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
         dx=(predicted[0]-box[0])*shape[1]/self.hw[1]
         dy=(predicted[1]-box[1])*shape[0]/self.hw[0]
-        warped=cv2.warpAffine(mask.astype(np.uint8),np.float32([[1,0,dx],[0,1,dy]]),shape[::-1],flags=cv2.INTER_NEAREST).astype(bool)
+        if self.optimized:
+            warped=_translate_mask(mask,dx,dy)
+        else:
+            warped=cv2.warpAffine(mask.astype(np.uint8),np.float32([[1,0,dx],[0,1,dy]]),shape[::-1],
+                                  flags=cv2.INTER_NEAREST).astype(bool)
         result=predicted,warped
+        self.timing['slot_prediction_s']+=perf_counter()-started
         if cache is not None: cache[key]=result
         return result
 
     def _partition_joined(self,frame,proposals):
+        tracks=[track for track in self.active if frame-track.seen[-1]<=max(1,self.max_gap)]
+        if self.optimized and len(tracks)<2:
+            return proposals
         result=[]
         for det in proposals:
             if det.mask is None: result.append(det); continue
             seeds=[]
-            for track in self.active:
-                if frame-track.seen[-1]>max(1,self.max_gap): continue
+            for track in tracks:
                 _,mask=self.predicted(track,frame,det.mask.shape)
                 if mask is None: continue
-                inside=mask&det.mask
-                if inside.sum()>=max(1,.3*mask.sum()): seeds.append((track.track_id,inside))
+                if self.optimized:
+                    window,pixels=self._mask_iou.intersection(mask,det.mask)
+                    if pixels is None: continue
+                    area=self._mask_iou.geometry(mask)[2]
+                    if np.count_nonzero(pixels)>=max(1,.3*area):
+                        inside=np.zeros_like(det.mask,dtype=bool)
+                        inside[window]=pixels
+                        seeds.append((track.track_id,inside))
+                else:
+                    inside=mask&det.mask
+                    if inside.sum()>=max(1,.3*mask.sum()): seeds.append((track.track_id,inside))
             # Do not split one proposal when a second proposal already follows
             # one of its seeds; these can be legitimate overlapping instances.
-            if len(seeds)<2 or any(other is not det and any(mask_iou(seed,other.mask)>.2 for _,seed in seeds) for other in proposals):
+            compare=self._mask_iou if self.optimized else mask_iou
+            if len(seeds)<2 or any(other is not det and any(compare(seed,other.mask)>.2 for _,seed in seeds) for other in proposals):
                 result.append(det); continue
+            if self.optimized:
+                result.extend(self._split_within_mask(det,seeds))
+                continue
             distances=[]
             for _,seed in seeds:
                 distances.append(cv2.distanceTransform((~seed).astype(np.uint8),cv2.DIST_L2,3))
@@ -162,15 +297,58 @@ class SlotTracker:
                     part.slot_hint=slot; result.append(part)
         return result
 
-    def push(self,frame,detections):
+    def _split_within_mask(self,det,seeds):
+        mask,(x0,y0,x1,y1),_=self._mask_iou.geometry(det.mask)
+        window=np.s_[y0:y1,x0:x1]
+        chosen=np.zeros((y1-y0,x1-x0),np.uint8)
+        best=None
+        for index,(_,seed) in enumerate(seeds):
+            # Preserve the full-resolution OpenCV transform and its borders.
+            # Only the winner comparison is restricted to the proposal bounds.
+            distance=cv2.distanceTransform(_mask_bytes(~seed),cv2.DIST_L2,3)[window]
+            if best is None:
+                best=distance.copy()
+            else:
+                closer=distance<best  # np.argmin keeps the first seed on ties.
+                np.copyto(best,distance,where=closer)
+                chosen[closer]=index
+        parts=[]
+        for index,(slot,_) in enumerate(seeds):
+            pixels=mask[window] & (chosen==index)
+            x,y,w,h=cv2.boundingRect(_mask_bytes(pixels))
+            if not w or not h: continue
+            part_mask=np.zeros_like(mask)
+            part_mask[window]=pixels
+            rect=(x0+x,y0+y,w,h)
+            self._mask_iou.remember(part_mask,rect,int(np.count_nonzero(pixels)))
+            part=_from_bounds(part_mask,self.hw,det.score,rect,True)
+            part.slot_hint=slot
+            parts.append(part)
+        return parts
+
+    def push(self,frame,detections,*,prepared=None):
         from kukkiri.detection_pipeline import enabled
         self._predictions={} if enabled() else None
-        self._mask_iou=MaskIoUCache() if enabled() else mask_iou
-        try: return self._push(frame,detections)
+        self._mask_iou=MaskIoUCache() if self.optimized or enabled() else mask_iou
+        try:
+            if self.optimized:
+                components,elapsed=prepared if prepared is not None else _slot_components(detections)
+                self.timing['slot_components_s']+=elapsed
+                started=perf_counter()
+                proposals=_materialize_components(components,self.hw,self._mask_iou)
+                self.timing['slot_materialize_s']+=perf_counter()-started
+            else:
+                started=perf_counter()
+                proposals=prepare(detections,self.hw,split_components=True)
+                self.timing['slot_components_s']+=perf_counter()-started
+            return self._push(frame,proposals)
         finally: self._predictions=None;self._mask_iou=mask_iou
 
-    def _push(self,frame,detections):
-        proposals=self._partition_joined(frame,prepare(detections,self.hw,split_components=True))
+    def _push(self,frame,proposals):
+        started=perf_counter()
+        proposals=self._partition_joined(frame,proposals)
+        self.timing['slot_partition_s']+=perf_counter()-started
+        started=perf_counter()
         # Bound the assignment work before considering history. Continuations
         # are preferred over extra detections; no new slot is ever allocated.
         proposals=sorted(proposals,key=lambda d:(d.score,(d.box[2]-d.box[0])*(d.box[3]-d.box[1])),reverse=True)[:96]
@@ -204,6 +382,7 @@ class SlotTracker:
             if det.mask is not None: track.masks[frame]=det.mask
             track.score+=det.score; track.seen.append(frame)
             if getattr(det,'estimated_split',False): self.estimates.add((slot,frame))
+        self.timing['slot_assign_s']+=perf_counter()-started
         return []
 
     def finish(self):

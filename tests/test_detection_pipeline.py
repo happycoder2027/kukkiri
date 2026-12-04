@@ -206,6 +206,19 @@ def test_cpu_worker_setting_is_bounded_and_validated(monkeypatch):
     with pytest.raises(ValueError,match='integer'): pipeline.cpu_workers()
 
 
+def test_preparation_keeps_scene_counts_while_model_initializes(monkeypatch):
+    monkeypatch.setenv('KUKKIRI_DETECT_CPU_WORKERS','0')
+    predictor=SimpleNamespace(model=None,imgsz=None)
+    preparer=pipeline.ScanPreparer(SimpleNamespace(model=SimpleNamespace(predictor=predictor)))
+    frame=np.zeros((96,64,3),np.uint8)
+    try:
+        batch=preparer.prepare([frame])
+    finally:
+        preparer.close()
+    assert batch[0] is frame and batch.images is None
+    assert batch.scene_counts[0][0]==2304
+
+
 def test_decoder_continues_during_preparation_and_all_three_stages_close():
     from kukkiri.detection_scan import DecodedBatches
     ahead=threading.Event()

@@ -88,13 +88,13 @@ class ScanPreparer:
         if not frames:
             return PreparedFrames([])
         predictor = getattr(self.detector.model, 'predictor', None)
+        model = getattr(predictor, 'model', None)
+        image_size = getattr(predictor, 'imgsz', None)
         letterbox = None
-        if predictor is not None and len({frame.shape for frame in frames})==1:
+        if model is not None and image_size is not None and len({frame.shape for frame in frames})==1:
             from ultralytics.data.augment import LetterBox
-            same = len({frame.shape for frame in frames}) == 1
-            letterbox = LetterBox(predictor.imgsz, auto=same and predictor.args.rect and (
-                predictor.model.pt or (getattr(predictor.model, 'dynamic', False) and not predictor.model.imx)),
-                stride=predictor.model.stride)
+            letterbox = LetterBox(image_size, auto=predictor.args.rect and (
+                model.pt or (getattr(model, 'dynamic', False) and not model.imx)),stride=model.stride)
 
         def one(frame):
             image = np.ascontiguousarray(letterbox(image=frame)[..., ::-1].transpose(2, 0, 1)) if letterbox else None

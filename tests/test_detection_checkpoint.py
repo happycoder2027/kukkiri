@@ -73,9 +73,13 @@ def test_clear_source_cache_skips_active_journal_and_removes_idle_database_and_s
     assert not journal.path.exists() and unrelated.is_file()
 
 
-def test_fixed_slots_keep_identity_across_resume_boundary(video,tmp_path):
+def test_fixed_slots_keep_identity_across_resume_boundary(video,tmp_path,monkeypatch):
+    from functools import partial
+    from kukkiri import mask_instances
     root=tmp_path/'progress'
-    with pytest.raises(RuntimeError): masks.scan(video,Detector(fail=3),checkpoint_dir=root,object_slots=2)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(mask_instances,'SlotTracker',partial(mask_instances.SlotTracker,optimized=False))
+        with pytest.raises(RuntimeError): masks.scan(video,Detector(fail=3),checkpoint_dir=root,object_slots=2)
     actual=masks.scan(video,Detector(),checkpoint_dir=root,object_slots=2)
     expected=masks.scan(video,Detector(),object_slots=2)
     def shapes(project):
