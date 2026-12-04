@@ -235,6 +235,9 @@ and side controls, or maximize the window. Hover controls for their explanations
 strip for detailed history, source ranges and its color legend. The **?** button shows keyboard
 shortcuts. Merge controls are beside the region list. Brush and animation hints update in the tool
 and brush-size tooltips instead of adding paragraphs below the image.
+Use the wheel over the image to zoom around the pointer; hold the middle mouse button and drag to
+pan. **Reset view / 重置视图** restores fit-to-window. Zoom/pan survive frame navigation, do not edit
+masks, and leave brush diameter measured in source pixels. Preview mask buffers stay bounded at high zoom.
 
 **Custom confidence / 自定义置信度** is available in Advanced and in the mask editor's **Detection
 confidence / 检测置信度** group. Enable it and try `0.15` initially; lower values accept more uncertain

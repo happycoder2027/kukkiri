@@ -82,6 +82,60 @@ def test_compact_layout_leaves_room_for_brushing_and_has_contextual_hover_help(d
     assert editor.tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion.") in dialog.brush_size.toolTip()
 
 
+def wheel_canvas(dialog,delta,point=None):
+    from PySide6.QtCore import QPoint,QPointF,Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    canvas=dialog.canvas
+    point=point or QPointF(canvas.width()/2,canvas.height()/2)
+    event=QWheelEvent(point,QPointF(canvas.mapToGlobal(point.toPoint())),QPoint(),QPoint(0,delta),
+                      Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier,Qt.ScrollPhase.ScrollUpdate,False)
+    QApplication.sendEvent(canvas,event); QApplication.processEvents()
+
+
+def test_cursor_zoom_pan_reset_and_frame_navigation_do_not_edit_masks(dialog):
+    import copy
+    from PySide6.QtCore import QPoint,QPointF,Qt
+    from PySide6.QtTest import QTest
+    before=copy.deepcopy(dialog.project)
+    for _ in range(6): wheel_canvas(dialog,120)
+    point=QPointF(dialog.canvas.width()*.55,dialog.canvas.height()*.45)
+    anchor=dialog.canvas._normal(point)
+    wheel_canvas(dialog,120,point)
+    np.testing.assert_allclose(dialog.canvas._normal(point),anchor,atol=1e-9)
+    zoom=dialog.canvas.zoom; center=editor.QPointF(dialog.canvas.view_center)
+    start=QPoint(dialog.canvas.width()//2,dialog.canvas.height()//2)
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.MiddleButton,pos=start)
+    QTest.mouseMove(dialog.canvas,start+QPoint(40,25))
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.MiddleButton,pos=start+QPoint(40,25))
+    assert dialog.canvas.view_center!=center and dialog.canvas.stroke is None
+    dialog.timeline.setValue(1)
+    assert dialog.canvas.zoom==zoom
+    assert dialog.project==before and not dialog.dirty
+    dialog.zoom_reset.click()
+    assert dialog.canvas.zoom==1. and dialog.canvas.view_center==QPointF(.5,.5)
+    assert dialog.canvas.image_rect.width()<=dialog.canvas.width()+1e-6
+    assert dialog.canvas.image_rect.height()<=dialog.canvas.height()+1e-6
+
+
+def test_zoomed_brush_uses_source_pixels_and_overlay_memory_stays_bounded(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog.tool.setCurrentIndex(dialog.tool.findData('paint'))
+    dialog.brush_size.setValue(6)
+    for _ in range(22): wheel_canvas(dialog,120)
+    assert dialog.canvas.zoom<=32.
+    enabled,_,_,_=dialog.canvas.overlay_layers(dialog.frame.shape[:2])
+    assert max(enabled.shape)<=2048 and enabled.size<=dialog.frame.shape[0]*dialog.frame.shape[1]
+    position=dialog.canvas._screen((.5,.5)).toPoint()
+    QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,pos=position)
+    region=dialog._region()
+    assert region is not None and masks.region_at(region,0,(64,96)).mask[32,48]
+    assert dialog.brush_size.value()==6
+    dialog.zoom_reset.click()
+    assert masks.region_at(region,0,(64,96)).mask[32,48]
+
+
 def finish_tracking(dialog):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication

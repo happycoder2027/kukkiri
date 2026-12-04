@@ -40,6 +40,7 @@ class MaskCanvas(QWidget):
     painted = Signal(object)
     moved = Signal(object)
     context_requested = Signal(object)
+    zoom_changed = Signal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +52,9 @@ class MaskCanvas(QWidget):
         self.move_drag = None
         self.overlays, self.points, self.anchor, self.drag, self.draft = True, [], None, None, []
         self.image_rect = QRectF()
+        self.zoom=1.
+        self.view_center=QPointF(.5,.5)
+        self.pan_drag=None
         self.brush_size, self.stroke, self.cursor = 65, None, None
         self.preview_export=False
         self.mask_padding=0
@@ -63,7 +67,11 @@ class MaskCanvas(QWidget):
         self._export_cache=None
         if fi!=self.fi or project is not self.project or region_id!=self.region_id:
             self.cancel_move()
+        if self.frame is not None and self.frame.shape[:2]!=frame.shape[:2]:
+            self.zoom=1.; self.view_center=QPointF(.5,.5); self.zoom_changed.emit(self.zoom)
+        self.pan_drag=None
         self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
+        self._update_view()
         self.selected_ids = set(selected_ids) if selected_ids is not None else ({region_id} if region_id else set())
         self.points = []
         for r in project["regions"]:
@@ -82,6 +90,50 @@ class MaskCanvas(QWidget):
                 if points is not None:
                     self.points = np.asarray(points).tolist()
         self.update()
+
+    def _update_view(self):
+        if self.frame is None: return
+        h,w=self.frame.shape[:2]
+        scale=min(self.width()/w,self.height()/h)*self.zoom
+        width,height=w*scale,h*scale
+        def bound(center,extent,viewport):
+            return .5 if extent<=viewport else float(np.clip(center,viewport/(2*extent),1-viewport/(2*extent)))
+        self.view_center=QPointF(bound(self.view_center.x(),width,self.width()),bound(self.view_center.y(),height,self.height()))
+        self.image_rect=QRectF(self.width()/2-self.view_center.x()*width,self.height()/2-self.view_center.y()*height,width,height)
+
+    def reset_view(self):
+        self.finish_stroke()
+        self.pan_drag=None; self.zoom=1.; self.view_center=QPointF(.5,.5)
+        self._update_view(); self.zoom_changed.emit(self.zoom); self.update()
+
+    def resizeEvent(self,event):
+        self._update_view()
+        super().resizeEvent(event)
+
+    def wheelEvent(self,event):
+        if self.frame is None: event.ignore(); return
+        if self.stroke is not None or self.move_drag is not None or self.anchor is not None or self.drag is not None:
+            event.accept(); return
+        delta=event.angleDelta().y()/120 or event.pixelDelta().y()/240
+        if not delta: event.ignore(); return
+        self.interaction.emit()
+        point=event.position()
+        anchor=self._normal(point)
+        previous=self.zoom
+        self.zoom=float(np.clip(self.zoom*1.2**float(np.clip(delta,-4,4)),.25,32.))
+        if self.zoom!=previous:
+            width=self.image_rect.width()*self.zoom/previous
+            height=self.image_rect.height()*self.zoom/previous
+            self.view_center=QPointF(anchor[0]+(self.width()/2-point.x())/width,
+                                     anchor[1]+(self.height()/2-point.y())/height)
+            self._update_view(); self.zoom_changed.emit(self.zoom); self.update()
+        event.accept()
+
+    def _overlay_shape(self,hw):
+        # Zoom is a drawing transform, never a request for huge mask buffers.
+        h,w=hw
+        scale=min(self.image_rect.width()/w,self.image_rect.height()/h,1.,2048/max(h,w))
+        return max(1,round(h*scale)),max(1,round(w*scale))
 
     def _screen(self, point):
         return QPointF(self.image_rect.x() + point[0] * self.image_rect.width(),
@@ -105,8 +157,7 @@ class MaskCanvas(QWidget):
             return
         rgb = np.ascontiguousarray(self.frame[..., ::-1])
         h, w = rgb.shape[:2]
-        scale = min(self.width() / w, self.height() / h)
-        self.image_rect = QRectF((self.width() - w * scale) / 2, (self.height() - h * scale) / 2, w * scale, h * scale)
+        self._update_view()
         painter.drawImage(self.image_rect, QImage(rgb.data, w, h, rgb.strides[0], QImage.Format.Format_RGB888))
         if self.overlays or self.stroke is not None:
             enabled, excluded, overlap, outlines = self.overlay_layers((h, w))
@@ -193,7 +244,7 @@ class MaskCanvas(QWidget):
 
     def overlay_layers(self, hw):
         """One green coverage layer: overlapping masks never imply extra strength."""
-        ph, pw = max(1, round(self.image_rect.height())), max(1, round(self.image_rect.width()))
+        ph,pw=self._overlay_shape(hw)
         enabled, excluded = np.zeros((ph, pw), bool), np.zeros((ph, pw), bool)
         overlap, outlines = False, []
         for region in self.project["regions"]:
@@ -264,7 +315,7 @@ class MaskCanvas(QWidget):
         if bounds is None: return False
         erase=(np.zeros_like(base) if d.erase_mask is None else
                cv2.resize(d.erase_mask.astype(np.uint8),(gw,gh),interpolation=cv2.INTER_NEAREST).astype(bool))
-        ph,pw=max(1,round(self.image_rect.height())),max(1,round(self.image_rect.width()))
+        ph,pw=self._overlay_shape(self.frame.shape[:2])
         self.move_drag={"region_id":region["id"],"frame":self.fi,"start":point,"offset":(0,0),
                         "base":base,"erase":erase,"bounds":bounds,
                         "correction":masks.carry_correction(region,self.fi,(h,w)),
@@ -414,6 +465,12 @@ class MaskCanvas(QWidget):
             self.update()
 
     def mousePressEvent(self, event):
+        if self.frame is not None and event.button()==Qt.MouseButton.MiddleButton:
+            self.interaction.emit(); self.setFocus(Qt.FocusReason.MouseFocusReason)
+            if self.stroke is None and self.move_drag is None and self.anchor is None and self.drag is None:
+                self.pan_drag=(event.position(),QPointF(self.view_center))
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept(); return
         if self.frame is None or not self.image_rect.contains(event.position()):
             return
         self.interaction.emit()
@@ -498,6 +555,10 @@ class MaskCanvas(QWidget):
         return hits[0][1] if hits else None
 
     def mouseMoveEvent(self, event):
+        if self.pan_drag is not None:
+            start,center=self.pan_drag; delta=event.position()-start
+            self.view_center=QPointF(center.x()-delta.x()/self.image_rect.width(),center.y()-delta.y()/self.image_rect.height())
+            self._update_view(); self.update(); event.accept(); return
         self.cursor = event.position() if self.image_rect.contains(event.position()) else None
         point = self._normal(event.position())
         if self.move_drag is not None:
@@ -513,6 +574,10 @@ class MaskCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if event.button()==Qt.MouseButton.MiddleButton:
+            self.pan_drag=None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self.mode=="move" else Qt.CursorShape.ArrowCursor)
+            event.accept(); return
         if self.move_drag is not None:
             self._move_to(self._normal(event.position()))
             self.finish_move()
@@ -951,6 +1016,13 @@ class MaskReviewDialog(QDialog):
         carry_tools.addWidget(QLabel(tr("Carry mode")))
         carry_tools.addWidget(self.carry_mode)
         carry_tools.addStretch()
+        self.zoom_reset=QPushButton()
+        self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
+        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels."))
+        self.zoom_reset.clicked.connect(self.canvas.reset_view)
+        self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
+        _help_on(self.zoom_reset.toolTip(),self.editor_help)
+        carry_tools.addWidget(self.zoom_reset)
         carry_tools.addWidget(self.backward_button)
         carry_tools.addWidget(self.forward_button)
         view.addLayout(carry_tools)

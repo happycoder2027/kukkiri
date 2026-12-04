@@ -3,6 +3,11 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Reset view ({percent}%)": ("보기 초기화 ({percent}%)", "重置视图（{percent}%）", "重設檢視（{percent}%）"),
+    "Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels.": (
+        "휠: 커서 위치 확대/축소. 가운데 버튼 드래그: 화면 이동. 초기화하면 원래 창 맞춤 보기로 돌아갑니다. 브러시 크기는 원본 픽셀 기준입니다.",
+        "滚轮：以光标位置为中心缩放。按住鼠标中键拖动：平移。重置后恢复原来的适应窗口视图；画笔大小始终以源像素为单位。",
+        "滾輪：以游標位置為中心縮放。按住滑鼠中鍵拖曳：平移。重設後恢復原來的符合視窗檢視；畫筆大小始終以來源像素為單位。"),
     "C/V: decrease/increase brush diameter by 5 px.": ("C/V: 브러시 지름을 5px씩 줄이기/늘리기.", "C/V：每次减小 / 增大画笔直径 5 px。", "C/V：每次減小 / 增大畫筆直徑 5 px。"),
     "Cache folder: {folder}": ("캐시 폴더: {folder}", "缓存文件夹：{folder}", "快取資料夾：{folder}"),
     "No reusable AI clips were found in this cache folder. This run will generate them.": (
