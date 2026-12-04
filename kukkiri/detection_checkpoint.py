@@ -7,10 +7,71 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import time
 import zlib
 
 from filelock import FileLock
+
+# Raw detections/cuts retain the semantics of the last source-hash namespace.
+# Performance-only edits must not discard an interrupted scan. Bump this value
+# for changes to raw mask/box/cut semantics, not tracking or storage codecs.
+RAW_REVISION='a033e88bcafc280cd018f93c1469921b30767f408e7f2f7ffc833bac8d0d1e94'
+MAGIC=b'KDC2'
+
+
+def encode_batch(cuts,detections,histogram,*,binary=True):
+    import numpy as np
+    from kukkiri.mask_review import pack_mask
+    # Avoid exceeding the replay expansion bound for unusually dense batches.
+    size=sum((d.mask.size+7)//8 for frame in detections for d in frame if d.label in (0,2) and d.mask is not None)
+    binary=binary and size<=64*2**20
+    parts=[];frames=[]
+    for frame in detections:
+        items=[]
+        for d in frame:
+            if d.label not in (0,2): continue
+            mask=None
+            if d.mask is not None:
+                if binary:
+                    packed=np.packbits(np.asarray(d.mask,bool)).tobytes();parts.append(packed)
+                    mask={'shape':list(d.mask.shape),'bytes':len(packed)}
+                else: mask=pack_mask(d.mask)
+            items.append(dict(box=list(map(int,d.box)),score=float(d.score),label=int(d.label),mask=mask))
+        frames.append(items)
+    data=dict(cuts=cuts,histogram=histogram.detach().cpu().tolist(),detections=frames)
+    header=json.dumps(data,separators=(',',':'),allow_nan=False).encode()
+    raw=MAGIC+struct.pack('<I',len(header))+header+b''.join(parts) if binary else header
+    return zlib.compress(raw,1)
+
+
+def decode_batch(raw):
+    import numpy as np
+    from kukkiri.mask_review import unpack_mask,_mask_dimensions
+    from kukkiri.detector import Detection
+    binary=raw.startswith(MAGIC)
+    if binary:
+        if len(raw)<8: raise ValueError('Invalid detection header')
+        length=struct.unpack('<I',raw[4:8])[0]
+        if length>len(raw)-8: raise ValueError('Invalid detection header length')
+        data=json.loads(raw[8:8+length]);cursor=8+length
+    else: data=json.loads(raw)
+    frames=[]
+    for frame in data['detections']:
+        items=[]
+        for item in frame:
+            value=item['mask'];mask=None
+            if value is not None:
+                if binary:
+                    h,w=_mask_dimensions(value);size=(h*w+7)//8
+                    if value['bytes']!=size or cursor+size>len(raw): raise ValueError('Invalid mask block')
+                    mask=np.unpackbits(np.frombuffer(raw,np.uint8,count=size,offset=cursor),count=h*w).reshape(h,w).astype(bool)
+                    cursor+=size
+                else: mask=unpack_mask(value)
+            items.append(Detection(tuple(item['box']),float(item['score']),int(item['label']),mask))
+        frames.append(items)
+    if binary and cursor!=len(raw): raise ValueError('Trailing detection mask data')
+    return data,frames
 
 
 def default_dir(source):
@@ -22,13 +83,10 @@ class Journal:
     def __init__(self,root,project,detector,first,stop,*,gap,threshold,separate_instances,object_slots,restart=False,decoder='opencv'):
         weights=Path(detector.weights)
         stamp=weights.stat() if weights.is_file() else None
-        code=hashlib.sha256()
-        for name in ('mask_review.py','tracker.py','mask_instances.py','detector_backends.py','detection_checkpoint.py','detection_scan.py','remaster.py'):
-            code.update(Path(__file__).with_name(name).read_bytes())
         namespace=dict(schema=1,source=project['source'],width=project['width'],height=project['height'],fps=project['fps'],
             first=first,stop=stop,backend=getattr(detector,'backend','rfdetr'),weights=str(weights.resolve()),
             stamp=[stamp.st_size,stamp.st_mtime_ns] if stamp else None,sha256=getattr(detector,'checkpoint_hash',None),
-            gap=gap,threshold=threshold,separate_instances=separate_instances,object_slots=object_slots,decoder=decoder,code=code.hexdigest())
+            gap=gap,threshold=threshold,separate_instances=separate_instances,object_slots=object_slots,decoder=decoder,code=RAW_REVISION)
         namespace.update(device=str(getattr(detector,'device','cpu')),batch=getattr(detector,'review_batch_size',4),trt=getattr(detector,'trt',False))
         key=hashlib.sha256(json.dumps(namespace,sort_keys=True,separators=(',',':')).encode()).hexdigest()
         root=Path(root).absolute()
@@ -39,7 +97,12 @@ class Journal:
         self.lock=FileLock(str(self.path)+'.lock',timeout=2);self.lock.acquire()
         self.connection=None
         try:
-            self.connection=sqlite3.connect(str(self.path))
+            # The scan coordinator transfers sole ownership to one ordered CPU
+            # worker after replay, joins it, then closes here. No parallel SQL.
+            self.connection=sqlite3.connect(str(self.path),check_same_thread=False)
+            from kukkiri.detection_pipeline import enabled
+            self.binary=enabled()
+            self.connection.execute('PRAGMA journal_mode='+('WAL' if self.binary else 'DELETE'))
             self.connection.execute('PRAGMA synchronous=FULL')
             self.connection.execute('CREATE TABLE IF NOT EXISTS chunks (first INTEGER PRIMARY KEY, stop INTEGER NOT NULL, payload BLOB NOT NULL)')
             self.connection.execute('CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
@@ -50,31 +113,23 @@ class Journal:
             self.close();raise
 
     def replay(self):
-        from kukkiri.mask_review import unpack_mask
-        from kukkiri.detector import Detection
         cursor=self.first
         for first,stop,payload in self.connection.execute('SELECT first,stop,payload FROM chunks ORDER BY first'):
             try:
                 if first!=cursor or not first<stop<=self.stop: raise ValueError('Noncontiguous detection checkpoint')
                 dec=zlib.decompressobj();raw=dec.decompress(payload,128*2**20+1)
                 if len(raw)>128*2**20 or not dec.eof or dec.unused_data: raise ValueError('Invalid detection checkpoint size')
-                data=json.loads(raw)
+                data,detections=decode_batch(raw)
                 if len(data['cuts'])!=stop-first or len(data['detections'])!=stop-first or len(data['histogram'])!=512:
                     raise ValueError('Invalid detection checkpoint batch')
-                detections=[[Detection(tuple(d['box']),float(d['score']),int(d['label']),unpack_mask(d['mask']))
-                             for d in frame] for frame in data['detections']]
-            except (ValueError,KeyError,TypeError,zlib.error):
+            except (ValueError,KeyError,TypeError,struct.error,zlib.error):
                 logging.getLogger(__name__).warning('Ignoring incomplete detection checkpoint tail at source frame %s',cursor)
                 self.connection.execute('DELETE FROM chunks WHERE first>=?',(cursor,));self.connection.commit();break
             yield first,stop,data['cuts'],detections,data['histogram']
             cursor=stop
 
     def append(self,first,cuts,detections,histogram):
-        from kukkiri.mask_review import pack_mask
-        data={'cuts':cuts,'histogram':histogram.detach().cpu().tolist(),
-              'detections':[[{'box':list(map(int,d.box)),'score':float(d.score),'label':int(d.label),'mask':pack_mask(d.mask)}
-                             for d in frame if d.label in (0,2)] for frame in detections]}
-        payload=zlib.compress(json.dumps(data,separators=(',',':'),allow_nan=False).encode(),1)
+        payload=encode_batch(cuts,detections,histogram,binary=self.binary)
         with self.connection:
             self.connection.execute('INSERT OR REPLACE INTO chunks VALUES (?,?,?)',(first,first+len(detections),payload))
             self.connection.execute("INSERT OR REPLACE INTO metadata VALUES ('complete','0')")

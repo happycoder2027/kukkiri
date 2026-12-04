@@ -544,7 +544,11 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
     batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else getattr(detector,"review_batch_size",4)
     from kukkiri.detection_scan import DecodedBatches
-    reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0')
+    try: preparer=detector.scan_preparer() if hasattr(detector,'scan_preparer') else None
+    except BaseException:
+        cap.release();raise
+    reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0',
+                          prepare=preparer.prepare if preparer is not None else None)
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
     encoded = {}
@@ -555,8 +559,16 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             journal=Journal(checkpoint_dir,project,detector,first,stop,gap=gap,threshold=threshold,
                             separate_instances=separate_instances,object_slots=object_slots,restart=not resume,decoder=decoder)
         except Exception:
-            cap.release();raise
+            cap.release()
+            if preparer is not None: preparer.close()
+            raise
     timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.)
+    coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
+    if preparer is not None:
+        from concurrent.futures import ThreadPoolExecutor
+        coordinator=ThreadPoolExecutor(1,thread_name_prefix='detection-results')
+        mask_encoder=ThreadPoolExecutor(2,thread_name_prefix='detection-mask-encode')
+    timings['mask_encode_s']=0.
     # TensorRT's default stream adds implicit synchronizations. Reuse one
     # non-default stream; detection returns CPU results before leaving it.
     inference_stream = device.cuda_stream() if getattr(detector, "trt", False) else nullcontext()
@@ -585,9 +597,12 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                    max(0., min(1., b[2] / project["width"])), max(0., min(1., b[3] / project["height"]))]
             if box[0] < box[2] and box[1] < box[3]:
                 previous = r["samples"].get(str(f), {})
-                r["samples"][str(f)] = {"box": box, "mask": pack_mask(mask),
-                                         "score": previous.get("score", r["latest_score"]),
-                                         "interpolated": f not in track.seen}
+                sample={"box":box,"mask":None,"score":previous.get("score",r["latest_score"]),
+                        "interpolated":f not in track.seen}
+                if mask_encoder is not None:
+                    pending_masks.append((sample,mask_encoder.submit(encode_mask,mask)))
+                else: sample['mask']=pack_mask(mask)
+                r["samples"][str(f)] = sample
                 if object_slots and (track.track_id,f) in tracker.estimates:
                     r['samples'][str(f)]['estimated_split']=True
                 cache[f] = (b, mask)
@@ -611,11 +626,38 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 encoded[track.track_id]={f:value for f,value in encoded.get(track.track_id,{}).items() if f>=keep}
             fi+=1
 
+    def consume(first,cuts,detections,histogram):
+        if first!=fi: raise ValueError('Detection result queue is out of order')
+        if journal is not None:
+            saved=time.perf_counter();journal.append(first,cuts,detections,histogram)
+            timings['checkpoint_s']+=time.perf_counter()-saved
+        started=time.perf_counter()
+        accept(cuts,detections)
+        flush_masks()
+        timings['tracking_s']+=time.perf_counter()-started
+        # Report only durable batches. Worker errors are rethrown on the main
+        # scan thread before successful completion can be emitted.
+        if progress: progress(fi-first_frame,stop-first_frame)
+
+    def encode_mask(mask):
+        started=time.perf_counter()
+        return pack_mask(mask),time.perf_counter()-started
+
+    def flush_masks():
+        # A batch is never published with placeholders. Only this coordinator
+        # writes the project; encoding workers receive immutable mask arrays.
+        for sample,future in pending_masks:
+            sample['mask'],elapsed=future.result()
+            timings['mask_encode_s']+=elapsed
+        pending_masks.clear()
+
+    first_frame=first
     try:
         if journal is not None:
             started=time.perf_counter()
             for a,b,cuts,detections,histogram in journal.replay():
                 accept(cuts,detections)
+                flush_masks()
                 prev=torch.tensor(histogram,dtype=torch.float32)
                 timings['checkpoint_frames']+=b-a
                 if on_resume: on_resume(b-a)
@@ -625,7 +667,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             if fi!=first: cap.set(cv2.CAP_PROP_POS_FRAMES,fi)
             reader.frame=fi;reader.start()
         else: reader.frame=fi
+        produced=fi
         for batch in reader:
+            if pending is not None and pending.done(): pending.result();pending=None
             with inference_stream:
                 started = time.perf_counter()
                 # Reuse the exact uploaded source pixels for scene histograms
@@ -633,8 +677,12 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 # the CPU, then uploading the same frames separately.
                 if gpu_preprocess:
                     batch = [torch.from_numpy(f).to("cuda") for f in batch]
+                counts=getattr(batch,'scene_counts',None)
                 cut_batch=[f if isinstance(f,torch.Tensor) else torch.from_numpy(f) for f in batch]
-                if (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
+                if counts is not None:
+                    from kukkiri.detection_pipeline import cut_flags
+                    cuts,prev=cut_flags(counts,prev,detector.device)
+                elif (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
                         and torch.cuda.is_available()):
                     try:
                         cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev.to(detector.device) if prev is not None else None,.3)
@@ -653,22 +701,34 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             if not timings["batches"]:
                 timings["first_batch_s"] = elapsed
             timings["batches"] += 1
-            if journal is not None:
-                saved=time.perf_counter();journal.append(fi,cuts,detections,prev)
-                timings['checkpoint_s']+=time.perf_counter()-saved
-            started = time.perf_counter()
-            accept(cuts,detections)
-            timings["tracking_s"] += time.perf_counter() - started
-            if progress:
-                progress(fi - first, stop - first)
+            if coordinator is not None:
+                if pending is not None: pending.result()
+                # Copy just the small histogram before handing off CPU work;
+                # the background worker never initializes or synchronizes CUDA.
+                pending=coordinator.submit(consume,produced,cuts,detections,prev.detach().cpu())
+            else: consume(produced,cuts,detections,prev)
+            produced+=len(batch)
+        if pending is not None: pending.result();pending=None
         for track in tracker.finish():
             collect(track)
+        flush_masks()
         if journal is not None and fi==stop: journal.finish()
     finally:
-        reader.close()
-        if journal is not None: journal.close()
+        try:
+            if coordinator is not None: coordinator.shutdown(wait=True,cancel_futures=True)
+        finally:
+            try: reader.close()
+            finally:
+                try:
+                    if mask_encoder is not None: mask_encoder.shutdown(wait=True,cancel_futures=True)
+                finally:
+                    if preparer is not None: preparer.close()
+                    if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
     timings['decode_wait_s']=reader.wait_s
+    timings['prepare_s']=reader.prepare_s
+    timings['cpu_workers']=preparer.workers if preparer is not None else 0
+    timings['background_results']=coordinator is not None
     timings['frames']=fi-first
     finalize_started=time.perf_counter()
     if fi==first:

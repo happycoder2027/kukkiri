@@ -50,6 +50,29 @@ def mask_iou(a,b):
     return float(np.logical_and(a,b).sum()/max(1,np.logical_or(a,b).sum()))
 
 
+class MaskIoUCache:
+    """A single assignment step owns these immutable masks and cached areas."""
+    def __init__(self): self.items={}
+
+    def geometry(self,mask):
+        key=id(mask)
+        if key not in self.items:
+            binary=np.ascontiguousarray(mask,dtype=bool)
+            x,y,w,h=cv2.boundingRect(binary.view(np.uint8))
+            self.items[key]=(mask,binary,(x,y,x+w,y+h),int(np.count_nonzero(binary)))
+        return self.items[key][1:]
+
+    def __call__(self,a,b):
+        if a is None or b is None: return 0.
+        if a.shape!=b.shape: return mask_iou(a,b)
+        a,ba,aa=self.geometry(a);b,bb,ab=self.geometry(b)
+        x0,y0=max(ba[0],bb[0]),max(ba[1],bb[1])
+        x1,y1=min(ba[2],bb[2]),min(ba[3],bb[3])
+        if x0>=x1 or y0>=y1: return 0.
+        intersection=int(np.count_nonzero(np.logical_and(a[y0:y1,x0:x1],b[y0:y1,x0:x1])))
+        return float(intersection/max(1,aa+ab-intersection))
+
+
 def rescan_slot_mapping(previous,detected,existing,first,stop):
     """Align a local rescan's initial left/right order to saved slot identities.
 
@@ -93,11 +116,15 @@ class SlotTracker:
         if type(count) is not int or not 1<=count<=32: raise ValueError('Object slots must be between 1 and 32')
         self.slots=[Track(n) for n in range(count)]; self.hw=hw; self.max_gap=max_gap
         self.dropped=0; self.estimates=set()
+        self._predictions=None;self._mask_iou=mask_iou
 
     @property
     def active(self): return [track for track in self.slots if track.seen]
 
     def predicted(self,track,frame,shape):
+        cache=getattr(self,'_predictions',None)
+        key=(track.track_id,frame,shape)
+        if cache is not None and key in cache: return cache[key]
         last=track.seen[-1]; box=track.boxes[last]
         predicted=track.predict(min(frame,last+max(1,self.max_gap)))
         mask=track.masks.get(last)
@@ -106,7 +133,9 @@ class SlotTracker:
         dx=(predicted[0]-box[0])*shape[1]/self.hw[1]
         dy=(predicted[1]-box[1])*shape[0]/self.hw[0]
         warped=cv2.warpAffine(mask.astype(np.uint8),np.float32([[1,0,dx],[0,1,dy]]),shape[::-1],flags=cv2.INTER_NEAREST).astype(bool)
-        return predicted,warped
+        result=predicted,warped
+        if cache is not None: cache[key]=result
+        return result
 
     def _partition_joined(self,frame,proposals):
         result=[]
@@ -134,6 +163,13 @@ class SlotTracker:
         return result
 
     def push(self,frame,detections):
+        from kukkiri.detection_pipeline import enabled
+        self._predictions={} if enabled() else None
+        self._mask_iou=MaskIoUCache() if enabled() else mask_iou
+        try: return self._push(frame,detections)
+        finally: self._predictions=None;self._mask_iou=mask_iou
+
+    def _push(self,frame,detections):
         proposals=self._partition_joined(frame,prepare(detections,self.hw,split_components=True))
         # Bound the assignment work before considering history. Continuations
         # are preferred over extra detections; no new slot is ever allocated.
@@ -144,7 +180,7 @@ class SlotTracker:
                 predicted,mask=self.predicted(track,frame,det.mask.shape if det.mask is not None else (64,64))
                 dx=((predicted[0]+predicted[2])-(det.box[0]+det.box[2]))/(2*self.hw[1])
                 dy=((predicted[1]+predicted[3])-(det.box[1]+det.box[3]))/(2*self.hw[0])
-                score=.65*mask_iou(mask,det.mask)+.3*iou(predicted,det.box)+.05*math.exp(-8*(dx*dx+dy*dy))
+                score=.65*self._mask_iou(mask,det.mask)+.3*iou(predicted,det.box)+.05*math.exp(-8*(dx*dx+dy*dy))
                 if getattr(det,'slot_hint',None)==track.track_id: score+=2
                 pairs.append((score,track.track_id,index))
         assignments=[]

@@ -26,12 +26,17 @@ def _interpolate_mask(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
     Union them after warping so a changing silhouette does not lose coverage.
     Masks use the detector's grid, which can differ from the video resolution.
     """
+    from kukkiri.detection_pipeline import enabled
+    fast=enabled()
     bounds = []
     for m in (a, b):
-        ys, xs = np.nonzero(m)
-        if not len(xs):
+        if fast: x,y,w,h=cv2.boundingRect(np.ascontiguousarray(m,dtype=bool).view(np.uint8))
+        else:
+            ys,xs=np.nonzero(m)
+            x,y,w,h=(int(xs.min()),int(ys.min()),int(xs.max()-xs.min()+1),int(ys.max()-ys.min()+1)) if len(xs) else (0,0,0,0)
+        if not w or not h:
             return a if t < 0.5 else b
-        bounds.append(np.array([xs.min(), ys.min(), xs.max() + 1, ys.max() + 1], float))
+        bounds.append(np.array([x,y,x+w,y+h],float))
     target = bounds[0] * (1 - t) + bounds[1] * t
     out = np.zeros_like(a, dtype=bool)
     for m, box in zip((a, b), bounds):
@@ -39,8 +44,9 @@ def _interpolate_mask(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
         # Grid coordinates describe cell edges; OpenCV transforms cell centres.
         dx, dy = target[:2] - box[:2] * (sx, sy) + (np.array([sx, sy]) - 1) / 2
         matrix = np.array([[sx, 0, dx], [0, sy, dy]], np.float32)
-        out |= cv2.warpAffine(m.astype(np.uint8), matrix, (a.shape[1], a.shape[0]),
-                              flags=cv2.INTER_NEAREST).astype(bool)
+        source=np.ascontiguousarray(m).view(np.uint8) if fast and m.dtype==bool else m.astype(np.uint8)
+        warped=cv2.warpAffine(source,matrix,(a.shape[1],a.shape[0]),flags=cv2.INTER_NEAREST)
+        out |= warped.view(bool) if fast and m.dtype==bool else warped.astype(bool)
     return out
 
 
@@ -227,6 +233,13 @@ class GappedTracker:
         self.separate_instances=separate_instances
 
     def push(self, fi: int, dets: list[Detection]) -> list[Track]:
+        from kukkiri.detection_pipeline import enabled
+        from kukkiri.mask_instances import MaskIoUCache
+        self._mask_iou=MaskIoUCache() if self.separate_instances and enabled() else None
+        try: return self._push(fi,dets)
+        finally: self._mask_iou=None
+
+    def _push(self, fi: int, dets: list[Detection]) -> list[Track]:
         regions = (list(dets) if self.separate_instances else
                    merge_regions(_drop_spanning(list(dets), [tr.boxes[tr.seen[-1]] for tr in self.active], self.iou_threshold)))
         used_t, used_r = set(), set()
@@ -273,7 +286,8 @@ class GappedTracker:
     def _match(self,track,det,box):
         if self.separate_instances and det.mask is not None:
             from kukkiri.mask_instances import mask_iou
-            return .7*mask_iou(track.masks.get(track.seen[-1]),det.mask)+.3*iou(box,det.box)
+            compare=getattr(self,'_mask_iou',None) or mask_iou
+            return .7*compare(track.masks.get(track.seen[-1]),det.mask)+.3*iou(box,det.box)
         return iou(box,det.box)
 
     @staticmethod

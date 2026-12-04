@@ -1,0 +1,200 @@
+"""Generated arrays and tiny geometric clips; no CUDA or personal media."""
+from types import SimpleNamespace
+import threading
+import zlib
+
+import cv2
+import numpy as np
+import pytest
+import torch
+
+from kukkiri import detection_pipeline as pipeline, detection_checkpoint as checkpoint, mask_review as masks
+from kukkiri.detector import Detection
+from kukkiri.mask_instances import MaskIoUCache, mask_iou
+from kukkiri.remaster import _cut_flags
+
+
+@pytest.mark.parametrize('shape',[(24,30),(37,65),(64,96),(109,191),(1080,1920),(1080,1080)])
+def test_integral_scene_bins_match_adaptive_area_including_nondivisible_sizes(shape):
+    rng=np.random.default_rng(27)
+    frames=[rng.integers(0,256,(*shape,3),np.uint8)]
+    frames.extend(np.full((*shape,3),value,np.uint8) for value in (0,31,32,63,64,127,128,255))
+    old_cuts,old_hist=_cut_flags([torch.from_numpy(frame) for frame in frames],None,.3)
+    cuts,hist=pipeline.cut_flags([pipeline.scene_counts(frame) for frame in frames],None,'cpu')
+    assert cuts==old_cuts
+    assert torch.equal(hist,old_hist)
+    for frame in frames:
+        expected=_cut_flags([torch.from_numpy(frame)],None,.3)[1]
+        actual=pipeline.cut_flags([pipeline.scene_counts(frame)],None,'cpu')[1]
+        assert torch.equal(actual,expected)
+
+
+def test_roi_iou_is_exact_for_holes_empty_masks_noncontiguous_arrays_and_resize():
+    rng=np.random.default_rng(31)
+    values=[rng.random((48,64))>.8,np.zeros((48,64),bool),np.ones((48,64),bool)]
+    sparse=np.zeros((48,64),bool);sparse[10:17,9:13]=True
+    values.extend([sparse,sparse[::-1],np.ones((23,19),bool),None])
+    compare=MaskIoUCache()
+    for a in values:
+        for b in values:
+            assert compare(a,b)==mask_iou(a,b)
+
+
+def test_binary_and_legacy_journal_roundtrip_identical_pixels_and_optional_masks():
+    mask=np.zeros((37,65),bool);mask[3:19,7:33]=True;mask[6:11,9:13]=False
+    detections=[[Detection((7,3,33,19),.8125,0,mask),Detection((1,2,3,4),.9,2,None)],[]]
+    histogram=torch.arange(512,dtype=torch.float32)/512
+    for binary in (True,False):
+        payload=checkpoint.encode_batch([False,True],detections,histogram,binary=binary)
+        raw=zlib.decompress(payload)
+        data,actual=checkpoint.decode_batch(raw)
+        assert data['cuts']==[False,True] and data['histogram']==histogram.tolist()
+        assert actual[1]==[] and actual[0][1].mask is None
+        assert actual[0][0].box==(7,3,33,19) and actual[0][0].score==.8125
+        assert np.array_equal(actual[0][0].mask,mask)
+        if binary:
+            with pytest.raises(ValueError): checkpoint.decode_batch(raw[:-1])
+            with pytest.raises(ValueError): checkpoint.decode_batch(raw+b'extra')
+
+
+def generated_video(tmp_path):
+    path=tmp_path/'generated-pipeline.mp4'
+    writer=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'mp4v'),6,(96,64))
+    assert writer.isOpened()
+    for frame in range(12): writer.write(np.full((64,96,3),32 if frame<6 else 224,np.uint8))
+    writer.release()
+    return path
+
+
+class Detector:
+    weights='generated-detector';review_batch_size=2;device='cpu'
+    def __init__(self,*,background=False,fail=None):
+        self.background=background;self.fail=fail;self.calls=0;self.frames=0;self.closed=False
+    def scan_preparer(self):
+        if not self.background: return None
+        return SimpleNamespace(workers=2,prepare=lambda frames:pipeline.PreparedFrames(
+            frames,scene_counts=[pipeline.scene_counts(frame) for frame in frames]),
+            close=lambda:setattr(self,'closed',True))
+    def detect_frames(self,frames,**kwargs):
+        self.calls+=1
+        if self.calls==self.fail: raise RuntimeError('generated inference failure')
+        self.frames+=len(frames)
+        mask=np.zeros((64,96),bool);mask[10:30,20:40]=True
+        return [[Detection((20,10,40,30),.9,0,mask)] for _ in frames]
+
+
+def test_background_scan_replays_legacy_progress_and_keeps_same_scene_cuts(tmp_path,monkeypatch):
+    video=generated_video(tmp_path);root=tmp_path/'progress'
+    monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','0')
+    with pytest.raises(RuntimeError,match='inference'):
+        masks.scan(video,Detector(fail=4),checkpoint_dir=root)
+    monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','1')
+    detector=Detector(background=True);reused=[]
+    actual=masks.scan(video,detector,checkpoint_dir=root,on_resume=reused.append)
+    reference=masks.scan(video,Detector())
+    assert actual==reference and actual['cuts']==[6]
+    assert reused==[2,2,2] and detector.frames==6 and detector.closed
+    assert len(list(root.glob('*.sqlite3')))==1
+    assert detector.last_scan_timing['background_results']
+
+
+def test_background_consumer_overlaps_next_detection_but_progress_is_committed(tmp_path):
+    video=generated_video(tmp_path);root=tmp_path/'progress'
+    detected_next=threading.Event();observed=[]
+    class Concurrent(Detector):
+        def detect_frames(self,*a,**kw):
+            result=super().detect_frames(*a,**kw)
+            if self.calls==2: detected_next.set()
+            return result
+    detector=Concurrent(background=True)
+    def progress(done,total):
+        if done==2:
+            assert detected_next.wait(2),'Next inference did not overlap the CPU consumer'
+            import sqlite3
+            with sqlite3.connect(str(next(root.glob('*.sqlite3')))) as db:
+                assert db.execute('SELECT max(stop) FROM chunks').fetchone()[0]>=done
+        observed.append(done)
+    actual=masks.scan(video,detector,checkpoint_dir=root,progress=progress)
+    assert observed==[2,4,6,8,10,12] and actual['scan_status']['complete'] and detector.closed
+
+
+def test_background_callback_failure_propagates_and_retains_resumable_prefix(tmp_path):
+    video=generated_video(tmp_path);root=tmp_path/'progress';detector=Detector(background=True)
+    def fail(done,total): raise RuntimeError('generated callback failure')
+    with pytest.raises(RuntimeError,match='callback'):
+        masks.scan(video,detector,checkpoint_dir=root,progress=fail)
+    assert detector.closed
+    resumed=Detector(background=True)
+    actual=masks.scan(video,resumed,checkpoint_dir=root)
+    assert actual==masks.scan(video,Detector()) and resumed.frames==10
+
+
+def test_parallel_mask_encoder_failure_cannot_report_success(tmp_path,monkeypatch):
+    video=generated_video(tmp_path);detector=Detector(background=True)
+    def fail(mask): raise RuntimeError('generated mask encoder failure')
+    monkeypatch.setattr(masks,'pack_mask',fail)
+    with pytest.raises(RuntimeError,match='mask encoder'):
+        masks.scan(video,detector,checkpoint_dir=tmp_path/'progress')
+    assert detector.closed
+
+
+def test_interpolation_keeps_exact_pixels_for_moving_holes_and_empty_endpoints(monkeypatch):
+    from kukkiri.tracker import _interpolate_mask
+    a=np.zeros((83,127),bool);a[3:46,4:39]=True;a[7:16,9:22]=False
+    b=np.zeros_like(a);b[18:69,41:113]=True;b[27:40,57:71]=False
+    for left,right in ((a,b),(a[::-1],b),(np.zeros_like(a),b)):
+        for time in (.1,.25,.5,.9):
+            monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','0');expected=_interpolate_mask(left,right,time)
+            monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','1');actual=_interpolate_mask(left,right,time)
+            assert np.array_equal(actual,expected)
+
+
+def test_cpu_worker_setting_is_bounded_and_validated(monkeypatch):
+    for value,expected in [('0',0),('2',2),('8',8),('99',8)]:
+        monkeypatch.setenv('KUKKIRI_DETECT_CPU_WORKERS',value)
+        assert pipeline.cpu_workers()==expected
+    monkeypatch.setenv('KUKKIRI_DETECT_CPU_WORKERS','bad')
+    with pytest.raises(ValueError,match='integer'): pipeline.cpu_workers()
+
+
+def test_decoder_continues_during_preparation_and_all_three_stages_close():
+    from kukkiri.detection_scan import DecodedBatches
+    ahead=threading.Event()
+    class Capture:
+        count=0;closed=False
+        def read(self):
+            self.count+=1
+            if self.count==3: ahead.set()
+            return True,np.full((4,4,3),self.count,np.uint8)
+        def release(self): self.closed=True
+    cap=Capture()
+    def prepare(frames):
+        if int(frames[0][0,0,0])==1: assert ahead.wait(2)
+        return pipeline.PreparedFrames(frames)
+    with DecodedBatches(cap,0,8,2,prepare=prepare) as reader:
+        result=[int(frame[0,0,0]) for batch in reader for frame in batch]
+    assert result==list(range(1,9)) and cap.closed
+    assert reader.pool._shutdown and reader.prepare_pool._shutdown
+
+
+@pytest.mark.parametrize('first,stop',[(0,18),(1,5),(7,13),(17,18)])
+def test_native_decoder_matches_external_strict_decoder_for_generated_h264_bframes(tmp_path,monkeypatch,first,stop):
+    import subprocess
+    from kukkiri.tools import tool
+    from kukkiri.detection_scan import FFmpegCapture
+    source=tmp_path/'generated-color-h264.mp4'
+    subprocess.run([tool('ffmpeg'),'-nostdin','-hide_banner','-loglevel','error',
+        '-f','lavfi','-i','testsrc2=size=96x64:rate=6','-frames:v','18',
+        '-c:v','libx264','-g','6','-bf','3','-pix_fmt','yuv420p',str(source)],check=True)
+    project=masks.inspect_source(source)
+    outputs=[]
+    for native in ('0','1'):
+        monkeypatch.setenv('KUKKIRI_DETECT_NATIVE_DECODE',native)
+        cap=FFmpegCapture(source,project,first,stop)
+        frames=[]
+        try:
+            for _ in range(stop-first):
+                ok,frame=cap.read();assert ok;frames.append(frame)
+        finally: cap.release()
+        outputs.append(frames)
+    assert all(np.array_equal(a,b) for a,b in zip(*outputs))

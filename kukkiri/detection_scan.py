@@ -14,19 +14,103 @@ class NoDetectionFrames(ValueError): pass
 class DecodeFailure(RuntimeError): pass
 
 
+class NativeCapture:
+    """Strict libav decoding in process; avoids an HD rawvideo pipe and copy.
+
+    PyAV is already required by the muxer. Corrupt frames and decoder errors
+    fail the scan rather than silently treating unread frames as empty masks.
+    """
+    def __init__(self,source,project,first,stop):
+        import av
+        from fractions import Fraction
+        self.av=av;self.source=source;self.project=project;self.first=first;self.stop=stop;self.frame=first
+        self.container=None
+        self.reformatter=av.video.reformatter.VideoReformatter()
+        self.color_thread_option=True
+        try:
+            self.container=av.open(str(source),options={'err_detect':'explode'})
+            stream=self.container.streams.video[0]
+            stream.codec_context.options={'err_detect':'explode'}
+            stream.codec_context.thread_count=2
+            stream.codec_context.thread_type='FRAME'
+            self.base=(stream.start_time or 0)*stream.time_base
+            self.target=Fraction(first,1)/Fraction(project['fps']).limit_denominator(1000000) if first else None
+            self.skip=0
+            if first:
+                try:
+                    stamp=int((self.base+self.target)/stream.time_base)
+                    self.container.seek(stamp,stream=stream,backward=True,any_frame=False)
+                except (av.error.FFmpegError,ValueError):
+                    self.container.close()
+                    self.container=av.open(str(source),options={'err_detect':'explode'})
+                    stream=self.container.streams.video[0]
+                    stream.codec_context.options={'err_detect':'explode'}
+                    stream.codec_context.thread_count=2;stream.codec_context.thread_type='FRAME'
+                    self.skip=first;self.target=None
+            self.iterator=iter(self.container.decode(stream))
+        except BaseException:
+            self.release();raise
+
+    def read(self):
+        if self.frame>=self.stop: return False,None
+        try:
+            while True:
+                image=next(self.iterator)
+                if image.is_corrupt: raise ValueError('Decoder returned a corrupt frame')
+                if self.skip: self.skip-=1;continue
+                if self.target is not None and image.pts is None:
+                    # A timestamp-less seek cannot establish source-frame
+                    # identity. Restart and count rather than guess an index.
+                    self.container.close()
+                    self.container=self.av.open(str(self.source),options={'err_detect':'explode'})
+                    stream=self.container.streams.video[0]
+                    stream.codec_context.options={'err_detect':'explode'}
+                    stream.codec_context.thread_count=2;stream.codec_context.thread_type='FRAME'
+                    self.iterator=iter(self.container.decode(stream));self.skip=self.first;self.target=None
+                    continue
+                if self.target is not None and image.pts is not None:
+                    if image.pts*image.time_base-self.base+self.av.time_base**-1<self.target: continue
+                self.target=None
+                if self.color_thread_option:
+                    try: converted=self.reformatter.reformat(image,format='bgr24',threads=1)
+                    except TypeError:  # PyAV 14–17 do not expose scaling threads.
+                        self.color_thread_option=False
+                        converted=self.reformatter.reformat(image,format='bgr24')
+                else: converted=self.reformatter.reformat(image,format='bgr24')
+                result=converted.to_ndarray()
+                if result.shape!=(self.project['height'],self.project['width'],3):
+                    raise ValueError('Decoded frame dimensions changed')
+                self.frame+=1
+                return True,result
+        except StopIteration: return False,None
+        except (self.av.error.FFmpegError,ValueError) as error:
+            raise DecodeFailure(f'Video decoder failed at source frame {self.frame}; completed batches are retained.\n{error}') from error
+
+    def release(self):
+        if self.container is not None: self.container.close();self.container=None
+
+
 class FFmpegCapture:
     """Strict software decoding with accurate seeking and captured diagnostics."""
     def __init__(self,source,project,first,stop):
         self.source=source;self.project=project;self.first=first;self.stop=stop;self.frame=first
-        self.process=None;self.errors=None
+        self.process=None;self.errors=None;self.native=None
 
     def set(self,prop,value):
-        if self.process is not None: raise RuntimeError('Cannot seek an active detection decoder')
+        if self.process is not None or self.native is not None: raise RuntimeError('Cannot seek an active detection decoder')
         self.first=self.frame=int(value)
 
     def _start(self):
-        import subprocess,tempfile
+        import subprocess,tempfile,os
         from kukkiri.tools import tool
+        from kukkiri.detection_pipeline import enabled
+        if enabled() and os.environ.get('KUKKIRI_DETECT_NATIVE_DECODE','1')!='0':
+            try:
+                self.native=NativeCapture(self.source,self.project,self.first,self.stop)
+                return
+            except ImportError: pass  # The external strict decoder remains a fallback.
+            except Exception as error:
+                raise DecodeFailure(f'Video decoder failed at source frame {self.frame}; completed batches are retained.\n{error}') from error
         self.errors=tempfile.TemporaryFile()
         command=[tool('ffmpeg'),'-nostdin','-hide_banner','-loglevel','error','-xerror','-err_detect','explode','-threads','2']
         if self.first: command+=['-ss',f"{self.first/self.project['fps']:.12f}"]
@@ -36,21 +120,35 @@ class FFmpegCapture:
             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
     def read(self):
-        if self.process is None: self._start()
+        if self.process is None and self.native is None: self._start()
+        if self.native is not None:
+            result=self.native.read();self.frame=self.native.frame
+            return result
         import numpy as np
+        from kukkiri.detection_pipeline import enabled
         size=self.project['height']*self.project['width']*3
-        raw=self.process.stdout.read(size)
-        if len(raw)!=size:
+        if enabled():
+            image=np.empty((self.project['height'],self.project['width'],3),np.uint8)
+            view=memoryview(image).cast('B');received=0
+            while received<size:
+                count=self.process.stdout.readinto(view[received:])
+                if not count: break
+                received+=count
+        else:
+            raw=self.process.stdout.read(size);received=len(raw)
+        if received!=size:
             code=self.process.wait(timeout=15)
-            if code or raw:
+            if code or received:
                 self.errors.seek(0,2);self.errors.seek(max(0,self.errors.tell()-4000))
                 detail=self.errors.read().decode('utf-8',errors='replace').strip()
                 raise DecodeFailure(f'Video decoder failed at source frame {self.frame}; completed batches are retained.\n{detail}')
             return False,None
         self.frame+=1
+        if enabled(): return True,image
         return True,np.frombuffer(raw,np.uint8).reshape(self.project['height'],self.project['width'],3).copy()
 
     def release(self):
+        if self.native is not None: self.native.release();self.native=None
         if self.process is not None:
             if self.process.poll() is None: self.process.terminate()
             self.process.wait(timeout=15);self.process.stdout.close();self.process=None
@@ -183,9 +281,11 @@ def merge_missing(previous,detected,first,stop):
 
 class DecodedBatches:
     """One CPU decoder overlaps the next bounded batch with inference/tracking."""
-    def __init__(self,cap,first,stop,batch_size,*,prefetch=True):
+    def __init__(self,cap,first,stop,batch_size,*,prefetch=True,prepare=None):
         self.cap=cap; self.frame=first; self.stop=stop; self.batch_size=batch_size
         self.prefetch=prefetch; self.decode_s=0.; self.wait_s=0.; self.eof=False; self.pool=None; self.future=None
+        self.prepare=prepare; self.prepare_s=0.
+        self.prepare_pool=None;self.prepared_future=None
 
     def _read(self):
         started=time.perf_counter(); batch=[]
@@ -194,14 +294,34 @@ class DecodedBatches:
                 ok,frame=self.cap.read()
                 if not ok: self.eof=True; break
                 batch.append(frame); self.frame+=1
-            return batch
         finally: self.decode_s+=time.perf_counter()-started
+        return batch
+
+    def _take_raw(self):
+        if self.prefetch:
+            if self.future is None: return []
+            future,self.future=self.future,None
+            batch=future.result()
+            if self.frame<self.stop and not self.eof: self.future=self.pool.submit(self._read)
+            return batch
+        return self._read() if self.frame<self.stop and not self.eof else []
+
+    def _prepare_next(self):
+        batch=self._take_raw()
+        if batch and self.prepare is not None:
+            started=time.perf_counter()
+            try: batch=self.prepare(batch)
+            finally: self.prepare_s+=time.perf_counter()-started
+        return batch
 
     def start(self):
         if self.prefetch:
             from concurrent.futures import ThreadPoolExecutor
             self.pool=ThreadPoolExecutor(1,thread_name_prefix='detection-decode')
             self.future=self.pool.submit(self._read)
+            if self.prepare is not None:
+                self.prepare_pool=ThreadPoolExecutor(1,thread_name_prefix='detection-batches')
+                self.prepared_future=self.prepare_pool.submit(self._prepare_next)
         return self
 
     __enter__=start
@@ -210,18 +330,20 @@ class DecodedBatches:
 
     def __next__(self):
         started=time.perf_counter()
-        if self.prefetch:
-            if self.future is None: raise StopIteration
-            future,self.future=self.future,None
+        if self.prefetch and self.prepare is not None:
+            if self.prepared_future is None: raise StopIteration
+            future,self.prepared_future=self.prepared_future,None
             batch=future.result()
-            if self.frame<self.stop and not self.eof: self.future=self.pool.submit(self._read)
-        else: batch=self._read() if self.frame<self.stop and not self.eof else []
+            if batch: self.prepared_future=self.prepare_pool.submit(self._prepare_next)
+        else: batch=self._prepare_next()
         self.wait_s+=time.perf_counter()-started
         if not batch: raise StopIteration
         return batch
 
     def close(self):
         try:
+            if self.prepared_future is not None: self.prepared_future.cancel()
+            if self.prepare_pool is not None: self.prepare_pool.shutdown(wait=True,cancel_futures=True)
             if self.future is not None: self.future.cancel()
             if self.pool is not None: self.pool.shutdown(wait=True,cancel_futures=True)
         finally: self.cap.release()

@@ -71,6 +71,15 @@ def _yolo_class():
     except ImportError as error:
         raise RuntimeError("Optional YOLO detector runtime is missing. Run setup-detectors.ps1 for this checkout, or install kukkiri[detectors].") from error
     class CompleteSegmentationPredictor(SegmentationPredictor):
+        def preprocess(self,images):
+            import torch
+            prepared=getattr(self,'_kukkiri_prepared',None)
+            if prepared is None or prepared[0]!=tuple(map(id,images)):
+                return super().preprocess(images)
+            tensor=torch.from_numpy(prepared[1]).to(self.device)
+            tensor=tensor.half() if self.model.fp16 else tensor.float()
+            return tensor/255
+
         def postprocess(self,preds,img,orig_imgs):
             return _complete_postprocess(self,preds,img,orig_imgs,non_max_suppression)
 
@@ -93,6 +102,9 @@ def _complete_postprocess(predictor,preds,img,orig_imgs,nms):
                    max_det=args.max_det,nc=len(predictor.model.names),
                    end2end=getattr(predictor.model,"end2end",False),max_time_img=float("inf"))
     if not isinstance(orig_imgs,list): raise RuntimeError("Mosaic predictor requires a source-image list")
+    from kukkiri.detection_pipeline import enabled,native_results
+    if enabled() and getattr(img,'is_cuda',False) and getattr(args,'retina_masks',False):
+        return native_results(predictor,detections,img,orig_imgs,protos)
     return predictor.construct_results(detections,img,orig_imgs,protos=protos)
 
 
@@ -119,6 +131,10 @@ class YoloMosaicDetector:
         if 0 not in self.class_map.values():
             raise ValueError("No mosaic/censor class names found. Use mosaic-trained segmentation weights; generic COCO models are not mosaic detectors.")
 
+    def scan_preparer(self):
+        from kukkiri.detection_pipeline import enabled,ScanPreparer
+        return ScanPreparer(self) if enabled() and str(self.device).startswith('cuda') else None
+
     def detect_frames(self,frames_bgr,batch_size=16):
         import torch
         from kukkiri.device import half_broken
@@ -129,11 +145,17 @@ class YoloMosaicDetector:
             count=min(batch_size,self.batch_capacity)
             batch=[np.ascontiguousarray(frame.detach().cpu().numpy() if isinstance(frame,torch.Tensor) else frame)
                    for frame in frames_bgr[start:start+count]]
+            predictor=getattr(self.model,'predictor',None)
+            images=getattr(frames_bgr,'images',None)
+            if predictor is not None:
+                predictor._kukkiri_prepared=(tuple(map(id,batch)),images[start:start+len(batch)]) if images is not None else None
             try:
                 with torch.inference_mode():
                     predictions=self.model.predict(batch,conf=self.threshold,imgsz=640,device=self.device,
                                                    retina_masks=True,half=self.device.startswith("cuda") and not half_broken(),
                                                    classes=list(self.class_map),save=False,show=False,verbose=False,max_det=100)
+                from kukkiri.detection_pipeline import enabled,download
+                downloaded=download(predictions) if enabled() and self.device.startswith('cuda') else {}
             except torch.OutOfMemoryError:
                 if len(batch)<=1: raise
                 self.batch_capacity=max(1,len(batch)//2)
@@ -141,14 +163,20 @@ class YoloMosaicDetector:
                 logging.getLogger(__name__).warning("Reducing YOLO batch to %s after GPU memory pressure",self.batch_capacity)
                 if torch.cuda.is_available(): torch.cuda.empty_cache()
                 continue  # Retry the same source frames; never skip a batch.
+            finally:
+                if predictor is not None: predictor._kukkiri_prepared=None
             from kukkiri.detector import Detection
             for frame,prediction in zip(batch,predictions):
                 out=[]; h,w=frame.shape[:2]
                 if prediction.masks is not None:
-                    boxes=prediction.boxes.xyxy.detach().cpu().numpy()
-                    scores=prediction.boxes.conf.detach().cpu().numpy()
-                    classes=prediction.boxes.cls.detach().cpu().numpy()
-                    masks=prediction.masks.data.detach().cpu().numpy()
+                    if id(prediction) in downloaded:
+                        metadata,masks=downloaded[id(prediction)]
+                        boxes,scores,classes=metadata[:,:4],metadata[:,4],metadata[:,5]
+                    else:
+                        boxes=prediction.boxes.xyxy.detach().cpu().numpy()
+                        scores=prediction.boxes.conf.detach().cpu().numpy()
+                        classes=prediction.boxes.cls.detach().cpu().numpy()
+                        masks=prediction.masks.data.detach().cpu().numpy()
                     for box,score,cid,mask in zip(boxes,scores,classes,masks):
                         label=self.class_map.get(int(cid))
                         if label is None or score<self.threshold: continue
@@ -158,7 +186,7 @@ class YoloMosaicDetector:
                         if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
                         scale=min(1.,4096/max(h,w))
                         if scale<1: mask=cv2.resize(mask,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_NEAREST)
-                        mask=mask>.5
+                        mask=mask>0 if enabled() and mask.dtype in (np.uint8,np.bool_) else mask>.5
                         if mask.any(): out.append(Detection(bounds,float(score),label,mask))
                 results.append(out)
             start+=len(batch)

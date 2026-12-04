@@ -123,3 +123,32 @@ Outside Codex, supply `--session <thread UUID>` to refresh that thread's active
 profile. Active manifests are separate per thread, so another chat cannot
 accidentally refresh this chat's raw telemetry.
 For a read-only sample of recent turns, use `report --last 3 --output .devdeps/agent-profile/recent-example`.
+
+## Detection pipeline validation (2026-12-04)
+
+The pipeline change was validated once with the complete CPU suite: 956 passed,
+18 skipped, 57.79 seconds including runner startup. Focused cases live in
+`tests/test_detection_pipeline.py`, `tests/test_detection_checkpoint.py`,
+`tests/test_detection_scan.py` and the detector/tracking tests. Reuse this full
+result for unchanged code rather than rerunning the suite for benchmark reports.
+
+CUDA parity is a separate opt-in operation using generated arrays only:
+
+```powershell
+$env:KUKKIRI_TEST_CUDA = '1'
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+.local-runtime/python.exe -c "import sys;sys.path[:0]=['.','.devdeps'];import pytest;raise SystemExit(pytest.main(['-q','tests/test_detection_pipeline_cuda.py']))"
+```
+
+The three CUDA parity cases passed in 2.06 seconds. The independent complete
+pipeline benchmark includes fresh durable checkpoints, decoding, final JSON save,
+exact output comparisons, a CPU-worker sweep and a real-model interruption:
+
+```powershell
+.local-runtime/python.exe scripts/benchmark_detection_pipeline_gpu.py
+```
+
+It uses only fixed generated inputs and requires an idle GPU. Do not run CPU
+tests concurrently with throughput measurements. See the
+[full measurements](benchmarks/2026-12-04-detection-pipeline-gpu.md) for timing
+boundaries, selected defaults, warmup costs and results.
