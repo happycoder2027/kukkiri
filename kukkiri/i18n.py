@@ -3,6 +3,14 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Reuse unchanged AI results after editing masks. Blending is replayed in order. Each source video uses a sibling <filename>.kukkiri-cache folder with its own disk budget.": (
+        "마스크 편집 후 바뀌지 않은 AI 결과를 재사용하며 혼합을 순서대로 다시 수행합니다. 각 원본 영상 옆의 <파일명>.kukkiri-cache 폴더마다 설정한 용량을 사용합니다.",
+        "编辑蒙版后复用未改变的 AI 结果，按顺序重新混合。每个源视频旁使用独立的 <文件名>.kukkiri-cache 文件夹，各自受所设容量限制。",
+        "編輯遮罩後重用未變更的 AI 結果，依序重新混合。每個來源影片旁使用獨立的 <檔名>.kukkiri-cache 資料夾，各自受所設容量限制。"),
+    "Delete cached AI clips for selected videos. Saved masks and exported videos are kept.": (
+        "선택한 영상의 AI 클립 캐시를 삭제합니다. 저장한 마스크와 출력 영상은 유지됩니다.",
+        "删除所选视频的 AI 片段缓存。保留已保存的蒙版和导出视频。",
+        "刪除所選影片的 AI 片段快取。保留已儲存的遮罩與匯出影片。"),
     "Start fresh restoration here": ("여기서 복원 이력 새로 시작", "从此处重新开始修复", "從此處重新開始修復"),
     "Remove reset here": ("여기 재시작 지우기", "移除此处的重置点", "移除此處的重設點"),
     "Restoration resets: {frames}": ("복원 재시작: {frames}", "修复重置帧：{frames}", "修復重設影格：{frames}"),

@@ -49,7 +49,11 @@ def test_cache_preferences_persist_and_reach_worker(window,tmp_path,monkeypatch)
     assert args[args.index("--render-cache-gb")+1]=="2.5"
 
 
-def test_cache_controls_disable_for_full_frame_and_vr(window):
+def test_cache_controls_disable_for_full_frame_and_vr(window,tmp_path):
+    assert not window.clear_render_cache.isEnabled()
+    source=tmp_path/'generated-identity.mp4'; source.write_bytes(b'generated metadata only')
+    window.add_files([str(source)]); window.table.selectRow(0)
+    assert window.clear_render_cache.isEnabled()
     window.model.setCurrentIndex(window.model.findData("kiyo-ltx-v1"))
     window.full_frame.setChecked(True)
     assert not window.render_cache.isEnabled() and not window.clear_render_cache.isEnabled()
@@ -62,13 +66,18 @@ def test_cache_controls_disable_for_full_frame_and_vr(window):
 
 def test_clear_uses_managed_cache_and_refuses_during_render(window,tmp_path,monkeypatch):
     from kukkiri import project_io
+    source=tmp_path/'generated-identity.mp4'; source.write_bytes(b'generated metadata only')
+    window.add_files([str(source)]); window.table.selectRow(0)
     calls=[]
     class Cache:
         def __init__(self,root,max_bytes):
             assert root==tmp_path/"managed-cache" and max_bytes==10*2**30
             self.stats={"errors":0}
         def clear(self): calls.append("clear"); return 3
-    fake=SimpleNamespace(ClipCache=Cache,default_dir=lambda:tmp_path/"managed-cache")
+    def folder(path):
+        assert path==source
+        return tmp_path/'managed-cache'
+    fake=SimpleNamespace(ClipCache=Cache,default_dir=folder)
     monkeypatch.setitem(sys.modules,"kukkiri.render_cache",fake)
     monkeypatch.setattr(project_io,"run_project_io",lambda parent,operation,message:operation())
     window._clear_render_cache()
@@ -76,6 +85,27 @@ def test_clear_uses_managed_cache_and_refuses_during_render(window,tmp_path,monk
     window.proc=object(); window._update_requeue()
     window._clear_render_cache()
     assert calls==["clear"] and not window.clear_render_cache.isEnabled()
+
+
+def test_clear_only_selected_source_caches_and_deduplicates_override(window,tmp_path,monkeypatch):
+    from kukkiri import project_io,render_cache
+    roots=[]
+    for name in ('a.mp4','b.mp4','c.mp4'):
+        source=tmp_path/name; source.write_bytes(b'Generated identity only')
+        window.add_files([str(source)])
+    monkeypatch.delenv('KUKKIRI_RENDER_CACHE_DIR',raising=False)
+    monkeypatch.setattr(render_cache.ClipCache,'clear',lambda cache:roots.append(cache.root))
+    monkeypatch.setattr(project_io,'run_project_io',lambda parent,operation,message:operation())
+    window.table.setSelectionMode(gui.QAbstractItemView.SelectionMode.MultiSelection)
+    window.table.selectRow(0); window.table.selectRow(2)
+    window._clear_render_cache()
+    assert roots==[tmp_path/'a.mp4.kukkiri-cache',tmp_path/'c.mp4.kukkiri-cache']
+    roots.clear()
+    monkeypatch.setenv('KUKKIRI_RENDER_CACHE_DIR',str(tmp_path/'override'))
+    window._clear_render_cache()
+    assert roots==[tmp_path/'override']
+    window.table.clearSelection(); window._clear_render_cache()
+    assert roots==[tmp_path/'override'] and not window.clear_render_cache.isEnabled()
 
 
 @pytest.mark.parametrize("value",["nan","inf","-.1","0",".09","10001","bad"])

@@ -251,7 +251,7 @@ def analyze(project,source,weights_dir,cfg,cache_root=None,start_s=0.,duration_s
     scaled=_output_size(project['height'],project['width'],cfg.max_pixels)
     hw=scaled or (project['height'],project['width'])
     sampling={'fps':fps,'stride':stride,'scale_to':scaled,'offset_s':start_s,'start_frame':0}
-    profile=profile_for(source,weights_dir,cfg,sampling); root=Path(cache_root or cfg.render_cache_dir or default_dir())
+    profile=profile_for(source,weights_dir,cfg,sampling); root=Path(cache_root or cfg.render_cache_dir or default_dir(source))
     history=_read(root,profile); records=history.get('records',[])
     batches=[r['spec'].get('group_policy',{}).get('primary_batch') for r in records if r['spec'].get('group_policy')]
     batch=batches[-1] if batches else cfg.batch

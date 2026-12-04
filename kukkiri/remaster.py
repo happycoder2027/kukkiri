@@ -710,9 +710,11 @@ def _remaster_once(
                 from kukkiri.render_cache import ClipCache,AsyncClipCache,default_dir
                 from kukkiri.render_identity import model_namespace
                 preparing('Preparing restored-clip cache; first use fingerprints model weights')
-                storage=ClipCache(Path(cfg.render_cache_dir) if cfg.render_cache_dir else default_dir(),
+                storage=ClipCache(Path(cfg.render_cache_dir) if cfg.render_cache_dir else default_dir(cache_source),
                                    max_bytes=int(cfg.render_cache_gb*2**30))
-                cache_namespace=model_namespace(weights_dir,cfg,storage.root,cache_source,
+                # Share tiny weight fingerprints across videos so a new sibling
+                # cache does not rehash multi-gigabyte models on first use.
+                cache_namespace=model_namespace(weights_dir,cfg,default_dir(),cache_source,
                     {'fps':fps,'stride':stride,'scale_to':scale_to,'offset_s':cfg.review_offset_s,
                      'start_frame':frame_range[0] if frame_range else 0})
                 clip_cache=AsyncClipCache(storage,max_pending=2)

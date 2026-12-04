@@ -536,7 +536,7 @@ class MainWindow(QMainWindow):
         self.render_cache=QCheckBox()
         self._t(self.render_cache.setText,"Reuse restored AI clips")
         self.render_cache.setChecked(self.settings.value("render_cache","true")=="true")
-        self._t(self.render_cache.setToolTip,"Reuse unchanged AI results after editing masks. Blending is replayed in order to preserve temporal history. Cached clips use the selected disk budget.")
+        self._t(self.render_cache.setToolTip,"Reuse unchanged AI results after editing masks. Blending is replayed in order. Each source video uses a sibling <filename>.kukkiri-cache folder with its own disk budget.")
         self.render_cache_gb=QDoubleSpinBox()
         self.render_cache_gb.setRange(.1,10000.)
         self.render_cache_gb.setDecimals(1)
@@ -547,7 +547,7 @@ class MainWindow(QMainWindow):
         self.render_cache_gb.valueChanged.connect(lambda value:self.settings.setValue("render_cache_gb",value))
         self.clear_render_cache=QPushButton()
         self._t(self.clear_render_cache.setText,"Clear render cache")
-        self._t(self.clear_render_cache.setToolTip,"Delete cached AI clips. Saved masks and exported videos are kept.")
+        self._t(self.clear_render_cache.setToolTip,"Delete cached AI clips for selected videos. Saved masks and exported videos are kept.")
         self.clear_render_cache.clicked.connect(self._clear_render_cache)
         cache_row=QWidget()
         cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
@@ -1138,8 +1138,13 @@ class MainWindow(QMainWindow):
         available=not self.full_frame.isChecked() and not self.vr.currentData()
         self.render_cache.setEnabled(available)
         self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
-        self.clear_render_cache.setEnabled(available and self.proc is None)
+        self.clear_render_cache.setEnabled(available and self.proc is None and bool(self._cache_clear_sources()))
         if hasattr(self,"cache_report_btn"): self._update_cache_report()
+
+    def _cache_clear_sources(self):
+        if not hasattr(self,"table"): return []
+        rows=sorted({item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)})
+        return [self.jobs[row].src for row in rows]
 
     def _cache_report_row(self):
         if self.proc is not None or self.full_frame.isChecked() or self.vr.currentData(): return None
@@ -1179,12 +1184,22 @@ class MainWindow(QMainWindow):
 
     def _clear_render_cache(self):
         if self.proc is not None: return
+        sources=self._cache_clear_sources()
+        if not sources or self.full_frame.isChecked() or self.vr.currentData(): return
         from kukkiri.render_cache import ClipCache,default_dir as cache_dir
         from kukkiri.project_io import run_project_io
         try:
-            cache=ClipCache(cache_dir(),max_bytes=int(self.render_cache_gb.value()*2**30))
-            run_project_io(self,cache.clear,"Clearing render cache…")
-            if cache.stats.get("errors"):
+            roots={os.path.normcase(str(cache_dir(source).absolute())):cache_dir(source) for source in sources}
+            budget=int(self.render_cache_gb.value()*2**30)
+            def clear():
+                errors=False
+                for root in roots.values():
+                    cache=ClipCache(root,max_bytes=budget)
+                    cache.clear()
+                    errors=bool(cache.stats.get("errors")) or errors
+                return errors
+            errors=run_project_io(self,clear,"Clearing render cache…")
+            if errors:
                 QMessageBox.warning(self,tr("Clear render cache"),tr("Some cached clips could not be removed. Check folder permissions and try again."))
             else:
                 self._status("Render cache cleared.")

@@ -159,14 +159,16 @@ def test_actual_render_manifest_drives_metadata_only_preflight(tmp_path,monkeypa
     project['regions']=[{'id':'generated','label':'mosaic','enabled':True,'start':0,'end':109,'keyframes':[],
                         'samples':{str(fi):{'box':[b[0]/160,b[1]/112,b[2]/160,b[3]/112],
                                             'mask':masks.pack_mask(tr.masks[fi])} for fi,b in tr.boxes.items()}}]
-    cache=cache_at(tmp_path/'cache')
+    from kukkiri.render_cache import default_dir
+    monkeypatch.delenv('KUKKIRI_RENDER_CACHE_DIR',raising=False)
+    cache=cache_at(default_dir(source))
     history=PlanHistory(cache.root,profile_for(source,weights,cfg,
         {'fps':30.,'stride':1,'scale_to':None,'offset_s':0.,'start_frame':0}))
     render(cache,history=history,use_ltx=use_ltx); history.save()
     if use_ltx:
         assert history.records[0]['parent_key'] is None
         assert history.records[1]['parent_key']==history.records[0]['key']
-    report=analyze(project,source,weights,cfg,cache_root=cache.root)
+    report=analyze(project,source,weights,cfg)
     assert report['estimated_reusable_jobs']==2 and report['unknown_jobs']==report['estimated_new_jobs']==0
     assert report['estimated_reusable_frames']==report['blend_frames_total']==110
 

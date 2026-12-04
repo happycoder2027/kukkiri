@@ -787,9 +787,9 @@ def main(argv: list[str] | None = None) -> None:
                    "try 0.4 to reduce texture flicker; higher values may soften detail and add processing time")
     r.add_argument("--no-render-cache",action="store_true",
                    help="disable reuse of unchanged restored AI clips; blending is always replayed")
-    r.add_argument("--render-cache-dir",help="persistent AI clip cache folder (default: per-user render cache)")
+    r.add_argument("--render-cache-dir",help="persistent AI clip cache folder (default: <source filename>.kukkiri-cache beside the source)")
     r.add_argument("--render-cache-gb",type=_render_cache_budget,default=10.,metavar="GB",
-                   help="maximum disk space for cached AI clips (0.1-10000 GB, default: 10)")
+                   help="maximum disk space per cache folder for AI clips (0.1-10000 GB, default: 10)")
     r.add_argument("--skip-check", action="store_true", help="restore even if the input looks uncensored")
     r.add_argument("--max-1080p", action="store_true", help="serve sources above 1080p at 1080p (faster, smaller)")
     r.add_argument("--low-ram", action="store_true", help=argparse.SUPPRESS)

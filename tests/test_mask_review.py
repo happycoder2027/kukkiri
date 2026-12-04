@@ -318,8 +318,20 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
     progress = []
     caplog.set_level(logging.INFO, logger="kukkiri.remaster")
     (tmp_path/'primary.pth').write_bytes(b'generated fake model identity; inference is mocked')
+    from kukkiri.render_cache import default_dir as render_cache_dir
+    monkeypatch.delenv('KUKKIRI_RENDER_CACHE_DIR',raising=False)
+    monkeypatch.setenv('LOCALAPPDATA',str(tmp_path/'user-cache'))
+    monkeypatch.setenv('XDG_CACHE_HOME',str(tmp_path/'user-cache'))
+    from kukkiri import render_identity
+    namespace=render_identity.model_namespace
+    def shared_fingerprints(weights,cfg,root,*args):
+        assert root==render_cache_dir() and root!=render_cache_dir(src)
+        return namespace(weights,cfg,root,*args)
+    monkeypatch.setattr(render_identity,'model_namespace',shared_fingerprints)
+    cache_root=tmp_path/'cache' if omitted_frame is not None else render_cache_dir(src)
     config = remaster.RemasterConfig(mask_review=masks.project_without_original(masks.load(mask_path)),
-                                     temporal_smoothing=temporal_smoothing,render_cache_dir=str(tmp_path/'cache'))
+                                     temporal_smoothing=temporal_smoothing,
+                                     render_cache_dir=str(cache_root) if omitted_frame is not None else None)
     if omitted_frame is not None:
         with pytest.raises(RuntimeError, match="Saved masks were scheduled but not restored on 1 frames"):
             remaster._remaster_once(src, dst, tmp_path, config=config, progress=progress.append)
@@ -341,7 +353,7 @@ def test_reviewed_restore_reaches_final_mux_and_rejects_missing_frames(tmp_path,
         if temporal_smoothing:
             assert timing["temporal"]["blended_region_frames"] > 0
     assert mask_path.read_bytes() == before
-    assert list((tmp_path/'cache').glob('kukkiri-v1-*.kclip'))  # Pending cache writes drain on success and failure.
+    assert list(cache_root.glob('kukkiri-v1-*.kclip'))  # Pending cache writes drain on success and failure.
 
 
 def test_box_only_detections_do_not_restore_the_whole_context_crop(project):

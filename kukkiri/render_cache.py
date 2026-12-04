@@ -33,9 +33,13 @@ _PLAN_TEMP=re.compile(r"\.plan-[a-z0-9_]+\.tmp\Z")
 _SAMPLE_BYTES=64*1024
 
 
-def default_dir() -> Path:
+def default_dir(source: str | Path | None = None) -> Path:
+    """Use a per-video sibling folder; no-source callers retain the legacy root."""
     override=os.environ.get("KUKKIRI_RENDER_CACHE_DIR")
     if override: return Path(override).expanduser()
+    if source is not None:
+        source=Path(source).expanduser().absolute()
+        return source.with_name(source.name+".kukkiri-cache")
     if os.name=="nt":
         base=Path(os.environ.get("LOCALAPPDATA") or Path.home()/"AppData"/"Local")
     else:

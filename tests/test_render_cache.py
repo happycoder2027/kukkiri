@@ -163,6 +163,15 @@ def test_failed_atomic_write_preserves_existing_entry_and_cleans_temporary(tmp_p
 def test_default_cache_root_honors_explicit_override(tmp_path,monkeypatch):
     monkeypatch.setenv("KUKKIRI_RENDER_CACHE_DIR",str(tmp_path/"selected"))
     assert cache.default_dir()==tmp_path/"selected"
+    assert cache.default_dir(tmp_path/'generated.mp4')==tmp_path/'selected'
+
+
+def test_source_cache_is_beside_source_and_separates_extensions_without_opening_files(tmp_path,monkeypatch):
+    monkeypatch.delenv('KUKKIRI_RENDER_CACHE_DIR',raising=False)
+    source=tmp_path/'generated.mp4'
+    assert cache.default_dir(source)==tmp_path/'generated.mp4.kukkiri-cache'
+    assert cache.default_dir(source)!=cache.default_dir(tmp_path/'generated.mkv')
+    assert not source.exists() and not cache.default_dir(source).exists()
 
 
 def test_lowered_quota_and_abandoned_writes_are_cleaned_on_next_access(tmp_path):

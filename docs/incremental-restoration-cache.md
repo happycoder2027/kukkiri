@@ -10,9 +10,21 @@ In Advanced settings, leave **Reuse restored AI clips** enabled. Process once, e
 then process the video again. Finished rows can use **Queue again** to retain their cut ranges and
 masks. Unchanged model jobs reuse cached output. The normal final video is regenerated.
 
-**Render cache budget** controls shared disk usage; **Clear render cache** removes managed AI clips
-without removing masks, source files or exported videos. On Windows the default folder is
-`%LOCALAPPDATA%\kukkiri\render-cache`. `KUKKIRI_RENDER_CACHE_DIR` can override it. CLI equivalents:
+**Render cache budget** applies separately to each source video's cache. For example, the source
+`D:\Videos\clip.mp4` uses `D:\Videos\clip.mp4.kukkiri-cache\`. Different cut ranges of the same
+source share that folder. Cache planning, normal/staged rendering and split workers use the original
+source's location, including when processing uses a temporary trimmed or repaired video.
+The small shared model-weight fingerprint index stays in the per-user cache (or environment override)
+to avoid hashing multi-gigabyte weights again for every new video. AI clip payloads and layout manifests
+are stored in the sibling folder.
+**Clear render cache** removes managed AI clips and plan metadata for the selected queue videos,
+without removing masks, source files or exported videos. Select a row first; clearing is disabled
+while processing. If several selected videos use an explicit shared cache, it is cleared once.
+
+`KUKKIRI_RENDER_CACHE_DIR` or the CLI `--render-cache-dir` option can override the location; the CLI
+option takes precedence. Previously cached files in `%LOCALAPPDATA%\kukkiri\render-cache` remain there;
+they are not automatically copied to the new folders. Point `--render-cache-dir` there to reuse them,
+or keep them until no longer needed. CLI equivalents:
 
 ```powershell
 kukkiri restore input.mp4 --mask-project masks.json --render-cache-gb 10
@@ -140,6 +152,10 @@ and not necessarily the entire remaining video. Warm/cold render equivalence is 
 execution policies; cache hits retain the exact saved output bytes.
 
 ## Validation
+
+The source-local cache change passed **74 targeted CPU-only checks** and **15 follow-up checks**
+for rendering/model identities. Generated examples verify default sibling storage, preflight reuse
+from that folder, explicit overrides, selected-video clearing, and shared weight fingerprints.
 
 The preflight/history-reset update was validated with GPU access disabled and one CPU thread:
 the full suite passed **694 tests** with **14 skipped**; **58 focused tests** passed after the final
