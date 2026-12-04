@@ -298,38 +298,7 @@ class CheckDialog(QDialog):
         self.proc = None
 
 
-class Meters:
-
-    def __init__(self, gpu: int = 0) -> None:
-        self.gpu = None
-        try:
-            import pynvml
-
-            pynvml.nvmlInit()
-            self.nvml = pynvml
-            self.gpu = pynvml.nvmlDeviceGetHandleByIndex(gpu)
-        except Exception:
-            pass
-        try:
-            import psutil
-
-            self.psutil = psutil
-            psutil.cpu_percent(None)
-        except Exception:
-            self.psutil = None
-
-    def text(self) -> str:
-        parts = []
-        if self.gpu is not None:
-            try:
-                util = self.nvml.nvmlDeviceGetUtilizationRates(self.gpu).gpu
-                mem = self.nvml.nvmlDeviceGetMemoryInfo(self.gpu)
-                parts += [f"GPU {util}%", f"VRAM {mem.used / 1e9:.1f}/{mem.total / 1e9:.0f} GB"]
-            except Exception:
-                pass
-        if self.psutil is not None:
-            parts += [f"CPU {self.psutil.cpu_percent(None):.0f}%", f"RAM {self.psutil.virtual_memory().percent:.0f}%"]
-        return "   ".join(parts)
+from kukkiri.resource_monitor import Meters
 
 
 def _output_name(job: Job, model: str) -> str:
@@ -1118,6 +1087,7 @@ class MainWindow(QMainWindow):
     def _gpu_changed(self) -> None:
         self.settings.setValue("gpu", self._gpu())
         if hasattr(self, "meters"):
+            self.meters.close()
             self.meters = Meters(max(0, self._gpu()))
 
 
@@ -1830,6 +1800,7 @@ class MainWindow(QMainWindow):
                 return
             self._cancel()
         self._clean_leftovers()
+        self._timer.stop(); self.meters.close()
         e.accept()
 
 

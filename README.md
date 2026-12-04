@@ -283,6 +283,28 @@ confidence / 检测置信度** group. Enable it and try `0.15` initially; lower 
 regions and can increase false detections. It overrides the Normal/High/Low preset. Run detection again
 to update masks: changing the cutoff does not change an already saved mask project, and restoring a
 reviewed project uses its saved masks. The editor can also change its own sensitivity preset.
+
+**Redetect a frame range / 重新检测指定帧区间** has independent source-frame start/end controls,
+including both endpoints, plus buttons to use the current frame as either endpoint. Only this interval
+is replaced; review/export cuts and outside edits remain. Redetection clears custom masks, object
+assignments and anchors in the interval; Undo can restore them.
+**Keep detector loaded between scans / 在多次检测间保留模型** retains one detector in an isolated worker,
+on GPU with CUDA, until switching to restoration or closing the editor. Confidence/range changes reuse
+it; different backend/weights or changed weight files replace it. Disable this to use a fresh isolated
+process per scan. In **Model memory / 模型内存**, **Eject GPU weights to system RAM / 将 GPU 权重移至系统内存**
+keeps CPU weights but drops GPU model allocations; the next scan uploads/recreates GPU resources.
+**Release all model memory / 释放全部模型内存** terminates the workers, releasing GPU context and RAM too.
+First-load compilation/warmup still costs time. Windows may already cache weight-file bytes, but a
+resident worker additionally saves Python/model construction work. It does not make every inference
+faster by a constant factor.
+**Keep restoration weights in GPU memory / 保留 GPU 中的修复模型** similarly retains weights and warm
+engines between preview renders in the same editor. LTX warmup is skipped for already-warm shapes.
+Manual CPU ejection drops GPU graphs/engines; next render rebuilds them from RAM weights. Switching
+back to detection releases the restoration worker. Staged LTX retains its phase-based memory policy,
+parking LTX in RAM during the primary pass. Closing the editor releases all model memory; final queue
+exports still run independently. These controls do not delete saved masks, AI cache or preview frames.
+The editor footer now shows the same system-wide GPU/VRAM/CPU/RAM telemetry as the home window, including
+used/total RAM and percentages. It updates every two seconds and includes other programs' resource use.
 The CLI supports the same override for both `detect` and `restore`, for example:
 
 ```powershell

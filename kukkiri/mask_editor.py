@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from dataclasses import replace
 import math
 import os
@@ -838,6 +839,10 @@ class MaskReviewDialog(QDialog):
         self.last_edit = None
         self.navigation_source = None  # Region/frame reference, not a cached video frame.
         self.worker = self.scan_temp = None
+        self.warm_worker=None; self.scan_warm=False; self.warm_buffer=''; self.warm_pending=None
+        self.detector_state='released'
+        self.restoration_worker=None; self.resident_ready=False; self.resident_buffer=''; self.resident_pending=None
+        self.resident_state='released'; self.memory_busy=False; self.render_warm=False
         self.render_worker=self.render_temp=None
         self.render_options=render_options
         self.render_stopping=False
@@ -1096,6 +1101,31 @@ class MaskReviewDialog(QDialog):
         self.detect_frame.setEnabled(can_detect)
         self.detect_frame.setToolTip(tr("Run the detector on this frame only and replace its mask edits. Other frames are kept. Undo is available."))
         self.detect_frame.clicked.connect(lambda: self._start_detection(frame_only=True))
+        self.detect_group=QGroupBox(tr('Redetect a frame range'))
+        detect_form=QFormLayout(self.detect_group)
+        self.detect_start=QSpinBox(); self.detect_end=QSpinBox()
+        for field in (self.detect_start,self.detect_end): field.setRange(self.first_frame,self.stop_frame-1)
+        self.detect_start.setValue(self.first_frame); self.detect_end.setValue(self.stop_frame-1)
+        detect_form.addRow(tr('Detection start frame (included)'),self.detect_start)
+        detect_form.addRow(tr('Detection end frame (included)'),self.detect_end)
+        self.detect_start_here=QPushButton(tr('Set start to current frame'))
+        self.detect_end_here=QPushButton(tr('Set end to current frame'))
+        self.detect_start_here.clicked.connect(lambda:self.detect_start.setValue(self.fi))
+        self.detect_end_here.clicked.connect(lambda:self.detect_end.setValue(self.fi))
+        self.detect_range=QPushButton(tr('Redetect selected frame range — replace edits'))
+        self.detect_range.setEnabled(can_detect)
+        self.detect_range.clicked.connect(lambda:self._start_detection(interval=True))
+        for field in (self.detect_start_here,self.detect_end_here,self.detect_range): detect_form.addRow(field)
+        _help_on(tr('Source frame numbers; both endpoints are included. Redetection replaces custom masks, object assignments and anchors inside this range. Outside frames and the review/export cut stay unchanged. Undo is available.'),
+                 self.detect_group,self.detect_range,self.detect_start,self.detect_end)
+        self.keep_detector_warm=QCheckBox(tr('Keep detector loaded between scans'))
+        self.keep_detector_warm.setChecked(can_detect)
+        self.keep_detector_warm.toggled.connect(lambda on:None if on else self._release_warm_detector())
+        self.release_detector=QPushButton(tr('Release warm detector'))
+        self.release_detector.clicked.connect(self._release_warm_detector)
+        detect_form.addRow(self.keep_detector_warm); detect_form.addRow(self.release_detector)
+        _help_on(tr('Retain one detector between scans in this editor, on GPU when using CUDA. Eject GPU weights to system RAM to free its GPU model memory while retaining CPU weights. Release clears both. Switching to restoration or closing the editor releases the detector. The first load still reads weights; changing weights replaces the cached model.'),
+                 self.keep_detector_warm,self.release_detector)
         self.confidence_group = QGroupBox(tr("Detection confidence"))
         confidence_form = QFormLayout(self.confidence_group)
         confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -1177,6 +1207,19 @@ class MaskReviewDialog(QDialog):
                              (tr('Render through source frame'),self.render_through),('',self.render_start),
                              ('',self.render_stop),('',self.render_follow)):
             render_form.addRow(label,widget)
+        self.model_memory=QGroupBox(tr('Model memory'))
+        memory_form=QFormLayout(self.model_memory)
+        self.keep_restoration_warm=QCheckBox(tr('Keep restoration weights in GPU memory'))
+        self.keep_restoration_warm.setChecked(render_options is not None)
+        self.keep_restoration_warm.toggled.connect(lambda on:None if on else self._release_restoration_worker())
+        self.model_to_cpu=QPushButton(tr('Eject GPU weights to system RAM'))
+        self.model_to_cpu.clicked.connect(self._models_to_cpu)
+        self.models_release=QPushButton(tr('Release all model memory (GPU + RAM)'))
+        self.models_release.clicked.connect(self._release_all_models)
+        self.model_state_label=QLabel(); self.model_state_label.setWordWrap(True)
+        for widget in (self.keep_restoration_warm,self.model_to_cpu,self.models_release,self.model_state_label): memory_form.addRow(widget)
+        _help_on(tr('Retain restoration weights between preview renders in this editor. Eject moves weights to RAM and frees GPU graphs/engines; the next render uploads/rebuilds them. Release drops both weights and the CUDA context. Switching detection/restoration releases the other worker. Staged LTX keeps its safe phase-based GPU/RAM policy.'),
+                 self.model_memory,self.keep_restoration_warm,self.model_to_cpu,self.models_release,self.model_state_label)
         open_project = QPushButton(tr("Open mask project"))
         open_project.clicked.connect(self._open)
         self.status = QLabel()
@@ -1186,7 +1229,7 @@ class MaskReviewDialog(QDialog):
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
         _help_on(mask_help,self.overlay,self.regions)
         sidebar = QVBoxLayout()
-        for widget in (self.project_group,self.render_group,self.coverage_group,self.detect, self.detect_frame,self.regions,self.merge_selection_label,self.merge_button,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, QLabel(tr("Start frame")),
+        for widget in (self.project_group,self.render_group,self.model_memory,self.coverage_group,self.detect, self.detect_frame,self.detect_group,self.regions,self.merge_selection_label,self.merge_button,self.motion_group,self.object_group,self.confidence_group, self.propagation_group, self.reset_group, self.cancel_scan, open_project, QLabel(tr("Start frame")),
                        self.start, QLabel(tr("End frame")), self.end, QLabel(tr("Mask keyframes")), self.keys,
                        remove_key, delete):
             sidebar.addWidget(widget)
@@ -1272,10 +1315,20 @@ class MaskReviewDialog(QDialog):
         self.editor_body.setLayout(body)
         layout.addWidget(self.editor_body, 1)
         layout.addWidget(self.status)
-        layout.addWidget(self.buttons)
+        from kukkiri.resource_monitor import Meters
+        self.meters=Meters(self.gpu)
+        self.meter_label=QLabel(self.meters.text())
+        self.meter_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.meter_label.setToolTip(tr('System-wide GPU load, VRAM used/total, CPU load and RAM used/total. Other applications are included. Updates every two seconds.'))
+        self.meter_timer=QTimer(self); self.meter_timer.setInterval(2000)
+        self.meter_timer.timeout.connect(lambda:self.meter_label.setText(self.meters.text()))
+        self.meter_timer.start()
+        footer=QHBoxLayout(); footer.addWidget(self.meter_label,1); footer.addWidget(self.buttons)
+        layout.addLayout(footer)
         self._list()
         self._seek(self.first_frame)
         self._load_preview_runs()
+        self._model_memory_details()
         QApplication.instance().installEventFilter(self)
         self.canvas.setFocus()
 
@@ -1384,8 +1437,97 @@ class MaskReviewDialog(QDialog):
         self._remember(); assign(self.project,region['object_id'],None)
         self.dirty=True; self.anchor_align.setChecked(False); self._refresh()
 
+    def _model_memory_details(self):
+        if not hasattr(self,'model_state_label'): return
+        detector={'gpu':tr('GPU'),'cpu':tr('RAM'),'released':tr('Released')}.get(self.detector_state,tr('Released'))
+        restoration={'gpu':tr('GPU'),'cpu':tr('RAM'),'released':tr('Released')}.get(self.resident_state,tr('Released'))
+        self.model_state_label.setText(tr('Detector: {detector} · Restoration: {restoration}',detector=detector,restoration=restoration))
+        self.model_to_cpu.setEnabled(not self._busy() and ((self.restoration_worker is not None and self.resident_state=='gpu')
+                                    or (self.warm_worker is not None and self.detector_state=='gpu')))
+        self.models_release.setEnabled((self.warm_worker is not None or self.restoration_worker is not None) and not self._busy())
+
+    def _request_resident_render(self,args):
+        request={'id':self.render_run_id,'action':'render','args':args[2:],'stop_file':str(self.render_stop_path)}
+        self.resident_pending=(json.dumps(request)+'\n').encode('utf-8')
+        if self.restoration_worker is None:
+            process=QProcess(self); self.restoration_worker=process
+            self.resident_ready=False; self.resident_buffer=''
+            process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            process.readyReadStandardOutput.connect(self._resident_read)
+            process.finished.connect(lambda code,*_:self._resident_exit(process,code))
+            process.errorOccurred.connect(lambda error:self._resident_exit(process,1) if error==QProcess.ProcessError.FailedToStart else None)
+            env=QProcessEnvironment.systemEnvironment()
+            if env.value('KUKKIRI_DEVICE')!='cpu':
+                env.insert('CUDA_DEVICE_ORDER','PCI_BUS_ID'); env.insert('CUDA_VISIBLE_DEVICES',str(self.gpu))
+            env.insert('KUKKIRI_KEEP_MODELS','1'); env.insert('KUKKIRI_SPLIT','0'); env.insert('PYTHONWARNINGS','ignore')
+            process.setProcessEnvironment(env)
+            self.render_worker=process
+            process.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),['-u','-m','kukkiri.restoration_worker'])
+        else:
+            self.render_worker=self.restoration_worker
+            self._send_resident_request()
+
+    def _send_resident_request(self):
+        if self.restoration_worker is not None and self.resident_ready and self.resident_pending is not None:
+            self.restoration_worker.write(self.resident_pending); self.resident_pending=None
+
+    def _resident_read(self):
+        if self.restoration_worker is None: return
+        text=bytes(self.restoration_worker.readAllStandardOutput()).decode('utf-8',errors='replace')
+        if getattr(self,'render_log',None): self.render_log.write(text); self.render_log.flush()
+        self.resident_buffer+=text
+        lines=self.resident_buffer.split('\n'); self.resident_buffer=lines.pop()[-65536:]
+        for line in lines:
+            if not line.startswith('kukkiri-resident: '):
+                if line.strip() and self.render_worker is not None and not self.render_stopping:
+                    self.status.setText(line[-240:])
+                continue
+            try: data=json.loads(line[len('kukkiri-resident: '):])
+            except ValueError: continue
+            if data.get('event')=='ready':
+                self.resident_ready=True; self._send_resident_request(); continue
+            if data.get('event')!='done': continue
+            if self.render_worker is not None and data.get('id')==getattr(self,'render_run_id',None):
+                self.resident_state=data.get('state','released')
+                self._render_finished(data.get('code',1))
+            elif self.memory_busy and data.get('id')==getattr(self,'memory_request_id',None):
+                self.memory_busy=False; self.resident_state=data.get('state','released')
+                self.status.setText(str(data.get('error') or tr('Restoration weights moved to system RAM. The next render reloads them to GPU.')))
+                self._model_memory_details()
+
+    def _resident_exit(self,process,code):
+        if process is not self.restoration_worker: return
+        self._resident_read()
+        if self.render_worker is process: self._render_finished(1)
+        self.restoration_worker=None; self.resident_pending=None; self.resident_ready=False
+        self.resident_state='released'; self.memory_busy=False
+        process.deleteLater(); self._model_memory_details()
+
+    def _models_to_cpu(self):
+        if self._busy(): return
+        process=self.restoration_worker or self.warm_worker
+        if process is None: return
+        self.memory_request_id=uuid.uuid4().hex; self.memory_busy=True
+        payload=(json.dumps({'id':self.memory_request_id,'action':'cpu'})+'\n').encode('utf-8')
+        self.status.setText(tr('Moving model weights to system RAM…'))
+        self._model_memory_details()
+        process.write(payload)
+
+    def _release_restoration_worker(self):
+        if self.restoration_worker is not None:
+            process=self.restoration_worker
+            process.kill(); process.waitForFinished(5000)
+            self._resident_exit(process,1)
+
+    def _release_all_models(self):
+        if self.worker is not None or self.render_worker is not None: return
+        self._release_warm_detector(); self._release_restoration_worker()
+        self.status.setText(tr('Model workers released from GPU and system RAM.'))
+        self._model_memory_details()
+
     def _render_review(self):
         if self._busy() or self.render_options is None: return
+        self._release_warm_detector()
         self.timer.stop(); self.canvas.finish_stroke()
         try:
             from kukkiri import render_preview,health
@@ -1407,34 +1549,39 @@ class MaskReviewDialog(QDialog):
                   '--start',str(self.first_frame/self.project['fps']),
                   '--duration',str((self.render_through.value()+1-self.first_frame)/self.project['fps'])]
             self.render_log.write(' '.join(args)+'\n'); self.render_log.flush()
-            self.render_worker=QProcess(self)
-            env=QProcessEnvironment.systemEnvironment()
-            env.insert('KUKKIRI_REVIEW_PREVIEW_RUN',self.render_run_id)
-            env.insert('KUKKIRI_REVIEW_STOP_FILE',str(self.render_stop_path))
-            env.insert('KUKKIRI_SPLIT','0')
-            env.insert('PYTHONWARNINGS','ignore')
-            self.render_worker.setProcessEnvironment(env)
-            self.render_worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-            self.render_worker.readyReadStandardOutput.connect(self._render_read)
-            self.render_worker.finished.connect(self._render_finished)
-            self.render_worker.errorOccurred.connect(self._render_error)
+            self.render_warm=self.keep_restoration_warm.isChecked()
+            if not self.render_warm:
+                self.render_worker=QProcess(self)
+                env=QProcessEnvironment.systemEnvironment()
+                env.insert('KUKKIRI_REVIEW_PREVIEW_RUN',self.render_run_id)
+                env.insert('KUKKIRI_REVIEW_STOP_FILE',str(self.render_stop_path))
+                env.insert('KUKKIRI_SPLIT','0')
+                env.insert('PYTHONWARNINGS','ignore')
+                self.render_worker.setProcessEnvironment(env)
+                self.render_worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+                self.render_worker.readyReadStandardOutput.connect(self._render_read)
+                self.render_worker.finished.connect(self._render_finished)
+                self.render_worker.errorOccurred.connect(self._render_error)
             self.canvas.read_only=True; self.render_start.setEnabled(False); self.render_stop.setEnabled(True)
             self._render_disabled=[]
             for widget in (self.project_group,self.coverage_group,self.object_group,self.motion_group,self.confidence_group,
                            self.propagation_group,self.reset_group,self.tool,self.brush_size,self.undo_button,self.redo_button,
-                           self.detect,self.detect_frame,self.render_through,self.start,self.end,self.regions):
+                           self.detect,self.detect_frame,self.detect_group,self.render_through,self.start,self.end,self.regions):
                 self._render_disabled.append((widget,widget.isEnabled())); widget.setEnabled(False)
             self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
             self.preview_view.setCurrentIndex(self.preview_view.findData('rendered'))
             self.timeline.setValue(self.first_frame)
             self.preview_timer.start(); self.render_follow_timer.start(); self._anchor_details()
+            self.model_memory.setEnabled(False)
             self.status.setText(tr('Rendering saved masks. Stop keeps completed preview frames; editing resumes when rendering stops.'))
-            self.render_worker.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),args)
+            if self.render_warm: self._request_resident_render(args)
+            else: self.render_worker.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),args)
         except Exception as error:
             self.status.setText(str(error)); self._render_finished(1)
 
     def _render_read(self):
         if self.render_worker is None: return
+        if self.render_warm: self._resident_read(); return
         text=bytes(self.render_worker.readAllStandardOutput()).decode(errors='replace')
         if getattr(self,'render_log',None): self.render_log.write(text); self.render_log.flush()
         lines=text.replace('\r','\n').strip().splitlines()
@@ -1463,12 +1610,13 @@ class MaskReviewDialog(QDialog):
     def _render_finished(self,code,*unused):
         self._render_read(); self.preview_timer.stop(); self.render_follow_timer.stop()
         worker,self.render_worker=self.render_worker,None
-        if worker is not None: worker.deleteLater()
+        if worker is not None and not self.render_warm: worker.deleteLater()
         if getattr(self,'render_log',None): self.render_log.close(); self.render_log=None
         if self.render_temp is not None: self.render_temp.cleanup(); self.render_temp=None
         self.canvas.read_only=False; self.render_stop.setEnabled(False)
         for widget,enabled in getattr(self,'_render_disabled',[]): widget.setEnabled(enabled)
         self._render_disabled=[]
+        self.model_memory.setEnabled(True); self._model_memory_details()
         self.render_start.setEnabled(self.render_options is not None)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
         self._load_preview_runs(preferred=getattr(self,'render_run_id',None))
@@ -1926,7 +2074,7 @@ class MaskReviewDialog(QDialog):
         self._set_continuity_hint(region.get('object_name',name)+" · "+summary,tag+"\n"+text)
 
     def _busy(self):
-        return self.worker is not None or self.propagation_worker is not None or self.render_worker is not None
+        return self.worker is not None or self.propagation_worker is not None or self.render_worker is not None or self.memory_busy
 
     def _snapshot(self):
         # Compressed automatic samples are immutable in this editor; share them
@@ -2703,12 +2851,90 @@ class MaskReviewDialog(QDialog):
     def _detect(self):
         self._start_detection(frame_only=False)
 
-    def _start_detection(self, frame_only=False):
+    def _request_warm_detection(self,args):
+        self.warm_request_id=uuid.uuid4().hex
+        self.warm_pending=(json.dumps({'id':self.warm_request_id,'args':args[3:],'keep_gpu':True})+'\n').encode('utf-8')
+        if self.warm_worker is None:
+            process=QProcess(self); self.warm_worker=process; self.warm_ready=False; self.warm_buffer=''
+            process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            process.readyReadStandardOutput.connect(self._warm_read)
+            process.finished.connect(lambda code,*_:self._warm_exit(process,code))
+            process.errorOccurred.connect(lambda error:self._warm_exit(process,1) if error==QProcess.ProcessError.FailedToStart else None)
+            env=QProcessEnvironment.systemEnvironment()
+            if env.value('KUKKIRI_DEVICE')!='cpu':
+                env.insert('CUDA_DEVICE_ORDER','PCI_BUS_ID'); env.insert('CUDA_VISIBLE_DEVICES',str(self.gpu))
+            process.setProcessEnvironment(env)
+            self.worker=process
+            process.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),['-u','-m','kukkiri.detection_worker'])
+        else:
+            self.worker=self.warm_worker
+            self._send_warm_request()
+
+    def _send_warm_request(self):
+        if self.warm_worker is not None and self.warm_ready and self.warm_pending is not None:
+            self.warm_worker.write(self.warm_pending); self.warm_pending=None
+
+    def _warm_read(self):
+        if self.warm_worker is None: return
+        text=bytes(self.warm_worker.readAllStandardOutput()).decode('utf-8',errors='replace')
+        if self.scan_log is not None: self.scan_log.write(text)
+        self.warm_buffer+=text
+        lines=self.warm_buffer.split('\n'); self.warm_buffer=lines.pop()[-65536:]
+        for line in lines:
+            if not line.startswith('kukkiri-warm: '):
+                if self.worker is not None: self.scan_text=(self.scan_text+line+'\n')[-12000:]
+                continue
+            try: data=json.loads(line[len('kukkiri-warm: '):])
+            except ValueError: continue
+            if data.get('event')=='ready':
+                self.warm_ready=True; self._send_warm_request(); continue
+            if data.get('event')=='done' and self.memory_busy and data.get('id')==getattr(self,'memory_request_id',None):
+                self.memory_busy=False; self.detector_state=data.get('report',{}).get('state','released')
+                self.status.setText(str(data.get('error') or tr('Model weights moved to system RAM. The next operation reloads them to GPU.')))
+                self._model_memory_details(); continue
+            if self.worker is None or data.get('id')!=getattr(self,'warm_request_id',None): continue
+            if data.get('event')=='progress':
+                done,total=data['done'],data['total']
+                self.status.setText(f'detect: {done/max(1,total)*100:.1f}% ({done}/{total})')
+            elif data.get('event')=='done':
+                report=data.get('report',{})
+                self.detector_state=report.get('state','cpu' if data.get('code')==0 else 'released')
+                if report:
+                    detail=f"warm detector: reused={report.get('reused')}; CPU acquire {report.get('load_s')}s; scan {report.get('scan_s')}s\n"
+                    if self.scan_log is not None: self.scan_log.write(detail)
+                    self.warm_last_report=report
+                if data.get('error'): self.scan_text+=str(data['error'])
+                self._scan_done(data.get('code',1))
+
+    def _warm_exit(self,process,code):
+        if process is not self.warm_worker: return
+        active=self.worker is process
+        if active:
+            self._warm_read()
+            if self.worker is process:
+                self.scan_text+='\n'+tr('Warm detector worker exited before completing the request.')
+                self._scan_done(1)
+        self.warm_worker=None; self.warm_pending=None; self.warm_ready=False
+        self.detector_state='released'; self.memory_busy=False
+        process.deleteLater()
+        self._model_memory_details()
+
+    def _release_warm_detector(self):
+        if self.warm_worker is not None:
+            process=self.warm_worker
+            process.kill(); process.waitForFinished(5000)
+            self._warm_exit(process,1)
+
+    def _start_detection(self, frame_only=False, interval=False):
         if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
-        self.scan_first, self.scan_stop = (self.fi, self.fi + 1) if frame_only else (self.first_frame, self.stop_frame)
+        if interval and self.detect_start.value()>self.detect_end.value():
+            self.status.setText(tr('Detection start must be at or before its end.')); return
+        self._release_restoration_worker()
+        self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else
+            (self.detect_start.value(),self.detect_end.value()+1) if interval else (self.first_frame,self.stop_frame))
         self.scan_frame_only = frame_only
         selected_backend=self.detector_controls.backend.currentData()
         previous=self.project.get("detector",{}).get("backend","rfdetr")
@@ -2720,11 +2946,13 @@ class MaskReviewDialog(QDialog):
         self.scan_project_path=masks.variant_path(self.src,selected_backend) if changed else self.project_path
         self.scan_temp = tempfile.TemporaryDirectory(prefix="kukkiri_review_")
         self.scan_output = Path(self.scan_temp.name) / "detections.json"
-        self.worker = QProcess(self)
-        self.worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.worker.readyReadStandardOutput.connect(self._scan_read)
-        self.worker.finished.connect(self._scan_done)
-        self.worker.errorOccurred.connect(self._scan_error)
+        self.scan_warm=self.keep_detector_warm.isChecked()
+        if not self.scan_warm:
+            self.worker = QProcess(self)
+            self.worker.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.worker.readyReadStandardOutput.connect(self._scan_read)
+            self.worker.finished.connect(self._scan_done)
+            self.worker.errorOccurred.connect(self._scan_error)
         args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
                 "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
         args += self.detector_controls.arguments()
@@ -2751,6 +2979,8 @@ class MaskReviewDialog(QDialog):
         self.project_group.setEnabled(False)
         self.coverage_group.setEnabled(False)
         self.detect_frame.setEnabled(False)
+        self.detect_group.setEnabled(False)
+        self.model_memory.setEnabled(False)
         self.reset_masks.setEnabled(False)
         self.reset_group.setEnabled(False)
         self.propagation_group.setEnabled(False)
@@ -2761,11 +2991,14 @@ class MaskReviewDialog(QDialog):
         self.cancel_scan.setEnabled(True)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
         self.status.setText(tr("Loading detector; restoration models are not loaded"))
-        self.worker.start(sys.executable, args)
+        if self.scan_warm: self._request_warm_detection(args)
+        else: self.worker.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable), args)
 
     def _scan_read(self):
         if self.worker is None:
             return
+        if self.scan_warm:
+            self._warm_read(); return
         text = bytes(self.worker.readAllStandardOutput()).decode(errors="replace")
         if self.scan_log is not None:
             self.scan_log.write(text)
@@ -2816,7 +3049,7 @@ class MaskReviewDialog(QDialog):
         self._close_scan_log()
         if failed and self.scan_log_path is not None:
             self.status.setText(self.status.text() + "\n" + tr("Detection log: {path}", path=self.scan_log_path))
-        self.worker.deleteLater()
+        if not self.scan_warm: self.worker.deleteLater()
         self.worker = None
         self.scan_temp.cleanup()
         self.scan_temp = None
@@ -2824,6 +3057,8 @@ class MaskReviewDialog(QDialog):
         self.project_group.setEnabled(True)
         self.coverage_group.setEnabled(True)
         self.detect_frame.setEnabled(self.can_detect)
+        self.detect_group.setEnabled(True)
+        self.model_memory.setEnabled(True); self._model_memory_details()
         self.reset_masks.setEnabled(True)
         self.reset_group.setEnabled(True)
         self.propagation_group.setEnabled(True)
@@ -2908,6 +3143,9 @@ class MaskReviewDialog(QDialog):
                 self.continuity_closed=False
                 return
         self.timer.stop()
+        self.meter_timer.stop(); self.meters.close()
+        self._release_warm_detector()
+        self._release_restoration_worker()
         self._cancel_scan()
         self._close_scan_log()
         QApplication.instance().removeEventFilter(self)

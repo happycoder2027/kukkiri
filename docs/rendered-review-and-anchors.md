@@ -62,10 +62,28 @@ the first available frame. Editing is locked while this subprocess runs.
 
 **Stop review render** requests a stop after the current AI batch at a finalized frame. Published
 previews and AI-cache results remain; the temporary review MP4 is discarded. Editing unlocks when the
-worker exits. A persistent log records errors. Review uses one GPU and disables automatic splitting
+render request finishes. A persistent log records errors. Review uses one GPU and disables automatic splitting
 and encoded checkpoint resume to rebuild/display from the review start. Ordinary queue exports retain
 configured checkpoint behavior. Stop does not interrupt an active model kernel or discard already
 computed lookahead. Saving a review render does not mark the final queue export as finished.
+
+**Model memory / 模型内存** retains one active phase's models in the open editor. With **Keep restoration
+weights in GPU memory** enabled, compatible preview renders reuse the loaded model and its GPU engines;
+already-warm LTX shapes skip warmup. **Keep detector loaded between scans** similarly retains a detector
+and, with CUDA, its GPU resources. Confidence or frame-range changes do not rebuild the detector.
+Switching detection/restoration phases releases the other worker, and closing the editor releases both.
+Final queue exports remain separate processes.
+
+**Eject GPU weights to system RAM** moves model tensors to RAM while preserving their original device
+placement for the next request. CUDA graphs and TensorRT engine contexts are dropped and rebuilt when
+needed. LTX's streamed CPU blocks stay on CPU when other tensors return to GPU; staged LTX parks its
+weights in RAM during the primary pass. A CUDA runtime/context can remain after RAM ejection, so VRAM
+need not reach zero. **Release all model memory (GPU + RAM)** terminates both workers and releases that
+context too. These operations keep saved masks, anchors, AI cache and final preview frames.
+
+The footer reports system-wide GPU load, VRAM used/total, CPU load and RAM used/total every two seconds;
+it includes games and other applications. The same monitor is used on the home window. Displayed GB
+values use binary GiB units. Per-panel CPU baselines prevent one panel's timer from skewing the other's.
 
 ## Storage and limits
 

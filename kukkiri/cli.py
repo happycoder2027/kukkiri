@@ -769,7 +769,7 @@ def _small_gpus(args) -> bool:
 _RAN = [False]
 
 
-def main(argv: list[str] | None = None) -> None:
+def parser():
     from functools import partial
     p = argparse.ArgumentParser(prog="kukkiri", description="Restore mosaic-censored video, or add mosaics.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -890,6 +890,11 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--model", help=f"which model: {', '.join(MODELS)} (default: the latest)")
     c.add_argument("--ffmpeg", default=tool("ffmpeg"), help="ffmpeg binary")
     c.add_argument("--gpu", type=int, help="which NVIDIA GPU to use, numbered as in nvidia-smi (default: the first)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    p=parser()
     args = p.parse_args(argv)
     if getattr(args,"detector_weights",None) and getattr(args,"detector","rfdetr")!="yolo-custom":
         p.error("--detector-weights requires --detector yolo-custom")

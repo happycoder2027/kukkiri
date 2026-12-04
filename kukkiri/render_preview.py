@@ -134,7 +134,7 @@ def read_ownership(source,run,source_frame,object_id):
         if (not isinstance(pose,list) or len(pose)!=4 or any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in pose)
                 or not 0<=pose[0]<pose[2]<=1 or not 0<=pose[1]<pose[3]<=1): return None
         shape=result['mask']['shape']
-        if len(shape)!=2 or any(type(v) is not int or not 1<=v<=256 for v in shape): return None
+        if len(shape)!=2 or any(type(v) is not int or not 1<=v<=4096 for v in shape): return None
         if masks.unpack_mask(result['mask']) is None: return None
         return result
     except (OSError,ValueError,TypeError,KeyError): return None

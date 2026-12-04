@@ -40,6 +40,19 @@ def test_atomic_live_partial_preview_sampling_and_complete(scene):
     assert appearance_anchor._pixels(anchor)[...,3].any()
 
 
+def test_realistic_preview_mask_dimensions_allow_anchor_capture(scene):
+    source,project,_=scene
+    image=np.full((720,1280,3),100,np.uint8)
+    writer=previews.PreviewWriter(source,project,fps=30.,step=1)
+    writer.put(0,image); writer.finish()
+    run=previews.runs(source)[0]
+    owner=next(r for r in project['regions'] if r.get('object_track'))
+    ownership=previews.read_ownership(source,run,0,owner['object_id'])
+    assert ownership is not None and max(ownership['mask']['shape'])>256
+    anchor=appearance_anchor.capture(project,owner['object_id'],0,image,ownership=ownership)
+    assert appearance_anchor._pixels(anchor).shape[2]==4
+
+
 def test_eviction_does_not_touch_ai_cache_or_embedded_anchor(scene):
     source,project,image=scene
     root=previews.folder(source); root.parent.mkdir(parents=True)

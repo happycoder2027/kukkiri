@@ -3,6 +3,47 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    'Model memory': ('모델 메모리', '模型内存', '模型記憶體'),
+    'Keep detector loaded between scans': ('탐지 사이에 모델 유지', '在多次检测间保留模型', '在多次偵測間保留模型'),
+    'Keep restoration weights in GPU memory': ('복원 가중치를 GPU에 유지', '保留 GPU 中的修复模型', '保留 GPU 中的修復模型'),
+    'Eject GPU weights to system RAM': ('GPU 가중치를 시스템 RAM으로 이동', '将 GPU 权重移至系统内存', '將 GPU 權重移至系統記憶體'),
+    'Release all model memory (GPU + RAM)': ('모든 모델 메모리 해제 (GPU + RAM)', '释放全部模型内存（显存 + 内存）', '釋放全部模型記憶體（顯示記憶體 + 系統記憶體）'),
+    'Released': ('해제됨', '已释放', '已釋放'),
+    'Detector: {detector} · Restoration: {restoration}': ('탐지기: {detector} · 복원기: {restoration}', '检测模型：{detector} · 修复模型：{restoration}', '偵測模型：{detector} · 修復模型：{restoration}'),
+    'Moving model weights to system RAM…': ('모델 가중치를 시스템 RAM으로 이동 중…', '正在将模型权重移至系统内存…', '正在將模型權重移至系統記憶體…'),
+    'Model weights moved to system RAM. The next operation reloads them to GPU.': ('모델을 RAM으로 이동했습니다. 다음 작업 시 GPU에 다시 올립니다.', '模型权重已移至系统内存，下次操作时重新载入 GPU。', '模型權重已移至系統記憶體，下次操作時重新載入 GPU。'),
+    'Restoration weights moved to system RAM. The next render reloads them to GPU.': ('복원 모델을 RAM으로 이동했습니다. 다음 렌더 시 GPU에 다시 올립니다.', '修复权重已移至系统内存，下次渲染时重新载入 GPU。', '修復權重已移至系統記憶體，下次算繪時重新載入 GPU。'),
+    'Model workers released from GPU and system RAM.': ('GPU와 시스템 RAM에서 모델을 해제했습니다.', '已从显存和系统内存释放模型进程。', '已從顯示記憶體和系統記憶體釋放模型程序。'),
+    'Retain one detector between scans in this editor, on GPU when using CUDA. Eject GPU weights to system RAM to free its GPU model memory while retaining CPU weights. Release clears both. Switching to restoration or closing the editor releases the detector. The first load still reads weights; changing weights replaces the cached model.': (
+        '이 편집기에서 탐지 사이에 모델 하나를 유지하며 CUDA에서는 GPU에 둡니다. RAM 이동은 CPU 가중치를 남기고 GPU 모델 메모리를 비웁니다. 전체 해제는 둘 다 제거합니다. 복원으로 전환하거나 창을 닫으면 탐지기를 해제합니다. 첫 실행은 가중치를 읽고 파일 변경 시 캐시를 교체합니다.',
+        '在此编辑器的多次检测之间保留一个模型，使用 CUDA 时保留在 GPU 上。移至系统内存可释放模型显存并保留 CPU 权重；全部释放则清除两者。切换到修复或关闭编辑器会释放检测模型。第一次仍需读取权重，更换权重会替换缓存模型。',
+        '在此編輯器的多次偵測之間保留一個模型，使用 CUDA 時保留在 GPU 上。移至系統記憶體可釋放模型顯示記憶體並保留 CPU 權重；全部釋放則清除兩者。切換到修復或關閉編輯器會釋放偵測模型。第一次仍需讀取權重，更換權重會取代快取模型。'),
+    'Retain restoration weights between preview renders in this editor. Eject moves weights to RAM and frees GPU graphs/engines; the next render uploads/rebuilds them. Release drops both weights and the CUDA context. Switching detection/restoration releases the other worker. Staged LTX keeps its safe phase-based GPU/RAM policy.': (
+        '이 편집기에서 미리보기 렌더 사이에 복원 가중치를 유지합니다. RAM 이동은 GPU 그래프/엔진을 해제하며 다음 렌더 때 업로드/재구성합니다. 전체 해제는 가중치와 CUDA 컨텍스트를 제거합니다. 탐지/복원 전환 시 다른 모델을 해제합니다. 단계별 LTX는 GPU/RAM 분할 정책을 유지합니다.',
+        '在此编辑器的多次预览渲染之间保留修复权重。移至内存会释放 GPU 计算图和引擎，下次渲染时上传并重建。全部释放会清除权重及 CUDA 上下文。切换检测 / 修复会释放另一进程。分阶段 LTX 仍遵循原有 GPU / 内存分配策略。',
+        '在此編輯器的多次預覽算繪之間保留修復權重。移至記憶體會釋放 GPU 計算圖和引擎，下次算繪時上傳並重建。全部釋放會清除權重及 CUDA 上下文。切換偵測 / 修復會釋放另一程序。分階段 LTX 仍遵循原有 GPU / 記憶體分配策略。'),
+    'Redetect a frame range': ('프레임 구간 재탐지', '重新检测指定帧区间', '重新偵測指定影格區間'),
+    'Detection start frame (included)': ('탐지 시작 프레임 (포함)', '检测起始帧（包含）', '偵測起始影格（包含）'),
+    'Detection end frame (included)': ('탐지 종료 프레임 (포함)', '检测结束帧（包含）', '偵測結束影格（包含）'),
+    'Set start to current frame': ('현재 프레임을 시작으로', '将当前帧设为起点', '將目前影格設為起點'),
+    'Set end to current frame': ('현재 프레임을 끝으로', '将当前帧设为终点', '將目前影格設為終點'),
+    'Redetect selected frame range — replace edits': ('선택 구간 재탐지 — 편집 교체', '重新检测此帧区间（替换修改）', '重新偵測此影格區間（取代修改）'),
+    'Detection start must be at or before its end.': ('탐지 시작은 종료보다 늦을 수 없습니다.', '检测起始帧不能晚于结束帧。', '偵測起始影格不能晚於結束影格。'),
+    'Keep detector warm in system RAM': ('탐지기를 시스템 RAM에 유지', '将检测模型保留在系统内存中', '將偵測模型保留在系統記憶體中'),
+    'Release warm detector': ('유지 중인 탐지기 해제', '释放内存中的检测模型', '釋放記憶體中的偵測模型'),
+    'Warm detector worker exited before completing the request.': ('탐지 작업 완료 전에 재사용 프로세스가 종료되었습니다.', '常驻检测进程在完成任务前退出。', '常駐偵測程序在完成任務前結束。'),
+    'Source frame numbers; both endpoints are included. Redetection replaces custom masks, object assignments and anchors inside this range. Outside frames and the review/export cut stay unchanged. Undo is available.': (
+        '원본 프레임 번호이며 양 끝을 포함합니다. 구간 안의 사용자 마스크, 물체 지정, 앵커를 재탐지로 교체합니다. 구간 밖과 검토/출력 범위는 유지됩니다. 실행 취소 가능.',
+        '使用原视频帧号，包含起止两帧。重新检测会替换此区间内的自定义蒙版、对象关联和外观锚点；区间外的帧及检查 / 导出裁剪范围不变。可撤销。',
+        '使用原影片影格編號，包含起止兩影格。重新偵測會取代此區間內的自訂遮罩、物件關聯和外觀錨點；區間外的影格及檢查 / 匯出裁剪範圍不變。可復原。'),
+    'Optional: retain one CPU detector in a reusable worker between scans in this editor. GPU allocations are released after each scan; a CUDA context can remain until Release. Closing this editor or starting restoration releases the worker. The first load still reads weights; changing weights replaces the cached model.': (
+        '선택 사항: 이 편집기에서 탐지 사이에 CPU 모델 하나를 유지합니다. 탐지 후 모델 GPU 메모리는 해제하지만 CUDA 런타임은 해제 버튼까지 남을 수 있습니다. 편집기를 닫거나 복원을 시작하면 해제합니다. 첫 실행은 가중치를 읽으며 가중치 변경 시 모델을 교체합니다.',
+        '可选：在此编辑器的多次检测之间，用常驻进程保留一个 CPU 检测模型。每次检测后模型移回系统内存；CUDA 运行时可能保留少量显存，点击释放后清除。关闭编辑器或开始修复也会释放进程。第一次仍需读取权重，更换权重会替换缓存模型。',
+        '可選：在此編輯器的多次偵測之間，用常駐程序保留一個 CPU 偵測模型。每次偵測後模型移回系統記憶體；CUDA 執行環境可能保留少量顯示記憶體，點擊釋放後清除。關閉編輯器或開始修復也會釋放程序。第一次仍需讀取權重，更換權重會取代快取模型。'),
+    'System-wide GPU load, VRAM used/total, CPU load and RAM used/total. Other applications are included. Updates every two seconds.': (
+        '시스템 전체 GPU 사용률, VRAM 사용/전체, CPU 사용률, RAM 사용/전체입니다. 다른 앱을 포함하며 2초마다 갱신합니다.',
+        '显示全系统 GPU 使用率、显存已用 / 总量、CPU 使用率和内存已用 / 总量，包含其他应用。每两秒更新。',
+        '顯示全系統 GPU 使用率、顯示記憶體已用 / 總量、CPU 使用率和記憶體已用 / 總量，包含其他應用程式。每兩秒更新。'),
     'Source': ('원본', '原视频', '原影片'),
     'Last rendered result': ('렌더 결과', '已渲染结果', '已算繪結果'),
     'Rendered review': ('렌더 결과 검토', '渲染结果检查', '算繪結果檢查'),

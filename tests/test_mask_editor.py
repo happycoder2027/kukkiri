@@ -1717,6 +1717,75 @@ def test_scoped_detection_command_contains_the_selected_period(section_dialog, m
     section_dialog._scan_done(1)
 
 
+def test_redetect_explicit_frames_preserves_review_bounds_and_rejects_reversed_range(dialog,monkeypatch):
+    d=dialog; calls=[]; releases=[]
+    monkeypatch.setattr(d,'_release_restoration_worker',lambda:releases.append(True))
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
+    d.detect_start.setValue(4); d.detect_end.setValue(2)
+    d._start_detection(interval=True)
+    assert not calls and d.worker is None and not releases
+    d.timeline.setValue(1); d.detect_start_here.click()
+    d.timeline.setValue(3); d.detect_end_here.click()
+    d._start_detection(interval=True)
+    assert (d.scan_first,d.scan_stop)==(1,4)
+    assert releases==[True]
+    args=calls[0]
+    assert float(args[args.index('--start')+1])==1/6
+    assert float(args[args.index('--duration')+1])==.5
+    assert d.first_frame==0 and d.stop_frame==6 and not d.detect_group.isEnabled()
+    d._scan_done(1)
+    assert d.detect_group.isEnabled() and not d._busy()
+
+
+def test_warm_worker_ready_protocol_reuses_process_and_can_be_released(dialog,monkeypatch):
+    d=dialog; starts=[]; writes=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
+    monkeypatch.setattr(editor.QProcess,'write',lambda self,payload:writes.append(bytes(payload)))
+    d.keep_detector_warm.setChecked(True)
+    d._start_detection(frame_only=True)
+    process=d.warm_worker
+    assert process is d.worker and starts==[['-u','-m','kukkiri.detection_worker']] and not writes
+    d.warm_ready=True; d._send_warm_request()
+    import json
+    first=json.loads(writes[0]); assert '--duration' in first['args']
+    d._scan_done(1)
+    assert d.warm_worker is process and d.worker is None
+    d.timeline.setValue(2); d._start_detection(frame_only=True)
+    assert d.worker is process and len(starts)==1 and len(writes)==2
+    d._scan_done(1)
+    d._release_warm_detector()
+    assert d.warm_worker is None and not d._busy()
+
+
+def test_editor_has_live_resource_stats_without_stealing_preview_height(dialog):
+    assert dialog.meter_timer.isActive() and dialog.meter_timer.interval()==2000
+    assert 'RAM' in dialog.meter_label.text()
+    assert dialog.meter_label.toolTip()
+
+
+def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkeypatch):
+    import json
+    from collections import deque
+    d=dialog
+    monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
+    monkeypatch.setattr(editor.QProcess,'write',lambda *a:None)
+    d.keep_detector_warm.setChecked(True)
+    d.detect_start.setValue(1); d.detect_end.setValue(2)
+    d._start_detection(interval=True)
+    fresh=masks.inspect_source(d.src)
+    masks.add_region(fresh,1,[[.2,.2],[.6,.2],[.6,.7],[.2,.7]],1,2)
+    masks.save(fresh,d.scan_output)
+    events=[{'event':'ready'},{'event':'done','id':'stale-request','code':1},
+            {'event':'progress','id':d.warm_request_id,'done':2,'total':2},
+            {'event':'done','id':d.warm_request_id,'code':0,'report':{'reused':True,'load_s':.001,'scan_s':.02}}]
+    chunks=deque([('\n'.join('kukkiri-warm: '+json.dumps(e) for e in events)+'\n').encode()])
+    monkeypatch.setattr(editor.QProcess,'readAllStandardOutput',lambda self:chunks.popleft() if chunks else b'')
+    d._warm_read()
+    assert d.worker is None and d.warm_worker is not None and d.dirty
+    assert d.warm_last_report['reused']
+    assert d.project['regions'] and all(1<=r['start']<=r['end']<=2 for r in d.project['regions'])
+
+
 def test_regions_outside_review_period_are_hidden_but_preserved(section_dialog):
     d = section_dialog
     points = [[.2, .2], [.4, .2], [.4, .5], [.2, .5]]
@@ -1924,6 +1993,37 @@ def test_review_render_saves_starts_follows_and_stops_without_closing_editor(dia
     assert d.render_worker is None and not d.canvas.read_only and d.object_group.isEnabled()
     assert render_preview.read_frame(d.src,d._selected_preview(),1) is not None
     assert d.render_log_path.exists()
+
+
+def test_resident_render_reuses_worker_and_has_cpu_and_full_ejection_controls(dialog,monkeypatch):
+    import json
+    from collections import deque
+    d=dialog; starts=[]; writes=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
+    monkeypatch.setattr(editor.QProcess,'write',lambda self,payload:writes.append(json.loads(bytes(payload))))
+    d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
+    d.keep_restoration_warm.setChecked(True)
+    masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
+    d._list(); d._refresh(); d._render_review()
+    process=d.restoration_worker
+    assert process is d.render_worker and starts==[['-u','-m','kukkiri.restoration_worker']]
+    def emit(data):
+        chunks=deque([('kukkiri-resident: '+json.dumps(data)+'\n').encode()])
+        monkeypatch.setattr(editor.QProcess,'readAllStandardOutput',lambda self:chunks.popleft() if chunks else b'')
+        d._resident_read()
+    emit({'event':'ready'})
+    assert writes[-1]['args'][0]=='restore' and writes[-1]['id']==d.render_run_id
+    emit({'event':'done','id':d.render_run_id,'code':0,'state':'gpu'})
+    assert d.render_worker is None and d.restoration_worker is process and d.model_to_cpu.isEnabled()
+    d._models_to_cpu()
+    assert writes[-1]['action']=='cpu' and d.memory_busy
+    emit({'event':'done','id':d.memory_request_id,'code':0,'state':'cpu'})
+    assert not d.memory_busy and d.resident_state=='cpu'
+    d._render_review()
+    assert d.restoration_worker is process and len(starts)==1
+    emit({'event':'done','id':d.render_run_id,'code':0,'state':'gpu'})
+    d._release_all_models()
+    assert d.restoration_worker is None and d.resident_state=='released'
 
 
 def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):

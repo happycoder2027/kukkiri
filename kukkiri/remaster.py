@@ -220,16 +220,30 @@ def _above_1080p(info: dict, cfg: RemasterConfig) -> bool:
 
 
 def _load_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batch: int, big: bool = False):
-    if os.environ.get("KUKKIRI_KEEP_MODELS") != "1" or (cfg.ltx and _ltx_staged(big)):
+    if os.environ.get("KUKKIRI_KEEP_MODELS") != "1":
         return _build_models(weights_dir, cfg, threshold, batch, big)
+    from kukkiri import model_lifecycle
+    from kukkiri.weights import restorer_weights,ltx_paths
+    revisions=[]
+    try:
+        paths=[restorer_weights(Path(weights_dir))]
+        if cfg.ltx: paths.extend(ltx_paths(Path(weights_dir)))
+        for path in paths:
+            stat=path.stat(); revisions.append((str(path.resolve()),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
+    except (OSError,ValueError): revisions.append(('missing',))
     stamp=None
     if cfg.detector_weights and Path(cfg.detector_weights).is_file():
         stat=Path(cfg.detector_weights).stat(); stamp=(stat.st_size,stat.st_mtime_ns)
     key = (str(weights_dir), cfg.detector_size, cfg.detector_backend,cfg.detector_weights,stamp,cfg.vr, cfg.ltx, cfg.ltx_min_size, cfg.ltx_compile,
-           cfg.mask_review is not None, threshold, batch)
+           cfg.mask_review is not None, 0 if cfg.mask_review is not None else threshold, batch,
+           big,cfg.ltx and _ltx_staged(big),device.pick().value,tuple(revisions))
     if key not in _MODEL_CACHE:
-        _MODEL_CACHE.clear()
-        _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch)
+        model_lifecycle.clear(_MODEL_CACHE)
+        _MODEL_CACHE[key] = _build_models(weights_dir, cfg, threshold, batch,big)
+    entry=_MODEL_CACHE[key]
+    if isinstance(entry,tuple) and len(entry)==2:
+        model_lifecycle.resume(entry[1])
+        if hasattr(entry[1],'make_ltx'): entry[1].ltx=None
     return _MODEL_CACHE[key]
 
 
@@ -274,7 +288,15 @@ def _build_models(weights_dir: Path, cfg: RemasterConfig, threshold: float, batc
 
         if _ltx_staged(big):
             restorer.ltx = None
-            restorer.make_ltx = lambda: LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=0)
+            def make_ltx():
+                if os.environ.get('KUKKIRI_KEEP_MODELS')!='1':
+                    return LtxRestorer(weights_dir,compile=compile_ok,resident_blocks=0)
+                if getattr(restorer,'_resident_ltx',None) is None:
+                    restorer._resident_ltx=LtxRestorer(weights_dir,compile=compile_ok,resident_blocks=0)
+                placement=getattr(restorer,'_phase_placement',None)
+                if placement is not None: placement.resume()
+                return restorer._resident_ltx
+            restorer.make_ltx=make_ltx
         else:
             restorer.ltx = LtxRestorer(weights_dir, compile=compile_ok, resident_blocks=_ltx_resident_blocks())
         restorer.ltx_min_size = cfg.ltx_min_size
@@ -895,7 +917,8 @@ def _remaster_once(
             ltx = restorer.make_ltx()
             if ltx.compiled:
                 preparing("Compiling and warming LTX (the first run can take several minutes)")
-                ltx.warm(CLIP)
+                from kukkiri.model_lifecycle import warm_ltx
+                warm_ltx(ltx,CLIP)
             t_pass[0] = time.time()
 
             def ltx_progress(k, n, fk=0, fn=0):
@@ -906,8 +929,14 @@ def _remaster_once(
                                                                min_window=CLIP + 64, **rng), ltx,
                                       restorer.ltx_min_size, work / "ltx", ltx_progress,
                                       clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=cache_history)
+            if os.environ.get('KUKKIRI_KEEP_MODELS')=='1':
+                from kukkiri.model_lifecycle import ModelPlacement
+                # Staged mode must free LTX GPU weights before primary engines
+                # run, but can keep its CPU weights for the next preview.
+                restorer._phase_placement=ModelPlacement(type('LtxWeights',(),{'ltx':ltx})())
+                restorer._phase_placement.park()
             ltx = None
-            health.pinned["bytes"] = 0
+            if os.environ.get('KUKKIRI_KEEP_MODELS')!='1': health.pinned["bytes"] = 0
             staged.release_gpu()
             restorer.ltx = staged.ReplayLtx(results)
             if progress:
@@ -929,7 +958,8 @@ def _remaster_once(
             if checkpoint is None or checkpoint.resume_frame<n_frames: restorer.warm(CANVAS_SIZE)
             if (checkpoint is None or checkpoint.resume_frame<n_frames) and getattr(restorer, "ltx", None) is not None and restorer.ltx.compiled:
                 preparing("Compiling and warming LTX (the first run can take several minutes)")
-                restorer.ltx.warm(CLIP)
+                from kukkiri.model_lifecycle import warm_ltx
+                warm_ltx(restorer.ltx,CLIP)
             source = JobSource(len(frames), maxsize=256,resume_frame=checkpoint.resume_frame if checkpoint is not None else 0)
             producer = threading.Thread(target=produce, args=(frames, source), daemon=True)
         if producer:
