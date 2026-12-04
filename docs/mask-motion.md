@@ -65,6 +65,10 @@ The brush cursor previews its owner color and name, with a plus for paint or das
 Selecting a named object locks both modes to it, including when **Paint/draw into this object** is off.
 Erasing outside its actual mask cannot jump to another overlapping object or unhide a hidden owner.
 Wheel zoom/middle-button panning are view operations; brush diameter remains in source pixels.
+Ctrl+wheel over the canvas adjusts brush diameter by 5 source pixels per tick. With paint/erase active
+and the canvas focused, Tab/Shift+Tab cycles eligible named objects in layer order; the owner badge and
+color follow selection. Hidden/excluded objects are skipped, and ordinary regions are used when no
+named object is eligible. Text and numeric fields keep normal Tab navigation.
 
 ## Generated test clip
 

@@ -432,6 +432,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             return False
 
     done = {i: n_out(*bounds[i]) for i in range(len(bounds)) if whole(i)}
+    resumed_parts=set(done)
     for i in set(range(len(bounds))) - set(done):
         (job / f"part{i:03d}.json").unlink(missing_ok=True)
         for stale in (part_path(job, i, cfg.codec), part_path(job, i, cfg.codec).with_suffix(f".{cfg.codec}.tmp")):
@@ -598,6 +599,9 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
             finally:
                 if f is not None:
                     f.close()
+            if i in resumed_parts:
+                from kukkiri.reuse import from_checkpoint
+                r=dict(r,reuse=from_checkpoint(r.get('reuse')))
             results.append((written, r))
             written += n_out(*bounds[i])
         if mux is None:
@@ -633,6 +637,10 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
     if progress:
         progress(ProgressEvent(100.0, "remux", total_out, total_out, 0.0))
     first_r = results[0][1]
+    import logging
+    from kukkiri.reuse import combine,log_summary
+    reuse_stats=combine([r.get('reuse') for _,r in results])
+    log_summary(logging.getLogger(__name__),reuse_stats)
     return RemasterResult(
         output=str(dst), duration_s=float(info.get("duration") or 0), frames=sum(r["frames"] for _, r in results),
         frames_touched=sum(r["frames_touched"] for _, r in results), n_tracks=sum(r["n_tracks"] for _, r in results),
@@ -642,6 +650,7 @@ def _split_once(src, dst, weights_dir, cfg, gpus, part_minutes, threshold, ffmpe
         output_bytes=dst.stat().st_size,
         tracks=[(s + off, e + off, a) for off, r in results for s, e, a in r["tracks"]],
         n_face_tracks=sum(r.get("n_face_tracks", 0) for _, r in results),
+        reuse=reuse_stats,
     )
 
 

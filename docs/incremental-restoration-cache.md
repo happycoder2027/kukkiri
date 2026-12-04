@@ -38,6 +38,13 @@ multi-gigabyte models. A changed source, model, renderer code, inference policy 
 invalidates the corresponding identity. Storage preferences do not invalidate completed split-job resumes.
 
 Logs include **Restored-clip cache** hit/miss/write/error statistics, also included in performance data.
+After successful output verification, the log also shows **AI result reuse: N%**, split into ordinary
+cache and checkpoint percentages. This is weighted by each requested AI clip's frame count, including
+overlapping windows and separate objects; it measures retained AI results, not elapsed-time savings or
+the fraction of the final MP4 copied. Partial primary batches may still execute neighboring cached slots.
+Staged LTX retains its real cache provenance; split jobs aggregate recorded frame totals. Older split
+parts without reuse measurements are reported as unavailable. A terminal checkpoint retry also logs
+**Recovered output reused: 100%**. Raw counts remain available for diagnosis.
 Unavailable storage or a corrupt entry falls back to normal inference. Storage uses validated, bounded,
 lossless raw or zlib payloads, atomic writes and cross-process locking. Least-recently-used entries are
 evicted to stay within the selected budget. Publication is asynchronous with at most two owned clips
@@ -156,6 +163,12 @@ and not necessarily the entire remaining video. Warm/cold render equivalence is 
 execution policies; cache hits retain the exact saved output bytes.
 
 ## Validation
+
+The brush-shortcut/reuse-percentage update passed **774 tests, 15 skipped**, followed by **20 passed,
+3 skipped** for the final split/recovery reporting check. Tests verify cold/warm percentages,
+length-weighted mixed reuse, staged LTX provenance and recovered-output logging. GUI tests cover
+Tab object cycling, hidden-owner filtering, ordinary text-field Tab behavior, Ctrl-wheel sizing,
+fine wheel increments, clamping and preserving plain-wheel zoom. Generated CPU-only content was used.
 
 The checkpoint/zoom/object-brush/keyframe release passed the complete CPU-only regression suite:
 **768 passed, 15 skipped**. New recovery tests compare pre-encode frames and temporal state after

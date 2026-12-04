@@ -73,6 +73,12 @@ def check_disk(work: Path, n_clips: int, clip_bytes: float = CLIP_BYTES) -> None
                             "or point the temporary folder (TEMP) at a drive with more room.")
 
 
+class LtxResults(dict):
+    def __init__(self):
+        super().__init__()
+        self.reused={}
+
+
 def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=None,
              *,clip_cache=None,cache_namespace=None,cache_history=None) -> dict:
     from kukkiri.geometry import SEAM, build_fixed_canvas_gpu, keep_lead, lead_canvas
@@ -80,7 +86,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
     jobs = sorted(((sp[0], sp[-1], tr, sp) for kind, job in events if kind == "job"
                    for _, tr, sp, _ in [job] if routes_to_ltx(tr, sp, min_size, frames.hw[0])),
                   key=lambda j: (j[0], j[1]))
-    out, k, head = {}, 0, 0
+    out, k, head = LtxResults(), 0, 0
     starts, leads = {(j[2].track_id, j[0]) for j in jobs}, {}
     lead_keys={}
     clip_frames, done_frames = sum(len(j[3]) for j in jobs), [0]
@@ -104,6 +110,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
             fish = bool(getattr(tr, "fisheye", None))
             lead = lead_canvas(prev, cc, frames, ltx.canvas) if prev and not fish else None
             key,restored=(None,None) if fish else lookup(clip_cache,cache_namespace,cc,'ltx',ltx,lead=lead)
+            out.reused[(tr.track_id,sp[0])]=restored is not None
             if cache_history is not None: cache_history.record(cc,'ltx',key,parent_key=parent_key if lead is not None else None)
             if restored is None:
                 restored = ltx.restore_canvas(cc.crops, lead)
@@ -147,6 +154,7 @@ class ReplayLtx:
 
     def __init__(self, results: dict):
         self.results = results
+        self.reused=getattr(results,'reused',{})
 
     def warm(self, n_frames: int) -> None:
         pass

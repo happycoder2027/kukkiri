@@ -350,6 +350,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         "frames": 0,
         "groups": {},
     }
+    from kukkiri import reuse
+    tstats['reuse']=reuse.empty()
     release = getattr(frames, "release", None)
 
     import torch
@@ -519,6 +521,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
         from kukkiri.render_identity import lookup
         from kukkiri.geometry import clip_canvas_layout
         skipped={k for k,job in enumerate(group) if job[2][-1]<resume_frame}
+        for k in skipped: reuse.record(tstats['reuse'],group[k][2],'checkpoint')
         if len(skipped)==len(group): return
         first_active=next(k for k in range(len(group)) if k not in skipped)
         _bcc = (
@@ -546,9 +549,11 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 if saved is not None:
                     record,outs[k]=saved; keys[k]=record['key']; policy=record['spec'].get('group_policy')
                     tstats['checkpoint_clips_reused']=tstats.get('checkpoint_clips_reused',0)+1
+                    reuse.record(tstats['reuse'],sp,'checkpoint')
                 else:
                     ccs[k]=_bcc(tr,sp,frames,CANVAS_SIZE)
                     keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
+                    reuse.record(tstats['reuse'],sp,'cache' if outs[k] is not None else 'generated')
                 if cache_history is not None: cache_history.record(ccs[k],'primary',keys[k],group_policy=policy,job_id=tr.track_id)
             misses=[k for k in active_small if outs[k] is None]
             token = limits.begin()
@@ -592,6 +597,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if saved is not None:
                 record,outs[k]=saved; key=record['key']
                 tstats['checkpoint_clips_reused']=tstats.get('checkpoint_clips_reused',0)+1
+                reuse.record(tstats['reuse'],sp,'checkpoint')
                 if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=record.get('parent_key'),job_id=tr.track_id)
                 if wts.get(sp[-1],1.)<1.:
                     leads[(tr.track_id,sp[-1]-SEAM+1)]=keep_lead(ccs[k],outs[k])
@@ -604,6 +610,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
                 key,outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'ltx',ltx,lead=lead)
+                reuse.record(tstats['reuse'],sp,'cache' if outs[k] is not None else 'generated')
                 if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=parent_key if lead is not None else None,job_id=tr.track_id)
                 if outs[k] is None:
                     outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
@@ -616,6 +623,8 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     lead_keys[(tr.track_id,sp[-1]-SEAM+1)]=key
             else:
                 outs[k] = ltx.restore_clip(tr, sp, ccs[k])
+                cached=getattr(ltx,'reused',{}).get((tr.track_id,sp[0]),False)
+                reuse.record(tstats['reuse'],sp,'cache' if cached else 'generated')
                 tstats["ltx_clips"] += 1
             tstats["ltx_s"] += _time.perf_counter() - started
         for k in small:

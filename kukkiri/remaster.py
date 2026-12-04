@@ -120,6 +120,7 @@ class RemasterResult:
     output_bytes: int = 0
     tracks: list[tuple[int, int, float]] = field(default_factory=list)
     n_face_tracks: int = 0
+    reuse: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -633,6 +634,10 @@ def _remaster_once(
                     fields.update(output=str(dst),total_s=round(time.time()-t0,1),remaster_s=0.,
                                   output_bytes=dst.stat().st_size,output_bitrate=int(checked.get('bit_rate') or 0))
                     result=RemasterResult(**fields)
+                    from kukkiri import reuse
+                    result.reuse=reuse.from_checkpoint(result.reuse)
+                    reuse.log_summary(logger,result.reuse)
+                    logger.warning('Recovered output reused: 100.0%; no AI or encoding required')
                     recovered.complete()
                     shutil.rmtree(work,ignore_errors=True)
                     if progress: progress(ProgressEvent(100.,'remux',expected,expected,0.))
@@ -966,6 +971,7 @@ def _remaster_once(
         print("performance: " + json.dumps(source.timing), file=sys.stderr, flush=True)
     if clip_cache is not None:
         logger.warning('Restored-clip cache: %s',json.dumps(clip_cache.stats))
+    reuse_stats=source.timing.get('reuse') if source is not None and hasattr(source,'timing') else None
 
     if progress:
         progress(ProgressEvent(99.0, "remux", n_frames, n_frames, 5.0))
@@ -976,7 +982,7 @@ def _remaster_once(
                 frames_touched=len(touched),n_tracks=int(d.get('n_tracks',0)),n_clips=int(d.get('n_windows',0)),
                 detect_s=0.,remaster_s=round(remaster_s,1),total_s=round(time.time()-t0,1),
                 width=frames.hw[1],height=frames.hw[0],fps=round(fps,3),source_bitrate=int(input_bitrate or 0),tracks=tracks,
-                n_face_tracks=pstats.get('n_face_tracks',0))))
+                n_face_tracks=pstats.get('n_face_tracks',0),reuse=reuse_stats)))
         mux.close()
         publish_live()
         output_info={} if part else probe(dst)
@@ -990,7 +996,9 @@ def _remaster_once(
             n_clips=int(d.get('n_windows',0)),detect_s=0.,remaster_s=round(remaster_s,1),
             total_s=round(time.time()-t0,1),width=frames.hw[1],height=frames.hw[0],fps=round(fps,3),
             source_bitrate=int(input_bitrate or 0),output_bitrate=int(output_info.get('bit_rate') or 0),
-            output_bytes=dst.stat().st_size,tracks=tracks,n_face_tracks=pstats.get('n_face_tracks',0))
+            output_bytes=dst.stat().st_size,tracks=tracks,n_face_tracks=pstats.get('n_face_tracks',0),reuse=reuse_stats)
+        from kukkiri.reuse import log_summary
+        log_summary(logger,reuse_stats,whole_picture=cfg.full_frame)
         if progress: progress(ProgressEvent(100.0,'remux',n_frames,n_frames,0.0))
         if checkpoint is not None: checkpoint.complete()
     except BaseException:

@@ -134,3 +134,61 @@ def test_animated_object_part_is_authoritative_for_preview_and_brush_target(dial
     assert d.canvas._display_detection(a,(64,96)) is None
     assert d.canvas._display_detection(animated,(64,96)) is None
 
+
+def test_tab_cycles_named_brush_owners_and_preserves_tool_and_masks(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    d,a,b=dialog
+    d.tool.setCurrentIndex(d.tool.findData('erase'))
+    d.canvas.setFocus()
+    before=copy.deepcopy(d.project)
+    QTest.keyClick(d.canvas,Qt.Key.Key_Tab)
+    assert d.canvas.brush_preview()['object_id']==b['object_id']
+    assert d.current_id==b['id'] and d.tool.currentData()=='erase'
+    QTest.keyClick(d.canvas,Qt.Key.Key_Tab)
+    assert d.canvas.brush_preview()['object_id']==a['object_id']
+    QTest.keyClick(d.canvas,Qt.Key.Key_Backtab,Qt.KeyboardModifier.ShiftModifier)
+    assert d.canvas.brush_preview()['object_id']==b['object_id']
+    assert d.project==before and not d.dirty
+    d.object_name.setFocus()
+    QTest.keyClick(d.object_name,Qt.Key.Key_Tab)
+    assert d.current_id==b['id'] and not d.canvas.hasFocus()
+
+
+def test_tab_skips_hidden_objects_and_disabled_fragments(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    d,a,b=dialog
+    mask_objects.set_hidden(d.project,b['object_id'],0,1,True)
+    d.tool.setCurrentIndex(d.tool.findData('paint'))
+    d.canvas.setFocus()
+    QTest.keyClick(d.canvas,Qt.Key.Key_Tab)
+    assert d.canvas.brush_preview()['object_id']==a['object_id']
+
+
+def test_ctrl_wheel_changes_source_brush_size_without_zooming(dialog):
+    from PySide6.QtCore import QPoint,QPointF,Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    d,a,b=dialog
+    d.tool.setCurrentIndex(d.tool.findData('paint'))
+    zoom=d.canvas.zoom; size=d.brush_size.value()
+    before=copy.deepcopy(d.project)
+    def scroll(delta,control=True):
+        position=QPointF(d.canvas.width()/2,d.canvas.height()/2)
+        event=QWheelEvent(position,QPointF(d.canvas.mapToGlobal(position.toPoint())),QPoint(),QPoint(0,delta),
+                          Qt.MouseButton.NoButton,Qt.KeyboardModifier.ControlModifier if control else Qt.KeyboardModifier.NoModifier,
+                          Qt.ScrollPhase.ScrollUpdate,False)
+        QApplication.sendEvent(d.canvas,event)
+    scroll(60); assert d.brush_size.value()==size
+    scroll(60); assert d.brush_size.value()==d.canvas.brush_size==size+5
+    scroll(-120); assert d.brush_size.value()==size
+    assert d.canvas.zoom==zoom and d.project==before and not d.dirty
+    d.brush_size.setValue(512); scroll(120); assert d.canvas.brush_size==512
+    d.brush_size.setValue(1); scroll(-120); assert d.canvas.brush_size==1
+    scroll(120,control=False); assert d.canvas.zoom>zoom
+    d.tool.setCurrentIndex(d.tool.findData('edit'))
+    d.brush_size.setValue(65); zoom=d.canvas.zoom
+    scroll(120)
+    assert d.canvas.brush_size==70 and d.canvas.zoom==zoom
+

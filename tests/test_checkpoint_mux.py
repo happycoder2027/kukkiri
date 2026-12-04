@@ -14,7 +14,7 @@ from kukkiri.video_io import probe
 
 
 @pytest.mark.parametrize('failure',['mid_render','final_mux','output_verify'])
-def test_generated_cut_recovers_encoding_and_audio_without_repeating_ai(tmp_path,monkeypatch,failure):
+def test_generated_cut_recovers_encoding_and_audio_without_repeating_ai(tmp_path,monkeypatch,failure,caplog):
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'): pytest.skip('needs ffmpeg and ffprobe')
     monkeypatch.setenv('KUKKIRI_DEVICE','cpu')
     monkeypatch.setenv('KUKKIRI_PRIMARY_BATCH','1')
@@ -76,6 +76,7 @@ def test_generated_cut_recovers_encoding_and_audio_without_repeating_ai(tmp_path
         monkeypatch.setattr(video_io_sw,'FfmpegFrameStore',forbidden)
     assert cli._restore_one(source,output,args)==0
     assert len(calls)==cold_calls
+    assert 'AI result reuse: 100.0%' in caplog.text
     info=probe(output)
     assert info['nb_frames']==6 and abs(info['duration']-.6)<.15
     audio=subprocess.run(['ffprobe','-v','error','-select_streams','a','-show_entries','stream=index',

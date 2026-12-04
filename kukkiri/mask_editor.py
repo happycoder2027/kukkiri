@@ -42,6 +42,7 @@ class MaskCanvas(QWidget):
     context_requested = Signal(object)
     zoom_changed = Signal(float)
     brush_owner_changed = Signal(object)
+    brush_size_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,6 +63,7 @@ class MaskCanvas(QWidget):
         self.processing_hw=None
         self._export_cache=None
         self._brush_owner_hint=None
+        self._brush_wheel=0.
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -115,6 +117,15 @@ class MaskCanvas(QWidget):
 
     def wheelEvent(self,event):
         if self.frame is None: event.ignore(); return
+        if event.modifiers()&Qt.KeyboardModifier.ControlModifier:
+            delta=event.angleDelta().y()/120 or event.pixelDelta().y()/40
+            self._brush_wheel+=delta
+            steps=math.trunc(self._brush_wheel)
+            self._brush_wheel-=steps
+            if steps:
+                self.interaction.emit()
+                self.brush_size_requested.emit(max(1,min(512,self.brush_size+steps*5)))
+            event.accept(); return
         if self.stroke is not None or self.move_drag is not None or self.anchor is not None or self.drag is not None:
             event.accept(); return
         delta=event.angleDelta().y()/120 or event.pixelDelta().y()/240
@@ -849,9 +860,11 @@ class MaskReviewDialog(QDialog):
         self.brush_size.setSuffix(" px")
         self.brush_size.setEnabled(False)
         self.brush_size.valueChanged.connect(lambda size: (setattr(self.canvas, "brush_size", size), self.canvas.update()))
+        self.canvas.brush_size_requested.connect(self.brush_size.setValue)
         self.brush_size.setToolTip(tr("Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key."))
         self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
         _help_on(tr("C/V: decrease/increase brush diameter by 5 px."),self.brush_size)
+        _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.brush_size,self.tool)
         self.tool_help,self.brush_size_help=self.tool.toolTip(),self.brush_size.toolTip()
         add = QPushButton(tr("Add region"))
         add.clicked.connect(self._new)
@@ -1134,6 +1147,7 @@ class MaskReviewDialog(QDialog):
         self.zoom_reset=QPushButton()
         self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
         self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels."))
+        _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
         self.zoom_reset.clicked.connect(self.canvas.reset_view)
         self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
         _help_on(self.zoom_reset.toolTip(),self.editor_help)
@@ -1866,6 +1880,36 @@ class MaskReviewDialog(QDialog):
         self.timeline.setValue(max(self.timeline.minimum(), min(self.timeline.maximum(), self.fi + delta)))
         self.canvas.setFocus()
 
+    def _cycle_brush_object(self,direction):
+        from kukkiri.mask_objects import hidden
+        from kukkiri.mask_motion import object_parts
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        groups={}
+        for region in self.project['regions']:
+            if region.get('object_track'): groups.setdefault(region['object_id'],[]).append(region)
+        candidates=[]
+        for parts in groups.values():
+            available=[r for r in object_parts(parts,self.fi) if r['enabled'] and not hidden(r,self.fi)
+                       and masks.region_at(r,self.fi,self.frame.shape[:2]) is not None]
+            if available: candidates.append(min(available,key=lambda r:r['object_layer']))
+        candidates.sort(key=lambda r:r['object_layer'])
+        if not candidates:
+            # Unassigned regions remain usable before the user creates objects.
+            candidates=[r for r in self.project['regions'] if not r.get('object_track') and r['enabled']
+                        and masks.region_at(r,self.fi,self.frame.shape[:2]) is not None]
+        if candidates:
+            current=self._region()
+            index=next((i for i,r in enumerate(candidates) if current is not None and
+                        (r.get('object_id',r['id'])==current.get('object_id',current['id']))),None)
+            target=candidates[(index+direction)%len(candidates) if index is not None else (0 if direction>0 else -1)]
+            if not target.get('object_track'):
+                self.object_edit.setChecked(False)
+                self.object_combo.setCurrentIndex(0)
+            self._select_id(target['id'])
+            self._refresh()
+        self.canvas.setFocus()
+
     def eventFilter(self, watched, event):
         if (event.type() != QEvent.Type.KeyPress or not isinstance(watched, QWidget)
                 or watched.window() is not self):
@@ -1873,6 +1917,11 @@ class MaskReviewDialog(QDialog):
         if self._busy():
             return False
         key, modifiers = event.key(), event.modifiers()
+        if (watched is self.canvas and self.canvas.mode in ('paint','erase')
+                and key in (Qt.Key.Key_Tab,Qt.Key.Key_Backtab)
+                and modifiers in (Qt.KeyboardModifier.NoModifier,Qt.KeyboardModifier.ShiftModifier)):
+            self._cycle_brush_object(-1 if key==Qt.Key.Key_Backtab or modifiers&Qt.KeyboardModifier.ShiftModifier else 1)
+            return True
         if key==Qt.Key.Key_Escape and self.canvas.move_drag is not None:
             self.canvas.cancel_move()
             return True

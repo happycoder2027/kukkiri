@@ -136,10 +136,13 @@ def render(cache, *, mask_edit=False, moved=False, changed_source=False, objects
 
 def test_warm_cache_skips_model_and_replays_identical_overlap_and_temporal_blending(tmp_path):
     cache = cache_at(tmp_path / "cache")
-    cold, model, _ = render(cache)
+    cold, model, cold_source = render(cache)
     assert model.calls
-    warm, model, _ = render(cache)
+    from kukkiri.reuse import percentages
+    assert percentages(cold_source.timing['reuse'])['reused']==0.
+    warm, model, warm_source = render(cache)
     assert not model.calls
+    assert percentages(warm_source.timing['reuse'])['reused']==100.
     np.testing.assert_array_equal(warm, cold)
 
 
@@ -245,6 +248,17 @@ def test_staged_ltx_cache_matches_cold_outputs_and_hashes_actual_lead_pixels(tmp
     fresh, _ = run_staged(None, tmp_path / "fresh", changed_source=True)
     for key in changed:
         np.testing.assert_array_equal(changed[key], fresh[key])
+
+
+def test_staged_ltx_reports_reuse_origin_to_replay(tmp_path):
+    cache=cache_at(tmp_path/'cache')
+    frames=GeneratedFrames(count=12)
+    tr=track(count=12); span=list(range(12))
+    events=[('job',(11,tr,span,{fi:1. for fi in span}))]
+    for expected in (False,True):
+        result=staged.ltx_pass(events,frames,DeterministicLtx(),.01,tmp_path/str(expected),
+                               clip_cache=cache,cache_namespace=NAMESPACE)
+        assert staged.ReplayLtx(result).reused[(0,0)] is expected
 
 
 def test_fast_warm_replay_respects_frontier_with_a_concurrent_reviewed_mask_producer(tmp_path):

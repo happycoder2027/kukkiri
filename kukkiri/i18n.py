@@ -3,6 +3,10 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object.": (
+        "Ctrl+휠: 브러시 지름을 5px씩 변경. 캔버스에서 Tab / Shift+Tab: 다음 / 이전의 보이는 물체.",
+        "Ctrl+滚轮：每格调整画笔直径 5 px。在画布上按 Tab / Shift+Tab：切换下一个 / 上一个可见对象。",
+        "Ctrl+滾輪：每格調整畫筆直徑 5 px。在畫布上按 Tab / Shift+Tab：切換下一個 / 上一個可見物件。"),
     "Start key here": ("여기서 첫 키 설정", "在此设置起始关键帧", "在此設定起始關鍵影格"),
     "Capture this frame's visible mask as the first key. Then seek to another frame and press K. Existing detections stay unchanged outside the animation span.": (
         "현재 보이는 마스크를 첫 키로 저장합니다. 다른 프레임으로 이동해 K를 누르세요. 애니메이션 구간 밖의 기존 탐지는 유지됩니다.",
