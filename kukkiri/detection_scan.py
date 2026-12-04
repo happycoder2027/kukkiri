@@ -11,6 +11,52 @@ import uuid
 class NoDetectionFrames(ValueError): pass
 
 
+class DecodeFailure(RuntimeError): pass
+
+
+class FFmpegCapture:
+    """Strict software decoding with accurate seeking and captured diagnostics."""
+    def __init__(self,source,project,first,stop):
+        self.source=source;self.project=project;self.first=first;self.stop=stop;self.frame=first
+        self.process=None;self.errors=None
+
+    def set(self,prop,value):
+        if self.process is not None: raise RuntimeError('Cannot seek an active detection decoder')
+        self.first=self.frame=int(value)
+
+    def _start(self):
+        import subprocess,tempfile
+        from kukkiri.tools import tool
+        self.errors=tempfile.TemporaryFile()
+        command=[tool('ffmpeg'),'-nostdin','-hide_banner','-loglevel','error','-xerror','-err_detect','explode','-threads','2']
+        if self.first: command+=['-ss',f"{self.first/self.project['fps']:.12f}"]
+        command+=['-i',str(self.source),'-map','0:v:0','-an','-sn','-dn','-frames:v',str(self.stop-self.first),
+                  '-fps_mode','passthrough','-pix_fmt','bgr24','-f','rawvideo','pipe:1']
+        self.process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=self.errors,
+            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+
+    def read(self):
+        if self.process is None: self._start()
+        import numpy as np
+        size=self.project['height']*self.project['width']*3
+        raw=self.process.stdout.read(size)
+        if len(raw)!=size:
+            code=self.process.wait(timeout=15)
+            if code or raw:
+                self.errors.seek(0,2);self.errors.seek(max(0,self.errors.tell()-4000))
+                detail=self.errors.read().decode('utf-8',errors='replace').strip()
+                raise DecodeFailure(f'Video decoder failed at source frame {self.frame}; completed batches are retained.\n{detail}')
+            return False,None
+        self.frame+=1
+        return True,np.frombuffer(raw,np.uint8).reshape(self.project['height'],self.project['width'],3).copy()
+
+    def release(self):
+        if self.process is not None:
+            if self.process.poll() is None: self.process.terminate()
+            self.process.wait(timeout=15);self.process.stdout.close();self.process=None
+        if self.errors is not None: self.errors.close();self.errors=None
+
+
 def ranges(values,frames):
     """Canonical half-open source-frame intervals, including known empty frames."""
     if not isinstance(values,list): raise ValueError('Invalid detection frame ranges')

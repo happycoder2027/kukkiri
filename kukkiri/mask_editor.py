@@ -27,6 +27,12 @@ from kukkiri.i18n import tr
 from kukkiri.project_io import run_project_io
 
 
+def _duration_text(seconds):
+    if seconds is None: return tr('Estimating…')
+    seconds=max(0,int(seconds));hours,seconds=divmod(seconds,3600);minutes,seconds=divmod(seconds,60)
+    return f'{hours}:{minutes:02d}:{seconds:02d}' if hours else f'{minutes}:{seconds:02d}'
+
+
 def _help_on(text,*widgets):
     """Keep contextual explanations on their controls instead of in the layout."""
     for widget in widgets:
@@ -1199,45 +1205,47 @@ class MaskReviewDialog(QDialog):
                  self.object_group,self.object_combo,self.object_new,self.object_edit,self.object_gap,self.object_hide,self.object_show,self.object_front)
         remove_key.clicked.connect(self._delete_key)
         delete.clicked.connect(self._delete_region)
-        self.detect = QPushButton(tr("Redetect review period — replace edits"))
+        self.can_detect=can_detect
+        self.detect = QPushButton()
         self.detect.setEnabled(can_detect)
-        self.detect.setToolTip(tr("Fresh detection replaces all custom masks and object assignments in the review period. Other periods are kept. Undo is available. Wait for GPU restoration to finish first."))
         self.detect.clicked.connect(self._detect)
-        self.detect_frame = QPushButton(tr("Rerun detection: this frame"))
-        self.detect_frame.setEnabled(can_detect)
-        self.detect_frame.setToolTip(tr("Run the detector on this frame only and replace its mask edits. Other frames are kept. Undo is available."))
-        self.detect_frame.clicked.connect(lambda: self._start_detection(frame_only=True))
-        self.detect_group=QGroupBox(tr('Redetect a frame range'))
+        self.detect_group=QGroupBox(tr('Detection task'))
         detect_form=QFormLayout(self.detect_group)
-        self.detect_start=QSpinBox(); self.detect_end=QSpinBox()
-        for field in (self.detect_start,self.detect_end): field.setRange(self.first_frame,self.stop_frame-1)
-        self.detect_start.setValue(self.first_frame); self.detect_end.setValue(self.stop_frame-1)
-        detect_form.addRow(tr('Detection start frame (included)'),self.detect_start)
-        detect_form.addRow(tr('Detection end frame (included)'),self.detect_end)
-        self.detect_start_here=QPushButton(tr('Set start to current frame'))
-        self.detect_end_here=QPushButton(tr('Set end to current frame'))
-        self.detect_start_here.clicked.connect(lambda:self.detect_start.setValue(self.fi))
-        self.detect_end_here.clicked.connect(lambda:self.detect_end.setValue(self.fi))
-        self.detect_range=QPushButton(tr('Redetect selected frame range — replace edits'))
-        self.detect_range.setEnabled(can_detect)
-        self.detect_range.clicked.connect(lambda:self._start_detection(interval=True))
-        self.detect_missing=QCheckBox(tr('Only detect uncovered frames; keep existing work'))
-        self.detect_missing.setChecked(True)
-        def detection_mode_changed():
-            missing=self.detect_missing.isChecked()
-            self.detect.setText(tr('Fill uncovered frames in review period') if missing else tr('Redetect review period — replace edits'))
-            self.detect_range.setText(tr('Fill uncovered frames in selected range') if missing else tr('Redetect selected frame range — replace edits'))
-        self.detect_missing.toggled.connect(detection_mode_changed)
-        detection_mode_changed()
-        detect_form.addRow(self.detect_missing)
-        _help_on(tr('Keeps all previously scanned frames, including empty results, and existing drawings, object identities, layers and anchors. Only the remaining gaps in the current mask project are decoded and detected. New gap objects are not automatically linked to edited objects. Uncheck to replace the selected period; the single-frame redetect button always replaces that frame.'),self.detect_missing)
-        self.detect.setToolTip(self.detect_missing.toolTip())
+        detect_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.detect_action=QComboBox()
+        self.detect_action.addItem(tr('Fill undetected frames — preserve edits'),'missing')
+        self.detect_action.addItem(tr('Redetect — replace edits in range'),'redetect')
+        self.detect_scope=QComboBox()
+        self.detect_scope.addItem(tr('Specified time period'),'custom')
+        self.detect_scope.addItem(tr('Current frame'),'frame')
+        clipped=self.first_frame!=0 or self.stop_frame!=self.project['frames']
+        self.detect_scope.addItem(tr('Current review clip') if clipped else tr('Entire video'),'review')
+        if clipped: self.detect_scope.addItem(tr('Entire source video'),'source')
+        for field in (self.detect_action,self.detect_scope):
+            field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            field.setMinimumContentsLength(10)
+        detect_form.addRow(tr('Operation'),self.detect_action)
+        detect_form.addRow(tr('Scope'),self.detect_scope)
+        self.detect_start=QLineEdit(f"{self.first_frame/self.project['fps']:.9f}".rstrip('0').rstrip('.'))
+        self.detect_end=QLineEdit(f"{self.stop_frame/self.project['fps']:.9f}".rstrip('0').rstrip('.'))
+        self.detect_start_here=QPushButton(tr('Use current frame as start'))
+        self.detect_end_here=QPushButton(tr('Include current frame as end'))
+        self.detect_start_here.clicked.connect(lambda:self.detect_start.setText(f"{self.fi/self.project['fps']:.9f}".rstrip('0').rstrip('.')))
+        self.detect_end_here.clicked.connect(lambda:self.detect_end.setText(f"{(self.fi+1)/self.project['fps']:.9f}".rstrip('0').rstrip('.')))
+        for label,field,button in ((tr('Start time (included)'),self.detect_start,self.detect_start_here),
+                                   (tr('End time (excluded)'),self.detect_end,self.detect_end_here)):
+            row=QWidget();layout=QHBoxLayout(row);layout.setContentsMargins(0,0,0,0)
+            field.setPlaceholderText(tr('Seconds, mm:ss or hh:mm:ss'))
+            layout.addWidget(field,1);layout.addWidget(button);detect_form.addRow(label,row)
+        self.detect_task_info=QLabel();self.detect_task_info.setWordWrap(True)
+        self.detect_task_info.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        detect_form.addRow(self.detect_task_info);detect_form.addRow(self.detect)
+        _help_on(tr('Times refer to the source video. Start is included and end is excluded. Setting the end from the cursor includes that frame. Detection does not change the review or export cut.'),
+                 self.detect_scope,self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here)
         self.detect_batch=QComboBox()
         for label,value in ((tr('Automatic'),0),('8',8),('16',16),('32',32),('64',64)):
             self.detect_batch.addItem(label,value)
-        detect_form.addRow(tr('Detection batch limit'),self.detect_batch)
         _help_on(tr('Process several frames together with one model. Try 32 or 64 if GPU memory is available; memory pressure reduces YOLO batches and retries every frame. TensorRT uses its fixed engine batch. Decode prefetch overlaps CPU decoding with inference; low GPU memory use alone does not mean detection is slow.'),self.detect_batch)
-        for field in (self.detect_start_here,self.detect_end_here,self.detect_range): detect_form.addRow(field)
         self.detect_separate=QCheckBox(tr('Keep overlapping detections as separate objects'))
         self.detect_separate.setChecked(self.project.get('detector',{}).get('separate_instances',True))
         self.detect_slots=QSpinBox(); self.detect_slots.setRange(0,32)
@@ -1248,22 +1256,15 @@ class MaskReviewDialog(QDialog):
             self.detect_separate.setEnabled(not value)
         self.detect_slots.valueChanged.connect(slot_count_changed)
         slot_count_changed(self.detect_slots.value())
-        detect_form.addRow(self.detect_separate)
-        detect_form.addRow(tr('Persistent object slots in this range'),self.detect_slots)
         _help_on(tr('Set 2 to create only Object 1 and Object 2 throughout this range, including empty slots when not detected. No new region identity is created after a gap. Assignment uses masks/motion, not semantic recognition. Joined-mask partitions are estimates and need review. 0 allows unlimited tracks.'),
                  self.detect_slots,self.detect_separate)
-        _help_on(tr('A fixed-slot rescan keeps slot identities, names and layers while replacing mask edits in the selected interval. Too few slots can discard real detections. Set the known object count and check estimated partitions; missing masks remain empty.'),self.detect_slots,self.detect_range)
-        _help_on(tr('Source frame numbers; both endpoints are included. By default, only uncovered frames are detected. Uncheck the preserve option to replace edits in this range. Outside frames and the review/export cut stay unchanged. Undo is available.'),
-                 self.detect_group,self.detect_range,self.detect_start,self.detect_end)
+        _help_on(tr('A fixed-slot rescan keeps slot identities, names and layers while replacing mask edits in the selected interval. Too few slots can discard real detections. Set the known object count and check estimated partitions; missing masks remain empty.'),self.detect_slots)
         self.keep_detector_warm=QCheckBox(tr('Keep detector loaded between scans'))
         self.keep_detector_warm.setChecked(can_detect)
         self.keep_detector_warm.toggled.connect(lambda on:None if on else self._release_warm_detector())
-        self.release_detector=QPushButton(tr('Release warm detector'))
-        self.release_detector.clicked.connect(self._release_warm_detector)
-        detect_form.addRow(self.keep_detector_warm); detect_form.addRow(self.release_detector)
         _help_on(tr('Retain one detector between scans in this editor, on GPU when using CUDA. Eject GPU weights to system RAM to free its GPU model memory while retaining CPU weights. Release clears both. Switching to restoration or closing the editor releases the detector. The first load still reads weights; changing weights replaces the cached model.'),
-                 self.keep_detector_warm,self.release_detector)
-        self.confidence_group = QGroupBox(tr("Detection confidence"))
+                 self.keep_detector_warm)
+        self.confidence_group = QGroupBox(tr('Detection settings'))
         confidence_form = QFormLayout(self.confidence_group)
         confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         from kukkiri.detector_controls import DetectorControls
@@ -1288,6 +1289,18 @@ class MaskReviewDialog(QDialog):
         self.custom_confidence.toggled.connect(lambda on: self.scan_sensitivity.setEnabled(not on))
         confidence_form.addRow(tr("Detection sensitivity"), self.scan_sensitivity)
         confidence_form.addRow(self.custom_confidence, self.confidence)
+        confidence_form.addRow(self.detect_separate)
+        confidence_form.addRow(tr('Persistent object slots in this range'),self.detect_slots)
+        confidence_form.addRow(tr('Detection batch limit'),self.detect_batch)
+        confidence_form.addRow(self.keep_detector_warm)
+        self.detect_resume=QCheckBox(tr('Resume saved detection progress'))
+        self.detect_resume.setChecked(True)
+        confidence_form.addRow(self.detect_resume)
+        self.detect_resume.setToolTip(tr('Completed batches are saved beside the source video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
+        self.detect_action.currentIndexChanged.connect(self._detection_details)
+        self.detect_scope.currentIndexChanged.connect(self._detection_details)
+        self.detect_start.textChanged.connect(self._detection_details)
+        self.detect_end.textChanged.connect(self._detection_details)
         _help_on(tr("Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks."),
                  self.confidence_group,self.custom_confidence,self.confidence,self.scan_sensitivity)
         self.propagation_group = QGroupBox(tr("Track manual corrections"))
@@ -1310,13 +1323,13 @@ class MaskReviewDialog(QDialog):
                  self.propagation_group,self.propagate_button,self.propagation_start,self.propagation_end,self.propagation_anchors)
         self.reset_start = QLineEdit(f"{self.first_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
         self.reset_end = QLineEdit(f"{self.stop_frame / self.project['fps']:.9f}".rstrip("0").rstrip("."))
-        self.reset_group = QGroupBox(tr("Reset masks in a time interval"))
+        self.reset_group = QGroupBox(tr('Restore saved original detections'))
         reset_form = QFormLayout(self.reset_group)
         reset_form.addRow(tr("Reset start (included)"), self.reset_start)
         reset_form.addRow(tr("Reset end (excluded)"), self.reset_end)
         _help_on(tr("Original-video times: seconds, mm:ss or hh:mm:ss. Only this reset uses these times; review and export periods stay unchanged."),
                  self.reset_group,self.reset_start,self.reset_end)
-        self.reset_masks = QPushButton(tr("Reset interval to original masks"))
+        self.reset_masks = QPushButton(tr('Restore this period — no detector run'))
         self.reset_masks.setToolTip(tr("Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available."))
         self.reset_masks.clicked.connect(self._reset_masks)
         reset_form.addRow(self.reset_masks)
@@ -1324,6 +1337,7 @@ class MaskReviewDialog(QDialog):
         self.cancel_scan = QPushButton(tr("Cancel detection"))
         self.cancel_scan.setEnabled(False)
         self.cancel_scan.clicked.connect(self._cancel_scan)
+        detect_form.addRow(self.cancel_scan)
         self.render_group=QGroupBox(tr('Rendered review'))
         render_form=QFormLayout(self.render_group)
         render_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -1384,7 +1398,7 @@ class MaskReviewDialog(QDialog):
                ('keys','Keyframes','Animate movement and shape, propagate corrections and manage occlusion.',
                 (self.motion_group,self.visibility_group,self.propagation_group,self.shape_keys_group)),
                ('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
-                (self.confidence_group,self.detect_group,self.detect_frame,self.detect,self.cancel_scan,self.reset_group)),
+                (self.detect_group,self.confidence_group,self.reset_group)),
                ('render','Render','Inspect cached results, render through the cursor and keep object appearance.',
                 (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group)),
                ('project','Project','Switch mask files and manage GPU / system memory.',
@@ -1756,7 +1770,7 @@ class MaskReviewDialog(QDialog):
                            self.assignment_group,self.visibility_group,self.history_group,self.anchor_group,
                            self.region_range_group,self.shape_keys_group,
                            self.propagation_group,self.reset_group,self.tool,self.brush_size,self.undo_button,self.redo_button,
-                           self.detect,self.detect_frame,self.detect_group,self.render_through,self.start,self.end,self.regions):
+                           self.detect,self.detect_group,self.render_through,self.start,self.end,self.regions):
                 self._render_disabled.append((widget,widget.isEnabled())); widget.setEnabled(False)
             self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
             self.preview_view.setCurrentIndex(self.preview_view.findData('rendered'))
@@ -2729,6 +2743,7 @@ class MaskReviewDialog(QDialog):
         self._queue_cache_timeline()
 
     def _refresh(self):
+        self._detection_details()
         self._object_history_details()
         self._object_zoom_details()
         self._small_object_details()
@@ -3299,7 +3314,39 @@ class MaskReviewDialog(QDialog):
             QMessageBox.warning(self, tr("Review and edit masks"), str(e))
 
     def _detect(self):
-        self._start_detection(frame_only=False)
+        scope=self.detect_scope.currentData()
+        self._start_detection(frame_only=scope=='frame',interval=scope=='custom',full_source=scope=='source',
+                              preserve=self.detect_action.currentData()=='missing')
+
+    def _detection_period(self):
+        from kukkiri.cli import _seconds
+        duration=self.project['frames']/self.project['fps']
+        start,end=_seconds(self.detect_start.text().strip()),_seconds(self.detect_end.text().strip())
+        if not (math.isfinite(start) and math.isfinite(end) and 0<=start<end<=duration+1e-8):
+            raise ValueError
+        return masks.frame_range(self.project,start,min(end,duration)-start)
+
+    def _detection_details(self,*unused):
+        if not hasattr(self,'detect_task_info'): return
+        scope=self.detect_scope.currentData();missing=self.detect_action.currentData()=='missing'
+        custom=scope=='custom';busy=self._busy()
+        for widget in (self.detect_action,self.detect_scope): widget.setEnabled(not busy)
+        for widget in (self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here):
+            widget.setEnabled(custom and not busy)
+        valid=True
+        try:
+            first,stop=(self._detection_period() if custom else (self.fi,self.fi+1) if scope=='frame' else
+                        (0,self.project['frames']) if scope=='source' else (self.first_frame,self.stop_frame))
+            text=tr('Source frames {first}–{last} · {count} frames',first=first,last=stop-1,count=stop-first)
+        except ValueError:
+            valid=False
+            text=tr('Enter a valid start and end time within the source video.')
+        explanation=(tr('Only unscanned frames are added. Existing masks, edits and known empty frames are kept. New objects are not automatically linked to edited objects.') if missing else
+                     tr('Run the selected detector again and replace mask edits in this scope. Other frames are kept. Undo is available.'))
+        self.detect_task_info.setText(text)
+        for widget in (self.detect_action,self.detect,self.detect_task_info): widget.setToolTip(explanation)
+        self.detect.setText(tr('Fill undetected frames') if missing else tr('Redetect and replace edits'))
+        self.detect.setEnabled(self.can_detect and not busy and valid)
 
     def _request_warm_detection(self,args):
         self.warm_request_id=uuid.uuid4().hex
@@ -3344,8 +3391,7 @@ class MaskReviewDialog(QDialog):
                 self._model_memory_details(); continue
             if self.worker is None or data.get('id')!=getattr(self,'warm_request_id',None): continue
             if data.get('event')=='progress':
-                done,total=data['done'],data['total']
-                self.status.setText(f'detect: {done/max(1,total)*100:.1f}% ({done}/{total})')
+                self._detection_progress(data)
             elif data.get('event')=='done':
                 report=data.get('report',{})
                 self.detector_state=report.get('state','cpu' if data.get('code')==0 else 'released')
@@ -3375,17 +3421,20 @@ class MaskReviewDialog(QDialog):
             process.kill(); process.waitForFinished(5000)
             self._warm_exit(process,1)
 
-    def _start_detection(self, frame_only=False, interval=False):
+    def _start_detection(self, frame_only=False, interval=False, *, preserve=None,full_source=False):
         if self._busy():
             return
         self.timer.stop()
         self.canvas.finish_stroke()
-        if interval and self.detect_start.value()>self.detect_end.value():
-            self.status.setText(tr('Detection start must be at or before its end.')); return
-        self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else
-            (self.detect_start.value(),self.detect_end.value()+1) if interval else (self.first_frame,self.stop_frame))
+        try:
+            self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else self._detection_period() if interval else
+                (0,self.project['frames']) if full_source else (self.first_frame,self.stop_frame))
+        except ValueError:
+            self.status.setText(tr('Detection times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.',
+                                   duration=self.project['frames']/self.project['fps']))
+            return
         self.scan_frame_only = frame_only
-        self.scan_missing=not frame_only and self.detect_missing.isChecked()
+        self.scan_missing=(not frame_only and self.detect_action.currentData()=='missing') if preserve is None else preserve
         self.scan_periods=[]
         if self.scan_missing:
             from kukkiri.detection_scan import uncovered
@@ -3414,6 +3463,7 @@ class MaskReviewDialog(QDialog):
         args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
                 "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
         args += self.detector_controls.arguments()
+        if not self.detect_resume.isChecked(): args.append('--no-resume')
         if self.detect_batch.currentData(): args+=['--batch-size',str(self.detect_batch.currentData())]
         if self.scan_missing:
             ranges_path=Path(self.scan_temp.name)/'source-frame-ranges.json'
@@ -3428,6 +3478,9 @@ class MaskReviewDialog(QDialog):
         if self.weights:
             args += ["--weights", str(self.weights)]
         self.scan_text = ""
+        self.scan_line_buffer=''
+        self.scan_progress=None
+        self.warm_last_report=None
         self.status.setToolTip('')
         from datetime import datetime
         from kukkiri import health
@@ -3449,8 +3502,8 @@ class MaskReviewDialog(QDialog):
         self.project_group.setEnabled(False)
         self.coverage_group.setEnabled(False)
         self.zoom_group.setEnabled(False)
-        self.detect_frame.setEnabled(False)
-        self.detect_group.setEnabled(False)
+        for widget in (self.detect_action,self.detect_scope,self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here):
+            widget.setEnabled(False)
         self.model_memory.setEnabled(False)
         self.reset_masks.setEnabled(False)
         self.reset_group.setEnabled(False)
@@ -3474,9 +3527,22 @@ class MaskReviewDialog(QDialog):
         if self.scan_log is not None:
             self.scan_log.write(text)
         self.scan_text = (self.scan_text + text)[-12000:]
-        lines = [line for line in text.splitlines() if line.startswith("detect:")]
-        if lines:
-            self.status.setText(lines[-1])
+        self.scan_line_buffer=getattr(self,'scan_line_buffer','')+text
+        lines=self.scan_line_buffer.split('\n');self.scan_line_buffer=lines.pop()[-65536:]
+        for line in lines:
+            if line.startswith('detect-progress: '):
+                try: self._detection_progress(json.loads(line[len('detect-progress: '):]))
+                except (ValueError,KeyError,TypeError): pass
+            elif line.startswith('detect:'): self.status.setText(line)
+
+    def _detection_progress(self,data):
+        self.scan_progress=data
+        done,total=data['done'],data['total'];fps=data.get('fps')
+        self.status.setText(tr('Detection {percent:.1f}% ({done}/{total}) · {fps} fps · elapsed {elapsed} · remaining {eta} · restored {cached} frames',
+            percent=done/max(1,total)*100,done=done,total=total,fps=f'{fps:.1f}' if fps is not None else '—',
+            elapsed=_duration_text(data.get('elapsed_s')),eta=_duration_text(data.get('eta_s')),cached=data.get('cached',0)))
+        if done==total:
+            self.status.setText(self.status.text()+'\n'+tr('Finalizing and saving detection results…'))
 
     def _scan_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
@@ -3537,8 +3603,19 @@ class MaskReviewDialog(QDialog):
         else:
             lines=[line.strip() for line in self.scan_text.splitlines() if line.strip() and not line.startswith('kukkiri-warm:')]
             summary=lines[-1][-350:] if lines else tr('Detection was cancelled or failed')
+            import re
+            decode_failure=re.search(r'Video decoder failed at source frame (\d+)',self.scan_text)
+            if decode_failure:
+                summary=tr('Video decoding failed at source frame {frame}. The unread frames were not marked as detected.',frame=decode_failure.group(1))
             self.status.setText(summary)
             self.status.setToolTip(self.scan_text[-12000:])
+            self.status.setText(self.status.text()+'\n'+tr('Saved detection batches can be resumed. Keep resume enabled and run detection again.'))
+        stats=getattr(self,'scan_progress',None)
+        if code==0 and stats and 'elapsed_s' in stats:
+            elapsed=(getattr(self,'warm_last_report',None) or {}).get('scan_s',stats['elapsed_s'])
+            fps=stats.get('fps')
+            self.status.setText(self.status.text()+'\n'+tr('Detection speed {fps} fps · elapsed {elapsed} · restored {cached} frames',
+                fps=f'{fps:.1f}' if fps is not None else '—',elapsed=_duration_text(elapsed),cached=stats.get('cached',0)))
         if self.scan_log is not None:
             self.scan_log.write(f"\nWorker exit code: {code}; review import failed: {failed}\n")
         self._close_scan_log()
@@ -3556,7 +3633,6 @@ class MaskReviewDialog(QDialog):
         self.project_group.setEnabled(True)
         self.coverage_group.setEnabled(True)
         self.zoom_group.setEnabled(True)
-        self.detect_frame.setEnabled(self.can_detect)
         self.detect_group.setEnabled(True)
         self.model_memory.setEnabled(True); self._model_memory_details()
         self.reset_masks.setEnabled(True)
@@ -3570,6 +3646,7 @@ class MaskReviewDialog(QDialog):
         self.redo_button.setEnabled(bool(self.redo_stack))
         self.cancel_scan.setEnabled(False)
         self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(True)
+        self._detection_details()
 
     def _close_scan_log(self):
         if self.scan_log is not None:

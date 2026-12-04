@@ -31,6 +31,9 @@ def arguments(argv):
     parser.add_argument('--object-slots',type=int,default=0)
     parser.add_argument('--ranges-file')
     parser.add_argument('--batch-size',type=int,default=0)
+    parser.add_argument('--progress-dir')
+    parser.add_argument('--no-resume',action='store_true')
+    parser.add_argument('--decoder',choices=('ffmpeg','opencv'),default='ffmpeg')
     args=parser.parse_args(argv)
     if not 0<=args.gap<=120: raise ValueError('Invalid detection gap')
     if args.threshold is not None and not 0<args.threshold<=1: raise ValueError('Invalid detection confidence')
@@ -100,7 +103,7 @@ class CPUDetectorCache:
             except Exception: pass
 
 
-def detect(args,cache,progress=None,*,keep_gpu=False):
+def detect(args,cache,progress=None,*,keep_gpu=False,progress_event=None):
     from kukkiri import mask_review as masks
     from kukkiri.cli import RESTORE_SENSITIVITY
     from kukkiri.device import pick
@@ -124,9 +127,12 @@ def detect(args,cache,progress=None,*,keep_gpu=False):
     configure_review_batch(detector,args.batch_size)
     load_s=time.perf_counter()-started; started=time.perf_counter()
     complete=False
+    from kukkiri.detection_checkpoint import Progress,default_dir
+    reporter=Progress(progress,event=progress_event)
     try:
-        options=dict(gap=args.gap,threshold=threshold,progress=progress,
-                     separate_instances=args.separate_instances,object_slots=args.object_slots)
+        options=dict(gap=args.gap,threshold=threshold,progress=reporter,
+                     separate_instances=args.separate_instances,object_slots=args.object_slots,
+                     checkpoint_dir=args.progress_dir or default_dir(args.input),resume=not args.no_resume,on_resume=reporter.restored,decoder=args.decoder)
         if args.ranges_file:
             from kukkiri.detection_scan import read_ranges,scan_periods
             project=scan_periods(Path(args.input),detector,read_ranges(args.ranges_file,info),**options)
@@ -162,7 +168,8 @@ def serve(stream=sys.stdin,emit=None):
                     cache.park(); report={'state':cache.state}
                 else:
                     args=arguments(request['args'])
-                    report=detect(args,cache,lambda done,total:emit({'event':'progress','id':request_id,'done':done,'total':total}),keep_gpu=request.get('keep_gpu',False))
+                    report=detect(args,cache,keep_gpu=request.get('keep_gpu',False),
+                                  progress_event=lambda data:emit(dict(data,event='progress',id=request_id)))
                 emit({'event':'done','id':request_id,'code':0,'report':report})
             except (Exception,SystemExit) as error:
                 cuda_failure=cache.key is not None and cache.key[-1]=='cuda'

@@ -880,6 +880,9 @@ def parser():
     review.add_argument('--ranges-file',help='JSON list of half-open source-frame detection intervals')
     review.add_argument('--batch-size',type=partial(_bounded_int,low=0,high=64),default=0,
                         help='detection batch limit (0=automatic; TensorRT uses its fixed engine size)')
+    review.add_argument('--progress-dir',help='detection checkpoint directory (default: next to source)')
+    review.add_argument('--no-resume',action='store_true',help='discard saved detection progress for this run')
+    review.add_argument('--decoder',choices=('ffmpeg','opencv'),default='ffmpeg',help='detection decoder (FFmpeg stops on corrupt frames)')
     from kukkiri.detector_backends import CHOICES
     for detector_parser in (r,review):
         detector_parser.add_argument("--detector",choices=list(CHOICES),default="rfdetr",help="mosaic detector, independent of restoration model")
@@ -950,9 +953,11 @@ def main(argv: list[str] | None = None) -> None:
                 from kukkiri.detector_backends import create
                 detector=create(args.detector,weights=args.detector_weights,threshold=threshold,device=args.device or pick().value)
             from kukkiri.detector_backends import configure_review_batch
+            from kukkiri.detection_checkpoint import Progress,default_dir
             configure_review_batch(detector,args.batch_size)
+            reporter=Progress(event=lambda data:print('detect-progress: '+json.dumps(data),flush=True))
             options=dict(gap=args.gap,threshold=threshold,separate_instances=args.separate_instances,object_slots=args.object_slots,
-                progress=lambda done,total:print(f"detect: {done / total * 100:.1f}% ({done}/{total})",flush=True))
+                progress=reporter,checkpoint_dir=args.progress_dir or default_dir(args.input),resume=not args.no_resume,on_resume=reporter.restored,decoder=args.decoder)
             if args.ranges_file:
                 from kukkiri.detection_scan import read_ranges,scan_periods
                 project=scan_periods(Path(args.input),detector,read_ranges(args.ranges_file,info),**options)

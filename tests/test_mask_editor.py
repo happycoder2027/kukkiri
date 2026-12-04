@@ -674,7 +674,7 @@ def test_switching_detectors_creates_a_separate_variant_without_overwriting_save
     masks.save(dialog.project,dialog.project_path)
     original=dialog.project_path; contents=original.read_bytes()
     dialog.detector_controls.backend.setCurrentIndex(dialog.detector_controls.backend.findData("lada-v4-fast"))
-    dialog.detect_missing.setChecked(False)  # Explicitly replace with another detector for comparison.
+    dialog.detect_action.setCurrentIndex(dialog.detect_action.findData('redetect'))
     calls=[]
     monkeypatch.setattr(editor.QProcess,"start",lambda self,program,args:calls.append(args))
     dialog._start_detection()
@@ -952,7 +952,7 @@ def test_object_carry_preserves_redrawn_shape_without_restoring_detector_blob(di
 def test_whole_period_redetection_replaces_customization_and_can_undo(section_dialog,monkeypatch):
     import copy
     d=section_dialog
-    d.detect_missing.setChecked(False)
+    d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
     auto,_=add_segmented_region(d)
     d.object_name.setText("Object A")
     d.object_new.click()
@@ -1724,7 +1724,7 @@ def test_redetect_explicit_frames_preserves_review_bounds_and_rejects_reversed_r
     d=dialog; calls=[]; releases=[]
     monkeypatch.setattr(d,'_release_restoration_worker',lambda:releases.append(True))
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
-    d.detect_start.setValue(4); d.detect_end.setValue(2)
+    d.detect_start.setText(str(4/6)); d.detect_end.setText(str(2/6))
     d._start_detection(interval=True)
     assert not calls and d.worker is None and not releases
     d.timeline.setValue(1); d.detect_start_here.click()
@@ -1735,7 +1735,8 @@ def test_redetect_explicit_frames_preserves_review_bounds_and_rejects_reversed_r
     args=calls[0]
     assert float(args[args.index('--start')+1])==1/6
     assert float(args[args.index('--duration')+1])==.5
-    assert d.first_frame==0 and d.stop_frame==6 and not d.detect_group.isEnabled()
+    assert d.first_frame==0 and d.stop_frame==6 and not d.detect_action.isEnabled()
+    assert d.cancel_scan.isEnabled()
     d._scan_done(1)
     assert d.detect_group.isEnabled() and not d._busy()
 
@@ -1810,7 +1811,7 @@ def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkey
     monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
     monkeypatch.setattr(editor.QProcess,'write',lambda *a:None)
     d.keep_detector_warm.setChecked(True)
-    d.detect_start.setValue(1); d.detect_end.setValue(2)
+    d.detect_start.setText(str(1/6)); d.detect_end.setText(str(3/6))
     d._start_detection(interval=True)
     fresh=masks.inspect_source(d.src)
     fresh['scanned_ranges']=[[1,3]]
@@ -1838,7 +1839,7 @@ def test_missing_detection_default_skips_edited_clip_and_preserves_it_after_save
     obj['history_breaks']=[3];mask_objects.set_zoom_range(d.project,obj['object_id'],2,3,2.)
     before=copy.deepcopy(d.project);starts=[]
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
-    assert d.detect_missing.isChecked()
+    assert d.detect_action.currentData()=='missing'
     d.detect_batch.setCurrentIndex(d.detect_batch.findData(64));d._start_detection()
     args=starts[0]
     assert args[args.index('--batch-size')+1]=='64'
@@ -1863,6 +1864,103 @@ def test_known_empty_detection_period_is_not_redetected_or_model_released(dialog
     d._start_detection()
     assert calls==[] and not d._busy()
     assert editor.tr('This period is already covered. Existing work was kept; no detection was run.')==d.status.text()
+
+
+def test_detection_task_explicit_redetect_time_range_bypasses_fill_and_keeps_reset_independent(dialog,monkeypatch):
+    d=dialog;d.can_detect=True;d.project['scanned_ranges']=[[0,6]]
+    starts=[];monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
+    d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
+    d.detect_start.setText('00:00.166666667');d.detect_end.setText('00:00.666666667')
+    reset=(d.reset_start.text(),d.reset_end.text())
+    assert d.detect.text()==editor.tr('Redetect and replace edits') and d.detect.isEnabled()
+    d.detect.click()
+    assert (d.scan_first,d.scan_stop)==(1,4) and not d.scan_missing
+    assert '--ranges-file' not in starts[0]
+    assert (d.reset_start.text(),d.reset_end.text())==reset
+    d._scan_done(1)
+
+
+@pytest.mark.parametrize('scope,expected',[('frame',(3,4)),('review',(2,5)),('source',(0,6))])
+def test_detection_scope_selection_does_not_change_custom_time_or_review_cut(section_dialog,monkeypatch,scope,expected):
+    d=section_dialog;d.can_detect=True;d.timeline.setValue(3)
+    before=(d.detect_start.text(),d.detect_end.text(),d.first_frame,d.stop_frame)
+    monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
+    d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
+    d.detect_scope.setCurrentIndex(d.detect_scope.findData(scope))
+    assert not d.detect_start.isEnabled()
+    d.detect.click();assert (d.scan_first,d.scan_stop)==expected
+    d._scan_done(1)
+    assert (d.detect_start.text(),d.detect_end.text(),d.first_frame,d.stop_frame)==before
+
+
+def test_detection_progress_shows_fps_elapsed_remaining_and_reused_frames(dialog):
+    d=dialog
+    d._detection_progress(dict(done=60,total=100,fps=20.,elapsed_s=3.,eta_s=2.,cached=40))
+    assert '20.0' in d.status.text() and '0:03' in d.status.text() and '0:02' in d.status.text()
+    assert '40' in d.status.text() and '60' in d.status.text()
+
+
+def test_detection_page_has_one_task_button_and_separate_settings_and_reset(dialog):
+    d=dialog;content=d.task_scrolls['detect'].widget().layout()
+    assert [content.itemAt(i).widget() for i in range(3)]==[d.detect_group,d.confidence_group,d.reset_group]
+    assert d.detect_group.isAncestorOf(d.detect) and d.detect_group.isAncestorOf(d.cancel_scan)
+    assert d.confidence_group.isAncestorOf(d.detect_batch) and d.confidence_group.isAncestorOf(d.detect_slots)
+    assert not hasattr(d,'detect_frame') and not hasattr(d,'detect_range') and not hasattr(d,'detect_missing')
+
+
+def test_fragmented_detection_progress_lines_keep_fps_and_time(dialog,monkeypatch):
+    import json
+    from collections import deque
+    d=dialog;monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
+    d._start_detection(frame_only=True)
+    payload='detect-progress: '+json.dumps(dict(done=2,total=6,fps=20.,elapsed_s=.1,eta_s=.2,cached=0))+'\n'
+    chunks=deque([payload[:25].encode(),payload[25:].encode(),b''])
+    monkeypatch.setattr(editor.QProcess,'readAllStandardOutput',lambda *a:chunks.popleft() if chunks else b'')
+    d._scan_read();assert d.scan_progress is None
+    d._scan_read();assert d.scan_progress['fps']==20. and '20.0' in d.status.text()
+    d._scan_done(1)
+
+
+def test_decode_failure_reports_frame_and_preserves_existing_project(dialog,monkeypatch):
+    import copy
+    d=dialog;before=copy.deepcopy(d.project)
+    monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
+    d._start_detection(frame_only=True)
+    d.scan_text='Video decoder failed at source frame 420; completed batches are retained.\n[h264] decode_slice_header error\n'
+    d._scan_done(1)
+    assert d.project==before
+    assert editor.tr('Video decoding failed at source frame {frame}. The unread frames were not marked as detected.',frame='420') in d.status.text()
+
+
+def test_chinese_detection_task_layout_is_readable_with_generated_video(dialog):
+    import os
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtGui import QFontDatabase,QFont
+    from PySide6.QtCore import QCoreApplication,QEvent
+    from kukkiri import i18n
+    language=i18n.language();d=None;app=QApplication.instance();original_font=app.font()
+    try:
+        font_path=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts/msyh.ttc'
+        if font_path.is_file():
+            loaded=QFontDatabase.addApplicationFont(str(font_path))
+            families=QFontDatabase.applicationFontFamilies(loaded)
+            if families: app.setFont(QFont(families[0],9))
+        i18n.set_language('zh_CN')
+        d=editor.MaskReviewDialog(dialog,dialog.src,can_detect=False)
+        d.resize(1150,730);d.show();d._show_task('detect')
+        d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
+        QApplication.instance().processEvents()
+        assert d.detect_group.title()=='检测任务' and d.detect.text()=='重新检测并覆盖编辑'
+        assert d.canvas.height()>=400
+        output=Path(__file__).resolve().parents[1]/'.devdeps/generated-detection-task-cn.png'
+        assert d.grab().save(str(output))
+    finally:
+        if d is not None:
+            d.dirty=False;d.reject();d.deleteLater()
+            QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        i18n.set_language(language)
+        app.setFont(original_font)
 
 
 def test_regions_outside_review_period_are_hidden_but_preserved(section_dialog):

@@ -41,9 +41,16 @@ Flat video is supported; VR keeps the original detector.
 
 ### 扩展到整段视频，保留已编辑片段
 
-打开同一源视频的现有蒙版项目，在“检测”页保留默认勾选的
-**仅补充未检测帧，保留已有工作**，然后点 **补全检查区间的未检测帧**，
-或设置起止帧后点 **补全所选区间的未检测帧**。在完整视频的检查窗口操作即可扩展到全片。
+“检测”页按 **检测任务 → 检测参数 → 恢复原检测结果** 排列，只有一个检测执行按钮。
+在“检测任务”的 **操作** 选择默认的 **补全未检测帧（保留编辑）**，
+**范围** 选择“指定时间段”“当前帧”或“当前检查片段/整个视频”，再点击 **开始补全未检测帧**。
+如果当前只打开了剪辑片段，还可以选择 **整个源视频**，无需改变检查或导出裁剪范围。
+
+要重新检测已经编辑过的一段，操作选择 **重新检测（覆盖范围内的编辑）**，
+范围选 **指定时间段**，输入开始/结束时间，点 **重新检测并覆盖编辑**。
+支持秒、`mm:ss`、`hh:mm:ss`；包含开始时刻，不含结束时刻。
+可先把播放滑块移到目标帧，点击 **从当前帧开始 / 到当前帧为止**，后者会包含当前帧。
+界面同时显示对应的源帧号和总帧数；原检测结果恢复仍使用自己的独立时间范围，不运行检测器。
 
 此前已检测的区间（包括没有检测到任何对象的帧）不会重新解码或覆盖。
 已有对象、手绘、图层、锚点和原始检测基线保留；新增结果仍需保存，合并可撤销。
@@ -52,8 +59,28 @@ Flat video is supported; VR keeps the original detector.
 
 新增连续区间独立建立对象身份，不会猜测它与已编辑对象是同一个。
 固定对象数量也作用于每个新增连续区间，之后可由用户确认再关联，避免错误纹理继承。
-确实要用新检测器或参数重跑已有帧时，取消该选项即可替换选定区间；
-**单帧重新检测**始终明确替换当前帧。
+确实要用新检测器或参数重跑已有帧时，选择“重新检测”操作。当前帧也使用明确的操作选择：
+“补全”保留已有结果，“重新检测”替换当前帧，均支持撤销。
+
+### 中断续扫、fps 和预计时间
+
+“检测参数”中默认开启 **从已保存的检测进度继续**。每个成功完成推理的批次都会事务性保存到
+`<源视频文件名>.kukkiri-cache/detection-progress-v1/`。包括空白检测结果；仅解码、尚未完成推理
+的帧不算完成。取消、关闭或进程异常后，以相同源视频、范围、模型和参数再启动，会先重放
+已保存的检测结果重建跟踪与场景状态，然后只对剩余帧运行模型。重放也显示进度，恢复帧不计入新检测 fps。
+进度按批次保存，不反复重写整个小时的视频蒙版项目；取消后最后一个尚未提交的批次可能需要重跑。
+取消勾选续扫可以清除本次对应的进度，从头检测；源视频、权重、批量或兼容性代码变化使用另一份缓存。
+完成后仍需“保存”才能将合并后的蒙版项目附加到任务。旧版已经丢弃、没有缓存的失败检测不能从日志恢复。
+
+检测状态显示百分比、fps、已用时间、预计剩余时间、恢复帧数。100% 后如果仍在生成对象或写文件，
+会明确显示“正在整理并保存检测结果”，最终完成消息也保留速度和耗时。
+
+GUI 检测使用严格 FFmpeg 软件读取，准确定位到指定时间，捕获解码诊断；
+H.264 缺失参考帧、切片错误等导致读取失败时，会报告源帧位置并保留之前完成的批次，
+不把未读区间记成“没有马赛克”。正常文件末尾但元数据帧数偏大仍保留已完成前缀并报告未覆盖尾段。
+这不会修复源视频损坏的码流。CLI 可用 `--decoder opencv` 对照；
+FFmpeg 的严格错误处理和准确定位规则见 [格式文档](https://ffmpeg.org/ffmpeg-formats.html)及
+[定位说明](https://ffmpeg.org/ffmpeg.html#Main-options)。
 
 ### 检测批量与流水线
 
@@ -70,6 +97,8 @@ Flat video is supported; VR keeps the original detector.
 
 实测（2026-12-04，RTX 5090，Lada v4 Fast）：项目生成的 1920×1080 几何视频，
 240 帧，置信度 0.05，每组预热后测三次取中位数，完整运行解码、推理、跟踪、压缩和结果整理。
+此表是启用严格读取及逐批进度落盘之前的 OpenCV 路径测量，用于隔离预取和批量的影响；
+当前任务的实际速度以界面 fps 为准。
 
 | 模式 | 批量 | 检测速度 | 相对旧串行流程 | Torch 峰值分配显存 |
 | --- | ---: | ---: | ---: | ---: |
@@ -93,8 +122,8 @@ NVML 采样平均 GPU 利用率分别为 18.2%、26.3%、26.0%、24.8%；批量 
 ### Compare detector variants
 
 1. Open **Review masks / 检查蒙版** on the short cut you want to compare. Save the existing masks.
-2. In **Detection confidence**, choose a different **Mosaic detector / 马赛克检测器**.
-3. Uncheck **Only detect uncovered frames; keep existing work** to replace already detected frames.
+2. In **Detection settings / 检测参数**, choose a different **Mosaic detector / 马赛克检测器**.
+3. Choose **Redetect — replace edits in range** under **Operation** to replace already detected frames.
    Rerun detection for the review period, inspect, and click **Save**. A backend change selects a new
    filename such as `clip.lada-v4-fast.kukkiri-masks.json`. Existing names get a numeric suffix, so the
    old experiment is preserved. A changed custom checkpoint also creates a new variant.
@@ -105,7 +134,7 @@ NVML 采样平均 GPU 利用率分别为 18.2%、26.3%、26.0%、24.8%；批量 
    redetecting. Use a descriptive name, for example `clip.lada-v4-fast-conf010.kukkiri-masks.json`.
    Save as writes a separate copy and stays in the editor. **Save** closes and attaches it to the queue.
 
-With the preserve option unchecked, rerunning the same detector replaces the active project's masks and customizations
+With the Redetect operation, rerunning the same detector replaces the active project's masks and customizations
 inside the selected period. Other periods are preserved. A scan with a different backend also preserves
 outside-period masks, so use the whole review period when making a full model comparison. Reset uses
 each project's own original-detection baseline. Failed or cancelled scans keep the previous file binding.

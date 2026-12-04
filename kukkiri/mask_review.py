@@ -511,7 +511,7 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
 
 
 def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0., duration_s=None,
-         separate_instances=False,object_slots=0) -> dict:
+         separate_instances=False,object_slots=0,checkpoint_dir=None,resume=True,on_resume=None,decoder='opencv') -> dict:
     """Detect only: no restoration models. Keep masks compressed as we scan."""
     import torch
     from contextlib import nullcontext
@@ -527,7 +527,11 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                            "backend":getattr(detector,"backend","rfdetr"),
                            'separate_instances':bool(separate_instances or object_slots),'object_slots':object_slots}
     if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
-    cap = cv2.VideoCapture(str(src))
+    if decoder not in ('opencv','ffmpeg'): raise ValueError('Unknown detection decoder')
+    if decoder=='ffmpeg':
+        from kukkiri.detection_scan import FFmpegCapture
+        cap=FFmpegCapture(src,project,first,stop)
+    else: cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
     if object_slots:
@@ -544,6 +548,15 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
     encoded = {}
+    journal=None
+    if checkpoint_dir is not None:
+        from kukkiri.detection_checkpoint import Journal
+        try:
+            journal=Journal(checkpoint_dir,project,detector,first,stop,gap=gap,threshold=threshold,
+                            separate_instances=separate_instances,object_slots=object_slots,restart=not resume,decoder=decoder)
+        except Exception:
+            cap.release();raise
+    timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.)
     # TensorRT's default stream adds implicit synchronizations. Reuse one
     # non-default stream; detection returns CPU results before leaving it.
     inference_stream = device.cuda_stream() if getattr(detector, "trt", False) else nullcontext()
@@ -579,8 +592,39 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                     r['samples'][str(f)]['estimated_split']=True
                 cache[f] = (b, mask)
 
+    def accept(cuts,detections):
+        nonlocal fi
+        for cut,dets in zip(cuts,detections):
+            if cut and fi:
+                project['cuts'].append(fi)
+                for track in tracker.finish():
+                    collect(track);encoded.pop(track.track_id,None)
+            closed=tracker.push(fi,[d for d in dets if d.label in (0,2)])
+            for track in closed+tracker.active: collect(track)
+            for track in closed: encoded.pop(track.track_id,None)
+            for track in tracker.active:
+                keep=min(track.seen[-3:])
+                track.boxes={f:b for f,b in track.boxes.items() if f>=keep}
+                track.masks={f:m for f,m in track.masks.items() if f>=keep}
+                track.raw_boxes={f:b for f,b in track.raw_boxes.items() if f>=keep}
+                track.seen=track.seen[-3:]
+                encoded[track.track_id]={f:value for f,value in encoded.get(track.track_id,{}).items() if f>=keep}
+            fi+=1
+
     try:
-        reader.start()
+        if journal is not None:
+            started=time.perf_counter()
+            for a,b,cuts,detections,histogram in journal.replay():
+                accept(cuts,detections)
+                prev=torch.tensor(histogram,dtype=torch.float32)
+                timings['checkpoint_frames']+=b-a
+                if on_resume: on_resume(b-a)
+                if progress: progress(fi-first,stop-first)
+            timings['replay_s']=time.perf_counter()-started
+        if fi<stop:
+            if fi!=first: cap.set(cv2.CAP_PROP_POS_FRAMES,fi)
+            reader.frame=fi;reader.start()
+        else: reader.frame=fi
         for batch in reader:
             with inference_stream:
                 started = time.perf_counter()
@@ -593,11 +637,11 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 if (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
                         and torch.cuda.is_available()):
                     try:
-                        cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev,.3)
+                        cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev.to(detector.device) if prev is not None else None,.3)
                     except torch.OutOfMemoryError:
-                        cuts,prev=_cut_flags(cut_batch,prev,.3)
+                        cuts,prev=_cut_flags(cut_batch,prev.cpu() if prev is not None else None,.3)
                 else:
-                    cuts,prev=_cut_flags(cut_batch,prev,.3)
+                    cuts,prev=_cut_flags(cut_batch,prev.to(cut_batch[0].device) if prev is not None else None,.3)
                 del cut_batch
                 timings["cuts_s"] += time.perf_counter() - started
                 started = time.perf_counter()
@@ -609,34 +653,20 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             if not timings["batches"]:
                 timings["first_batch_s"] = elapsed
             timings["batches"] += 1
+            if journal is not None:
+                saved=time.perf_counter();journal.append(fi,cuts,detections,prev)
+                timings['checkpoint_s']+=time.perf_counter()-saved
             started = time.perf_counter()
-            for cut, dets in zip(cuts, detections):
-                if cut and fi:
-                    project["cuts"].append(fi)
-                    for track in tracker.finish():
-                        collect(track)
-                        encoded.pop(track.track_id, None)
-                closed = tracker.push(fi, [d for d in dets if d.label in (0, 2)])
-                for track in closed + tracker.active:
-                    collect(track)
-                for track in closed:
-                    encoded.pop(track.track_id, None)
-                # Matching and dip repair need only the last three observations.
-                for track in tracker.active:
-                    keep = min(track.seen[-3:])
-                    track.boxes = {f: b for f, b in track.boxes.items() if f >= keep}
-                    track.masks = {f: m for f, m in track.masks.items() if f >= keep}
-                    track.raw_boxes = {f: b for f, b in track.raw_boxes.items() if f >= keep}
-                    track.seen = track.seen[-3:]
-                    encoded[track.track_id] = {f: value for f, value in encoded.get(track.track_id, {}).items() if f >= keep}
-                fi += 1
+            accept(cuts,detections)
             timings["tracking_s"] += time.perf_counter() - started
             if progress:
                 progress(fi - first, stop - first)
         for track in tracker.finish():
             collect(track)
+        if journal is not None and fi==stop: journal.finish()
     finally:
         reader.close()
+        if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
     timings['decode_wait_s']=reader.wait_s
     timings['frames']=fi-first
