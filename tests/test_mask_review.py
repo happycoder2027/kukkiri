@@ -46,6 +46,46 @@ def test_compressed_mask_roundtrip_and_corruption():
         masks.unpack_mask({"shape": [1, 1], "data": packed["data"]})
 
 
+def test_validation_checks_payloads_without_expanding_pixels_and_reuses_originals(project,monkeypatch):
+    grid=np.zeros((1080,1920),bool); grid[100:200,300:500]=True
+    packed=masks.pack_mask(grid)
+    project["regions"]=[{"id":"generated","label":"mosaic","enabled":True,"start":0,"end":1,
+                         "samples":{str(f):{"box":[.1,.1,.5,.5],"mask":copy.deepcopy(packed)} for f in (0,1)},"keyframes":[]}]
+    project["original_masks"]=masks.original_snapshot(project)
+    def forbidden(*a,**kw): pytest.fail("Validation must not expand full pixel grids")
+    monkeypatch.setattr(np,"unpackbits",forbidden)
+    calls=[]; original=masks._mask_payload
+    def payload(value): calls.append(value); return original(value)
+    monkeypatch.setattr(masks,"_mask_payload",payload)
+    masks.validate(project)
+    assert len(calls)==1  # Same packed coverage and original snapshot checked once.
+    bad=project["original_masks"]["regions"][0]["samples"]["0"]["mask"]
+    bad["data"]="invalid!"
+    with pytest.raises(ValueError): masks.validate(project)
+
+
+@pytest.mark.parametrize("corruption",["truncated","trailing","wrong-size","invalid-base64"])
+def test_fast_validation_preserves_compressed_stream_checks(project,corruption):
+    import base64
+    grid=np.ones((32,40),bool); packed=masks.pack_mask(grid)
+    raw=base64.b64decode(packed["data"])
+    if corruption=="truncated": packed["data"]=base64.b64encode(raw[:-1]).decode()
+    elif corruption=="trailing": packed["data"]=base64.b64encode(raw+b"extra").decode()
+    elif corruption=="wrong-size": packed["shape"]=[33,40]
+    else: packed["data"]="not base64!"
+    project["regions"]=[{"id":"generated","enabled":True,"start":0,"end":0,
+                         "samples":{"0":{"box":[0,0,1,1],"mask":packed}},"keyframes":[]}]
+    with pytest.raises(ValueError): masks.validate(project)
+
+
+def test_validation_cache_does_not_accept_boolean_dimensions_as_integer_keys(project):
+    packed=masks.pack_mask(np.ones((1,8),bool))
+    project["regions"]=[{"id":"generated","enabled":True,"start":0,"end":1,
+                         "samples":{str(f):{"box":[0,0,1,1],"mask":copy.deepcopy(packed)} for f in (0,1)},"keyframes":[]}]
+    project["regions"][0]["samples"]["1"]["mask"]["shape"][0]=True
+    with pytest.raises(ValueError,match="grid size"): masks.validate(project)
+
+
 def test_projects_are_bound_to_the_source_and_survive_save_load(project, tmp_path):
     masks.add_region(project, 0, RECT, 0, 9)
     path = tmp_path / "masks.json"

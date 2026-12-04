@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from kukkiri import mask_review as masks
 from kukkiri.i18n import tr
+from kukkiri.project_io import run_project_io
 
 
 class MaskCanvas(QWidget):
@@ -566,9 +567,11 @@ class MaskReviewDialog(QDialog):
         self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
-        self.project = masks.load(self.project_path, self.src) if self.project_path.exists() else masks.inspect_source(self.src)
-        if "original_masks" not in self.project:
-            self.project["original_masks"] = masks.original_snapshot(self.project)
+        def load_project():
+            project=masks.load(self.project_path,self.src) if self.project_path.exists() else masks.inspect_source(self.src)
+            if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
+            return project
+        self.project=run_project_io(parent,load_project,"Loading mask project…")
         self.start_s, self.duration_s = start_s, duration_s
         self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
         self.cap = cv2.VideoCapture(str(self.src))
@@ -923,12 +926,13 @@ class MaskReviewDialog(QDialog):
 
     def _save_as(self):
         if self._busy(): return
+        self.timer.stop()
         self.canvas.finish_stroke()
         suggested=masks.variant_path(self.src,self.detector_controls.backend.currentData())
         path,_=QFileDialog.getSaveFileName(self,tr("Save mask project as…"),str(suggested),"Mask projects (*.json)")
         if not path: return
         try:
-            masks.save(self.project,Path(path))
+            run_project_io(self,lambda:masks.save(self.project,Path(path)),"Saving mask project…")
             self.project_path=Path(path)
             self.dirty=False
             self._sync_project_choices()
@@ -1917,17 +1921,20 @@ class MaskReviewDialog(QDialog):
         if self._busy(): return
         self.canvas.finish_stroke()
         try:
-            project = masks.load(Path(path), self.src)
             if self.dirty and QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
                 return
+            self.timer.stop()
+            def load_project():
+                project=masks.load(Path(path),self.src)
+                if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
+                return project
+            project=run_project_io(self,load_project,"Loading mask project…")
             self.project, self.project_path, self.current_id = project, Path(path), None
             backend=project.get("detector",{}).get("backend","rfdetr")
             index=self.detector_controls.backend.findData(backend)
             if index>=0: self.detector_controls.backend.setCurrentIndex(index)
             self.last_edit = None
             self.navigation_source = None
-            if "original_masks" not in self.project:
-                self.project["original_masks"] = masks.original_snapshot(self.project)
             self.dirty = False
             self.undo_stack.clear()
             self.redo_stack.clear()
@@ -2115,7 +2122,11 @@ class MaskReviewDialog(QDialog):
             return
         try:
             self.canvas.finish_stroke()
-            masks.save(self.project, self.project_path)
+            self.timer.stop()
+            def write_project():
+                masks.save(self.project,self.project_path)
+                return masks.fingerprint(self.project)
+            self.saved_fingerprint=run_project_io(self,write_project,"Saving mask project…")
             self.dirty = False
             self.accept()
         except Exception as e:

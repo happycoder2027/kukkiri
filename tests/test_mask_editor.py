@@ -569,6 +569,20 @@ def test_failed_alternate_detection_keeps_current_variant_binding(dialog,monkeyp
     assert dialog.project_path==original
 
 
+def test_save_failure_keeps_edits_and_previous_file_intact(dialog,monkeypatch):
+    add_segmented_region(dialog)
+    masks.save(dialog.project,dialog.project_path)
+    original=dialog.project_path.read_bytes()
+    dialog.dirty=True
+    warnings=[]
+    monkeypatch.setattr(editor.QMessageBox,"warning",lambda *args:warnings.append(args[-1]))
+    def fail(*args): raise OSError("generated write failure")
+    monkeypatch.setattr(masks,"save",fail)
+    dialog._save()
+    assert dialog.dirty and dialog.isVisible()
+    assert dialog.project_path.read_bytes()==original and warnings==["generated write failure"]
+
+
 def test_variant_names_increment_and_picker_restores_detector_choice(dialog):
     a=masks.variant_path(dialog.src,"lada-v4-fast")
     project=masks.inspect_source(dialog.src); project["detector"]={"backend":"lada-v4-fast"}

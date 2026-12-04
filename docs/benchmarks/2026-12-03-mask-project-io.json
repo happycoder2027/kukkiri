@@ -1,0 +1,16 @@
+{
+  "generated_only": true,
+  "baseline_commit": "025d934",
+  "frames": 2000,
+  "regions": 2,
+  "mask_hw": [1080, 1920],
+  "file_bytes": 6418442,
+  "current_samples": 4000,
+  "original_samples": 4000,
+  "instrumentation": "cProfile, one run per operation, no media decoding",
+  "before": {"validate_s": 9.46089, "save_s": 9.36452, "load_s": 9.43932},
+  "after": {"validate_s": 0.70525, "save_s": 0.73345, "load_s": 0.72492},
+  "qt_worker": {"load_s": 0.6843948, "save_s": 0.6841661, "timer_interval_ms": 10,
+                "timer_ticks": 136, "max_gui_timer_gap_ms": 26.6042},
+  "tests": {"passed": 586, "skipped": 9}
+}

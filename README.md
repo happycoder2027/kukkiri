@@ -448,6 +448,8 @@ to edit it later. To attach a project from another path, use **Open mask project
 Redetection replaces all masks and customizations in its interval. Mask projects currently support flat video.
 Re-adding a video automatically attaches its last chosen mask project and retains its cut range, including
 after restarting the GUI. The default sidecar is used if no saved selection is available.
+Project loading and saving run in a background worker with a progress indicator. Validation checks the
+compressed masks without allocating full pixel arrays, including the stored original baseline.
 Each save keeps the previous file as `.kukkiri-masks.json.bak`. Invalid existing projects produce an
 error instead of silently opening an empty replacement. Save and restore logs include matching mask
 fingerprints. Restoration checks that every scheduled reviewed frame was processed; skipped reviewed

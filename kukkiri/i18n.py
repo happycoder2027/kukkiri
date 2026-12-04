@@ -3,6 +3,8 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Loading mask project…": ("마스크 프로젝트 읽는 중…", "正在加载蒙版方案…", "正在載入遮罩方案…"),
+    "Saving mask project…": ("마스크 프로젝트 저장 중…", "正在保存蒙版方案…", "正在儲存遮罩方案…"),
     "Mosaic detector": ("모자이크 탐지기", "马赛克检测器", "馬賽克偵測器"),
     "RF-DETR (default)": ("RF-DETR (기본)", "RF-DETR（默认）", "RF-DETR（預設）"),
     "Custom YOLO segmentation (.pt)": ("사용자 YOLO 분할 (.pt)", "自定义 YOLO 分割模型（.pt）", "自訂 YOLO 分割模型（.pt）"),

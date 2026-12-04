@@ -84,21 +84,48 @@ def mask_bounds(mask):
     return (x, y, x + w, y + h) if w and h else None
 
 
-def unpack_mask(value: dict | None):
-    if value is None:
-        return None
+def _mask_dimensions(value):
     h, w = value["shape"]
-    if not 0 < h <= 4096 or not 0 < w <= 4096:
+    if any(not isinstance(v,int) or isinstance(v,bool) or not 0<v<=4096 for v in (h,w)):
         raise ValueError("Invalid mask grid size")
+    return h,w
+
+
+def _mask_payload(value):
+    h,w=_mask_dimensions(value)
     expected = (h * w + 7) // 8
     dec = zlib.decompressobj()
     raw = dec.decompress(base64.b64decode(value["data"], validate=True), expected + 1)
     if len(raw) != expected or not dec.eof or dec.unconsumed_tail or dec.unused_data:
         raise ValueError("Invalid compressed mask")
+    return h,w,raw
+
+
+def unpack_mask(value: dict | None):
+    if value is None:
+        return None
+    h,w,raw=_mask_payload(value)
     return np.unpackbits(np.frombuffer(raw, np.uint8), count=h * w).reshape(h, w).astype(bool)
 
 
-def validate(project: dict, src: Path | None = None) -> None:
+def _mask_shape(value,checked=None):
+    """Validate compressed bytes without expanding every pixel into bool arrays.
+
+    Cache only within one validation call, sharing checks with its original-mask
+    baseline. Edited/corrupt payloads are checked afresh on the next call.
+    """
+    if value is None: return None
+    h,w=_mask_dimensions(value)
+    key=(h,w,value["data"])
+    if checked is not None and key in checked: return checked[key]
+    h,w,_=_mask_payload(value)
+    shape=(h,w)
+    if checked is not None: checked[key]=shape
+    return shape
+
+
+def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> None:
+    checked={} if _checked_masks is None else _checked_masks
     if project.get("version") != VERSION:
         raise ValueError("Unsupported mask project version")
     if src is not None and project.get("source") != identity(src):
@@ -149,15 +176,15 @@ def validate(project: dict, src: Path | None = None) -> None:
             if not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1:
                 raise ValueError("Invalid detection box")
             # Check compressed-mask structure without keeping decoded grids.
-            unpack_mask(sample.get("mask"))
-            unpack_mask(sample.get("erase_mask"))
+            _mask_shape(sample.get("mask"),checked)
+            _mask_shape(sample.get("erase_mask"),checked)
         for f, edit in r.get("brushes", {}).items():
             if not 0 <= int(f) < project["frames"]:
                 raise ValueError("Invalid painted frame")
-            add, erase = unpack_mask(edit["add"]), unpack_mask(edit["erase"])
-            if add is None or erase is None or add.shape != erase.shape:
+            add, erase = _mask_shape(edit["add"],checked), _mask_shape(edit["erase"],checked)
+            if add is None or erase is None or add != erase:
                 raise ValueError("Invalid brush mask layers")
-            validate_correction(edit)
+            validate_correction(edit,_checked_masks=checked)
             for flag in ("propagated", "replace_shape", "replace_base"):
                 if flag in edit and not isinstance(edit[flag], bool):
                     raise ValueError("Invalid propagation flag")
@@ -166,7 +193,7 @@ def validate(project: dict, src: Path | None = None) -> None:
                 raise ValueError("Invalid propagation anchor")
     if "original_masks" in project:
         original = project["original_masks"]
-        validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])))
+        validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])),_checked_masks=checked)
 
 
 def load(path: Path, src: Path | None = None) -> dict:
@@ -211,10 +238,10 @@ def save(project: dict, path: Path) -> None:
     os.replace(temp, path)
 
 
-def validate_correction(record):
+def validate_correction(record,*,_checked_masks=None):
     if "carry_add" not in record and "carry_erase" not in record: return
-    add,erase=unpack_mask(record.get("carry_add")),unpack_mask(record.get("carry_erase"))
-    if add is None or erase is None or add.shape!=erase.shape:
+    add,erase=_mask_shape(record.get("carry_add"),_checked_masks),_mask_shape(record.get("carry_erase"),_checked_masks)
+    if add is None or erase is None or add!=erase:
         raise ValueError("Invalid carry correction layers")
 
 

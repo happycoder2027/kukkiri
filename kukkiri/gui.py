@@ -1238,7 +1238,8 @@ class MainWindow(QMainWindow):
                 self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
                 if hasattr(dialog, "project"):
                     from kukkiri.mask_review import fingerprint
-                    self._log_full(f"reviewed masks saved: {fingerprint(dialog.project)}; "
+                    saved=getattr(dialog,"saved_fingerprint",None) or fingerprint(dialog.project)
+                    self._log_full(f"reviewed masks saved: {saved}; "
                                    f"{len(dialog.project['regions'])} regions")
             dialog.deleteLater()
         except Exception as e:
