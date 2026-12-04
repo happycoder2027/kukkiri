@@ -73,7 +73,7 @@ class MaskCanvas(QWidget):
             self.cancel_move()
         if self.frame is not None and self.frame.shape[:2]!=frame.shape[:2]:
             self.zoom=1.; self.view_center=QPointF(.5,.5); self.zoom_changed.emit(self.zoom)
-        self.pan_drag=None
+        self._cancel_pan()
         self.frame, self.project, self.fi, self.region_id = frame, project, fi, region_id
         self._update_view()
         self.selected_ids = set(selected_ids) if selected_ids is not None else ({region_id} if region_id else set())
@@ -108,8 +108,13 @@ class MaskCanvas(QWidget):
 
     def reset_view(self):
         self.finish_stroke()
-        self.pan_drag=None; self.zoom=1.; self.view_center=QPointF(.5,.5)
+        self._cancel_pan(); self.zoom=1.; self.view_center=QPointF(.5,.5)
         self._update_view(); self.zoom_changed.emit(self.zoom); self.update()
+
+    def _cancel_pan(self):
+        if self.pan_drag is not None:
+            self.pan_drag=None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self.mode=="move" else Qt.CursorShape.ArrowCursor)
 
     def resizeEvent(self,event):
         self._update_view()
@@ -126,7 +131,7 @@ class MaskCanvas(QWidget):
                 self.interaction.emit()
                 self.brush_size_requested.emit(max(1,min(512,self.brush_size+steps*5)))
             event.accept(); return
-        if self.stroke is not None or self.move_drag is not None or self.anchor is not None or self.drag is not None:
+        if self.pan_drag is not None or self.stroke is not None or self.move_drag is not None or self.anchor is not None or self.drag is not None:
             event.accept(); return
         delta=event.angleDelta().y()/120 or event.pixelDelta().y()/240
         if not delta: event.ignore(); return
@@ -231,7 +236,7 @@ class MaskCanvas(QWidget):
             painter.drawPolygon(QPolygonF([self._screen(p) for p in points]))
             for point in points:
                 painter.drawEllipse(self._screen(point), 5, 5)
-        if self.mode in ("paint", "erase") and self.cursor is not None:
+        if self.mode in ("paint", "erase") and self.cursor is not None and self.pan_drag is None:
             radius = self.brush_size * self.image_rect.width() / w / 2
             info=self.brush_preview()
             color=QColor(*info["color"])
@@ -568,31 +573,22 @@ class MaskCanvas(QWidget):
             self.update()
 
     def mousePressEvent(self, event):
-        if self.frame is not None and event.button()==Qt.MouseButton.MiddleButton:
+        if self.pan_drag is not None:
+            event.accept(); return
+        pan_button=event.button()==Qt.MouseButton.MiddleButton or (
+            event.button()==Qt.MouseButton.RightButton and not event.modifiers()&Qt.KeyboardModifier.AltModifier)
+        if self.frame is not None and pan_button:
             self.interaction.emit(); self.setFocus(Qt.FocusReason.MouseFocusReason)
-            if self.stroke is None and self.move_drag is None and self.anchor is None and self.drag is None:
-                self.pan_drag=(event.position(),QPointF(self.view_center))
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self.pan_drag is None and self.stroke is None and self.move_drag is None and self.anchor is None and self.drag is None:
+                self.pan_drag={"start":event.position(),"center":QPointF(self.view_center),
+                               "button":event.button(),"dragged":event.button()==Qt.MouseButton.MiddleButton}
+                if self.pan_drag["dragged"]: self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept(); return
         if self.frame is None or not self.image_rect.contains(event.position()):
             return
         self.interaction.emit()
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         point = self._normal(event.position())
-        if event.button()==Qt.MouseButton.RightButton and not event.modifiers()&Qt.KeyboardModifier.AltModifier:
-            if self.mode=="polygon" and self.draft:
-                if len(self.draft)>=3: self.edited.emit(self.draft)
-                self.draft=[]; self.update()
-            else:
-                current=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
-                det=self._display_detection(current,self.frame.shape[:2]) if current is not None else None
-                h,w=self.frame.shape[:2]
-                inside=det is not None and det.box[0]<=point[0]*w<=det.box[2] and det.box[1]<=point[1]*h<=det.box[3]
-                if not inside:
-                    hit=self._selection_hit(point)
-                    if hit is not None: self.selected.emit(hit)
-                self.context_requested.emit(event.globalPosition().toPoint())
-            return
         if event.button() == Qt.MouseButton.LeftButton and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             hit = self._selection_hit(point)
             if hit is not None:
@@ -657,11 +653,35 @@ class MaskCanvas(QWidget):
             return next((rid for _,rid in tied if rid not in self.selected_ids),tied[0][1])
         return hits[0][1] if hits else None
 
+    def _pan_to(self, position):
+        pan=self.pan_drag; delta=position-pan["start"]
+        if not pan["dragged"]:
+            if delta.manhattanLength()<QApplication.startDragDistance(): return
+            pan["dragged"]=True
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        center=pan["center"]
+        self.view_center=QPointF(center.x()-delta.x()/self.image_rect.width(),center.y()-delta.y()/self.image_rect.height())
+        self._update_view(); self.update()
+
+    def _right_click(self, position, global_position):
+        if not self.image_rect.contains(position): return
+        if self.mode=="polygon" and self.draft:
+            if len(self.draft)>=3: self.edited.emit(self.draft)
+            self.draft=[]; self.update()
+            return
+        point=self._normal(position)
+        current=next((r for r in self.project["regions"] if r["id"]==self.region_id),None)
+        det=self._display_detection(current,self.frame.shape[:2]) if current is not None else None
+        h,w=self.frame.shape[:2]
+        inside=det is not None and det.box[0]<=point[0]*w<=det.box[2] and det.box[1]<=point[1]*h<=det.box[3]
+        if not inside:
+            hit=self._selection_hit(point)
+            if hit is not None: self.selected.emit(hit)
+        self.context_requested.emit(global_position)
+
     def mouseMoveEvent(self, event):
         if self.pan_drag is not None:
-            start,center=self.pan_drag; delta=event.position()-start
-            self.view_center=QPointF(center.x()-delta.x()/self.image_rect.width(),center.y()-delta.y()/self.image_rect.height())
-            self._update_view(); self.update(); event.accept(); return
+            self._pan_to(event.position()); event.accept(); return
         self.cursor = event.position() if self.image_rect.contains(event.position()) else None
         point = self._normal(event.position())
         if self.move_drag is not None:
@@ -677,6 +697,16 @@ class MaskCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self.pan_drag is not None:
+            if event.button()==self.pan_drag["button"]:
+                self._pan_to(event.position())
+                pan,self.pan_drag=self.pan_drag,None
+                self.setCursor(Qt.CursorShape.OpenHandCursor if self.mode=="move" else Qt.CursorShape.ArrowCursor)
+                self.cursor=event.position() if self.image_rect.contains(event.position()) else None
+                self.update()
+                if event.button()==Qt.MouseButton.RightButton and not pan["dragged"]:
+                    self._right_click(pan["start"],event.globalPosition().toPoint())
+            event.accept(); return
         if event.button()==Qt.MouseButton.MiddleButton:
             self.pan_drag=None
             self.setCursor(Qt.CursorShape.OpenHandCursor if self.mode=="move" else Qt.CursorShape.ArrowCursor)
@@ -1146,7 +1176,7 @@ class MaskReviewDialog(QDialog):
         carry_tools.addStretch()
         self.zoom_reset=QPushButton()
         self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
-        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels."))
+        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels."))
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
         self.zoom_reset.clicked.connect(self.canvas.reset_view)
         self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))

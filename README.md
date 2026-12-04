@@ -249,8 +249,9 @@ and side controls, or maximize the window. Hover controls for their explanations
 strip for detailed history, source ranges and its color legend. The **?** button shows keyboard
 shortcuts. Merge controls are beside the region list. Brush and animation hints update in the tool
 and brush-size tooltips instead of adding paragraphs below the image.
-Use the wheel over the image to zoom around the pointer; hold the middle mouse button and drag to
-pan. **Reset view / 重置视图** restores fit-to-window. Zoom/pan survive frame navigation, do not edit
+Use the wheel over the image to zoom around the pointer; hold the right or middle mouse button and
+drag to pan in any tool. Right-click without dragging still opens the object menu or finishes a polygon;
+Alt+right-drag still temporarily erases. **Reset view / 重置视图** restores fit-to-window. Zoom/pan survive frame navigation, do not edit
 masks, and leave brush diameter measured in source pixels. Preview mask buffers stay bounded at high zoom.
 Hold **Ctrl** while scrolling over the canvas to change brush diameter by **5 source pixels per tick**;
 plain wheel still zooms. In paint/erase mode with the canvas focused, **Tab / Shift+Tab** cycles forward /

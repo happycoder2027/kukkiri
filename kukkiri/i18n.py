@@ -56,10 +56,10 @@ _STRINGS = {
         "按此处理时间间隔，在安全的帧边界附近保存恢复进度。",
         "依此處理時間間隔，在安全的影格邊界附近儲存復原進度。"),
     "Reset view ({percent}%)": ("보기 초기화 ({percent}%)", "重置视图（{percent}%）", "重設檢視（{percent}%）"),
-    "Wheel: zoom at the cursor. Middle-drag: pan. Reset restores the original fit-to-window view. Brush size stays in source pixels.": (
-        "휠: 커서 위치 확대/축소. 가운데 버튼 드래그: 화면 이동. 초기화하면 원래 창 맞춤 보기로 돌아갑니다. 브러시 크기는 원본 픽셀 기준입니다.",
-        "滚轮：以光标位置为中心缩放。按住鼠标中键拖动：平移。重置后恢复原来的适应窗口视图；画笔大小始终以源像素为单位。",
-        "滾輪：以游標位置為中心縮放。按住滑鼠中鍵拖曳：平移。重設後恢復原來的符合視窗檢視；畫筆大小始終以來源像素為單位。"),
+    "Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels.": (
+        "휠: 커서 위치 확대/축소. 오른쪽 또는 가운데 버튼 드래그: 화면 이동. 드래그 없이 우클릭: 물체 메뉴 또는 다각형 완료. 초기화하면 창 맞춤 보기로 돌아갑니다. 브러시 크기는 원본 픽셀 기준입니다.",
+        "滚轮：以光标位置为中心缩放。按住右键或中键拖动：平移视图。右键单击不拖动：对象菜单或完成多边形。重置后恢复适应窗口视图；画笔大小以源像素为单位。",
+        "滾輪：以游標位置為中心縮放。按住右鍵或中鍵拖曳：平移檢視。右鍵單擊不拖曳：物件選單或完成多邊形。重設後恢復符合視窗檢視；畫筆大小以來源像素為單位。"),
     "C/V: decrease/increase brush diameter by 5 px.": ("C/V: 브러시 지름을 5px씩 줄이기/늘리기.", "C/V：每次减小 / 增大画笔直径 5 px。", "C/V：每次減小 / 增大畫筆直徑 5 px。"),
     "Cache folder: {folder}": ("캐시 폴더: {folder}", "缓存文件夹：{folder}", "快取資料夾：{folder}"),
     "No reusable AI clips were found in this cache folder. This run will generate them.": (

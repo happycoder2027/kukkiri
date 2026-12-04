@@ -118,6 +118,74 @@ def test_cursor_zoom_pan_reset_and_frame_navigation_do_not_edit_masks(dialog):
     assert dialog.canvas.image_rect.height()<=dialog.canvas.height()+1e-6
 
 
+@pytest.mark.parametrize("mode", ["edit","move","transform","paint","erase","rectangle","polygon"])
+def test_right_drag_pans_in_every_tool_without_editing_or_opening_menu(dialog,mode):
+    import copy
+    from PySide6.QtCore import QPoint,Qt
+    from PySide6.QtTest import QTest
+    canvas=dialog.canvas
+    dialog.tool.setCurrentIndex(dialog.tool.findData(mode))
+    for _ in range(6): wheel_canvas(dialog,120)
+    if mode=="polygon": canvas.draft=[[.2,.2],[.4,.2],[.3,.4]]
+    before=copy.deepcopy(dialog.project); draft=copy.deepcopy(canvas.draft)
+    center=editor.QPointF(canvas.view_center); menus=[]
+    canvas.context_requested.disconnect()
+    canvas.context_requested.connect(menus.append)
+    start=QPoint(canvas.width()//2,canvas.height()//2)
+    QTest.mousePress(canvas,Qt.MouseButton.RightButton,pos=start)
+    QTest.mouseMove(canvas,start+QPoint(40,25))
+    assert editor.QWidget.cursor(canvas).shape()==Qt.CursorShape.ClosedHandCursor
+    QTest.mousePress(canvas,Qt.MouseButton.LeftButton,pos=start+QPoint(40,25))
+    # An unrelated release must not stop a right-button pan.
+    QTest.mouseRelease(canvas,Qt.MouseButton.LeftButton,pos=start+QPoint(40,25))
+    assert canvas.pan_drag is not None
+    QTest.mouseRelease(canvas,Qt.MouseButton.RightButton,pos=start+QPoint(40,25))
+    assert canvas.view_center!=center and canvas.pan_drag is None
+    assert canvas.stroke is None and canvas.move_drag is None
+    assert canvas.draft==draft and dialog.project==before and not dialog.dirty
+    assert not menus
+
+
+def test_right_click_jitter_opens_menu_only_after_release(dialog):
+    from PySide6.QtCore import QPoint,Qt
+    from PySide6.QtTest import QTest
+    canvas=dialog.canvas; menus=[]
+    canvas.context_requested.disconnect()
+    canvas.context_requested.connect(menus.append)
+    start=QPoint(canvas.width()//2,canvas.height()//2)
+    QTest.mousePress(canvas,Qt.MouseButton.RightButton,pos=start)
+    QTest.mouseMove(canvas,start+QPoint(1,1))
+    assert not menus
+    QTest.mouseRelease(canvas,Qt.MouseButton.RightButton,pos=start+QPoint(1,1))
+    assert len(menus)==1 and not dialog.dirty
+
+
+def test_right_click_still_finishes_polygon(dialog):
+    from PySide6.QtCore import QPoint,Qt
+    from PySide6.QtTest import QTest
+    dialog.tool.setCurrentIndex(dialog.tool.findData("polygon"))
+    canvas=dialog.canvas; canvas.draft=[[.2,.2],[.4,.2],[.3,.4]]
+    QTest.mouseClick(canvas,Qt.MouseButton.RightButton,pos=QPoint(canvas.width()//2,canvas.height()//2))
+    assert len(dialog.project["regions"])==1 and not canvas.draft
+
+
+def test_frame_navigation_cancels_pan_without_a_stray_menu(dialog):
+    from PySide6.QtCore import QPoint,Qt
+    from PySide6.QtTest import QTest
+    canvas=dialog.canvas; menus=[]
+    canvas.context_requested.disconnect()
+    canvas.context_requested.connect(menus.append)
+    for _ in range(6): wheel_canvas(dialog,120)
+    start=QPoint(canvas.width()//2,canvas.height()//2)
+    QTest.mousePress(canvas,Qt.MouseButton.RightButton,pos=start)
+    QTest.mouseMove(canvas,start+QPoint(40,25))
+    dialog.timeline.setValue(1)
+    assert canvas.pan_drag is None
+    assert editor.QWidget.cursor(canvas).shape()==Qt.CursorShape.ArrowCursor
+    QTest.mouseRelease(canvas,Qt.MouseButton.RightButton,pos=start+QPoint(40,25))
+    assert not menus and not dialog.dirty
+
+
 def test_zoomed_brush_uses_source_pixels_and_overlay_memory_stays_bounded(dialog):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
