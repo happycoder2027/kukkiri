@@ -546,6 +546,8 @@ class ContinuityBar(QWidget):
         for a,b in data["runs"]:
             p.fillRect(QRectF(x(a),3,max(1,x(b+1)-x(a)),18),QColor("#38b875" if data["enabled"] else "#ae6262"))
             p.fillRect(QRectF(x(a),0,3,24),QColor("#ffc857"))
+        for frame in data.get("history_breaks",[]):
+            p.fillRect(QRectF(x(frame),0,3,24),QColor("#be78f5"))
         for cut in data["cuts"]:
             p.fillRect(QRectF(x(cut),0,2,24),QColor("#ff6060"))
         p.setPen(QPen(QColor("#62c5ff"),2,Qt.PenStyle.DashLine))
@@ -789,12 +791,20 @@ class MaskReviewDialog(QDialog):
         self.object_show.clicked.connect(lambda:self._object_visibility(False))
         self.object_front=QPushButton(tr("Bring this object to front"))
         self.object_front.clicked.connect(self._object_to_front)
+        self.object_history_start=QPushButton(tr("Start fresh restoration here"))
+        self.object_history_start.setToolTip(tr("Start new AI and blending history for this object from the current frame. Masks and object identity stay unchanged."))
+        self.object_history_start.clicked.connect(lambda:self._set_object_history(True))
+        self.object_history_remove=QPushButton(tr("Remove reset here"))
+        self.object_history_remove.clicked.connect(lambda:self._set_object_history(False))
+        self.object_history_label=QLabel()
+        self.object_history_label.setWordWrap(True)
         for label,field in ((tr("Selected object"),self.object_combo),(tr("New object name"),self.object_name),
                             (tr("Object name"),self.object_rename),("",self.object_rename_button),
                             ("",self.object_new),("",self.object_edit),("",self.object_redraw),("",self.object_link),
                             (tr("Retain appearance across hidden gaps"),self.object_gap),
                             (tr("Hidden interval end frame (included)"),self.object_hide_end),
-                            ("",self.object_hide),("",self.object_show),("",self.object_front)):
+                            ("",self.object_hide),("",self.object_show),("",self.object_front),
+                            ("",self.object_history_start),("",self.object_history_remove),("",self.object_history_label)):
             object_form.addRow(label,field)
         object_help=QLabel(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."))
         object_help.setWordWrap(True)
@@ -896,7 +906,7 @@ class MaskReviewDialog(QDialog):
         self.continuity_label.setWordWrap(True)
         self.continuity_bar=ContinuityBar()
         self.continuity_bar.seek.connect(self.timeline.setValue)
-        continuity_help=QLabel(tr("Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut. Actual smoothing also depends on export sampling and motion confidence."))
+        continuity_help=QLabel(tr("Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut; purple = object history reset. Actual smoothing also depends on export sampling and motion confidence."))
         continuity_help.setWordWrap(True)
         if temporal_smoothing is not None:
             text=(tr("Temporal smoothing is off for export; the strip shows mask continuity only.") if not temporal_smoothing else
@@ -1070,8 +1080,37 @@ class MaskReviewDialog(QDialog):
         for widget in (self.object_edit,self.object_redraw,self.object_link,self.object_gap,self.object_hide,self.object_show,self.object_front,self.object_hide_end):
             widget.setEnabled(r is not None)
         self.object_redraw.setEnabled(r is not None and not r.get("motion_keys"))
+        self._object_history_details()
         if r is None: self.object_edit.setChecked(False)
         self._refresh()
+
+    def _object_history_details(self):
+        region=self._object_region()
+        breaks=sorted({frame for part in self.project["regions"]
+                       if region is not None and part.get("object_id")==region["object_id"]
+                       for frame in part.get("history_breaks",[])})
+        available=region is not None and not self._busy()
+        self.object_history_start.setEnabled(available and self.fi not in breaks)
+        self.object_history_remove.setEnabled(available and self.fi in breaks)
+        self.object_history_label.setText(tr("Restoration resets: {frames}",frames=", ".join(map(str,breaks)))
+                                          if breaks else tr("Restoration resets: none"))
+
+    def _set_object_history(self,enabled):
+        if self._busy(): return
+        self.timer.stop()
+        self.canvas.finish_stroke()
+        region=self._object_region()
+        if region is None: return
+        current=any(self.fi in part.get("history_breaks",[]) for part in self.project["regions"]
+                    if part.get("object_id")==region["object_id"])
+        if current==enabled: return
+        from kukkiri.mask_objects import set_history_break
+        self._remember()
+        set_history_break(self.project,region["object_id"],self.fi,enabled)
+        self.dirty=True
+        self._list(); self._refresh()
+        self.status.setText(tr("Restoration history reset at frame {frame}." if enabled else
+                               "Removed restoration reset at frame {frame}.",frame=self.fi))
 
     def _rename_object(self):
         if self._busy(): return
@@ -1292,8 +1331,8 @@ class MaskReviewDialog(QDialog):
         # Compressed automatic samples are immutable in this editor; share them
         # between undo states instead of copying every frame's mask.
         project = dict(self.project)
-        project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key == "keyframes" else dict(r[key])
-                                       for key in ("keyframes", "frame_shapes", "brushes", "motion_keys") if key in r})
+        project["regions"] = [dict(r, **{key: copy.deepcopy(r[key]) if key in ("keyframes","history_breaks") else dict(r[key])
+                                       for key in ("keyframes", "frame_shapes", "brushes", "motion_keys","history_breaks") if key in r})
                               for r in self.project["regions"]]
         return project
 
@@ -1490,6 +1529,7 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _refresh(self):
+        self._object_history_details()
         obj=self._object_region() if hasattr(self,"object_combo") else None
         self.canvas.locked_region_id=obj["id"] if obj is not None and self.object_edit.isChecked() else None
         if self.frame is not None:

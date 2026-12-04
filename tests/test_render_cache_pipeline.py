@@ -110,7 +110,7 @@ def cache_at(path):
 NAMESPACE = {"model": "generated-checkpoint-A", "source": "generated-source", "policy": "deterministic-test"}
 
 
-def render(cache, *, mask_edit=False, moved=False, changed_source=False, objects=1, use_ltx=False, namespace=None):
+def render(cache, *, mask_edit=False, moved=False, changed_source=False, objects=1, use_ltx=False, namespace=None,history=None):
     frames = GeneratedFrames(changed_source=changed_source)
     source = streaming.JobSource(len(frames))
     tracks = [track(i, mask_edit=mask_edit and i == 0, moved=moved and i == 0) for i in range(objects)]
@@ -129,7 +129,7 @@ def render(cache, *, mask_edit=False, moved=False, changed_source=False, objects
     output = []
     touched = streaming.restore_stream(source, frames, model,
         lambda fi, frame: output.append(frame.cpu().numpy().copy()), min_ahead=1, temporal_smoothing=.6,
-        clip_cache=cache, cache_namespace=namespace or NAMESPACE)
+        clip_cache=cache, cache_namespace=namespace or NAMESPACE,cache_history=history)
     assert touched == set(range(len(frames))) and len(output) == len(frames)
     return np.stack(output), model, source
 
@@ -141,6 +141,34 @@ def test_warm_cache_skips_model_and_replays_identical_overlap_and_temporal_blend
     warm, model, _ = render(cache)
     assert not model.calls
     np.testing.assert_array_equal(warm, cold)
+
+
+@pytest.mark.parametrize('use_ltx',[False,True])
+def test_actual_render_manifest_drives_metadata_only_preflight(tmp_path,monkeypatch,use_ltx):
+    from kukkiri.cache_preflight import PlanHistory,profile_for,analyze
+    from kukkiri import mask_review as masks
+    from kukkiri.remaster import RemasterConfig
+    source=tmp_path/'generated-identity.mp4'; source.write_bytes(b'Generated identity; never decoded')
+    weights=tmp_path/'weights'; weights.mkdir(); (weights/'primary.pth').write_bytes(b'Generated fake model weights')
+    cfg=RemasterConfig(batch=2,ltx=use_ltx,ltx_min_size=.01)
+    # The deterministic fake LTX uses a tiny canvas to keep this CPU-only.
+    layout=geometry.fixed_canvas_layout
+    monkeypatch.setattr(geometry,'fixed_canvas_layout',lambda tr,sp,hw,size:layout(tr,sp,hw,64))
+    project=masks.new_project(source,160,112,30.,110)
+    tr=track()
+    project['regions']=[{'id':'generated','label':'mosaic','enabled':True,'start':0,'end':109,'keyframes':[],
+                        'samples':{str(fi):{'box':[b[0]/160,b[1]/112,b[2]/160,b[3]/112],
+                                            'mask':masks.pack_mask(tr.masks[fi])} for fi,b in tr.boxes.items()}}]
+    cache=cache_at(tmp_path/'cache')
+    history=PlanHistory(cache.root,profile_for(source,weights,cfg,
+        {'fps':30.,'stride':1,'scale_to':None,'offset_s':0.,'start_frame':0}))
+    render(cache,history=history,use_ltx=use_ltx); history.save()
+    if use_ltx:
+        assert history.records[0]['parent_key'] is None
+        assert history.records[1]['parent_key']==history.records[0]['key']
+    report=analyze(project,source,weights,cfg,cache_root=cache.root)
+    assert report['estimated_reusable_jobs']==2 and report['unknown_jobs']==report['estimated_new_jobs']==0
+    assert report['estimated_reusable_frames']==report['blend_frames_total']==110
 
 
 def test_interior_mask_edit_reuses_ai_but_replays_changed_alpha_and_temporal_state(tmp_path):
@@ -256,7 +284,8 @@ def test_fast_warm_replay_respects_frontier_with_a_concurrent_reviewed_mask_prod
     np.testing.assert_array_equal(warm, cold)
 
 
-def test_named_object_hidden_return_scene_cut_and_postcut_edit_replay_exactly(tmp_path):
+@pytest.mark.parametrize('reset',[False,True])
+def test_named_object_hidden_return_scene_cut_and_postcut_edit_replay_exactly(tmp_path,reset):
     from kukkiri import mask_review as masks
     cache = cache_at(tmp_path / "cache")
     def run(active_cache, edited=False):
@@ -279,6 +308,7 @@ def test_named_object_hidden_return_scene_cut_and_postcut_edit_replay_exactly(tm
                                 "object_track": True, "object_id": "generated-A", "object_name": "Generated A",
                                 "object_layer": 0, "object_gap_s": 5., "object_color": [80, 170, 255],
                                 "hidden_ranges": [[30, 34]]}]}
+        if reset: project['regions'][0]['history_breaks']=[32]
         source = streaming.JobSource(len(frames))
         stats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
         masks.produce_jobs(project, frames, source, stats)
@@ -291,7 +321,7 @@ def test_named_object_hidden_return_scene_cut_and_postcut_edit_replay_exactly(tm
         assert touched == set(range(len(frames))) - set(range(30, 35))
         result = np.stack(output)
         np.testing.assert_array_equal(result[30:35], original[30:35])
-        assert source.timing["temporal"]["object_gap_reuses"] == 1
+        assert source.timing["temporal"].get("object_gap_reuses",0) == (0 if reset else 1)
         return result, model
     cold, cold_model = run(cache)
     warm, warm_model = run(cache)

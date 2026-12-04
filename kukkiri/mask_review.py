@@ -162,6 +162,11 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
             if any(not isinstance(a,int) or not isinstance(b,int) or not 0<=a<=b<project["frames"]
                    for a,b in r.get("hidden_ranges",[])):
                 raise ValueError("Invalid hidden-object interval")
+            breaks=r.get("history_breaks",[])
+            if (not isinstance(breaks,list) or any(not isinstance(b,int) or isinstance(b,bool)
+                                                  or not 0<=b<project["frames"] for b in breaks)
+                    or breaks!=sorted(set(breaks))):
+                raise ValueError("Invalid object history reset list")
         shapes = [{"frame": int(f), "points": points} for f, points in r.get("frame_shapes", {}).items()]
         for k in r.get("keyframes", []) + shapes:
             points = np.asarray(k["points"], float)
@@ -794,6 +799,11 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
 
     enabled = [r for r in project["regions"] if r["enabled"]]
     object_mode=any(r.get("object_track") for r in enabled)
+    object_breaks={}
+    for region in project["regions"]:
+        if region.get("object_track"):
+            object_breaks.setdefault(region["object_id"],set()).update(region.get("history_breaks",[]))
+    object_breaks={oid:sorted(breaks) for oid,breaks in object_breaks.items()}
     emitter, active, next_id, fi = SpanEmitter(min_length=1), {}, 0, 0
     starts = {}
     prev_src_frame = -1
@@ -814,6 +824,9 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                 if any(prev_src_frame < c <= src_frame for c in project.get("cuts", [])):
                     for key in list(active):
                         close(key)
+                for key,track in list(active.items()):
+                    if track.object_id and any(prev_src_frame<b<=src_frame for b in object_breaks.get(track.object_id,[])):
+                        close(key)
                 present = set()
                 if object_mode:
                     from kukkiri.mask_objects import frame_detections
@@ -830,7 +843,9 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                             active[key].object_id=object_region["object_id"]
                             active[key].object_layer=object_region["object_layer"]
                             active[key].object_max_gap=max(1,round(object_region["object_gap_s"]*frames.fps))
-                            active[key].object_epoch=bisect.bisect_right(project.get("cuts",[]),src_frame)
+                            breaks=object_breaks.get(object_region["object_id"],[])
+                            scene=bisect.bisect_right(project.get("cuts",[]),src_frame)
+                            active[key].object_epoch=scene*(len(breaks)+1)+bisect.bisect_right(breaks,src_frame)
                         starts[key] = fi
                         next_id += 1
                     track = active[key]
@@ -840,6 +855,9 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                         # Keep the model crop/routing tied to object extent,
                         # while its mask contains only currently owned pixels.
                         det=Detection(object_region["object_pose"],det.score,det.label,det.mask,det.erase_mask)
+                    if getattr(source,"geometry_only",False):
+                        from kukkiri.detector import Detection
+                        det=Detection(det.box,det.score,det.label,None)
                     track.add(fi, det)
                     if det.erase_mask is not None:
                         track.erase_masks[fi] = det.erase_mask

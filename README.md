@@ -161,7 +161,14 @@ blending replay in order to rebuild the correct history. Changing crops or LTX r
 the affected model jobs to be computed again. This works in both normal and staged LTX restoration;
 whole-picture and VR runs currently bypass it. **Clear render cache** deletes managed cache entries
 without deleting masks or exported videos. Finished rows can use **Queue again** to retain their cuts
-and reviewed masks. See [incremental-restoration-cache.md](docs/incremental-restoration-cache.md) for
+and reviewed masks. Before Start, select one reviewed video and click **Check cache reuse / 检查缓存复用**
+to estimate reusable, new and unknown AI clips and processing frames from saved masks. The check uses
+CPU metadata planning without decoding video or loading models. Existing caches need one render with
+this version to record layouts; actual cache hits are verified during rendering. Blending and encoding
+still run. In the mask editor, select a named object, seek to a frame and click
+**Start fresh restoration here / 从此处重新开始修复** to reset only its AI and blending history. Its name
+and masks remain intact; purple timeline marks show resets. Save before checking cache reuse or rendering.
+See [incremental-restoration-cache.md](docs/incremental-restoration-cache.md) for
 the actual dependencies, cache location, validation and remaining work.
 For example, to retain short detections, bridge longer gaps and cover more of the mosaic edges:
 

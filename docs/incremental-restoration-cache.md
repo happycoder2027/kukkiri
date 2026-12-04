@@ -34,6 +34,49 @@ queued; accepted writes drain on success and failure. The format never unpickles
 Decoding, model loading/warmup, refinement, blending, audio handling and video encoding still run.
 This is AI clip reuse, not MP4 patching or a persisted per-frame blending-state cache.
 
+## Check reuse before Start
+
+Save the mask editor, select one reviewed video in the idle queue, then click **Check cache reuse**
+(**检查缓存复用**). The report uses that row's cut range and the current restoration settings. It
+plans crops from saved masks on a CPU worker without decoding the source, loading models or using CUDA.
+It reports estimated reusable/new/unknown AI clips, unique processing frames, and frames with partial
+reuse across objects or overlapping clips. A frame with any new work is counted as new; otherwise
+unknown takes precedence over reusable. Passthrough frames have no AI clip work. Counts are after output
+frame sampling and are not estimates of elapsed seconds.
+
+Cache-enabled renders now save a small layout manifest beside cached clips. A matching layout with an
+available cache header is an estimated hit; changed layouts and missing entries can require new work.
+Batch changes, unrecorded/partial histories and changed LTX predecessors can leave reuse unknown.
+Old cache entries still work, but the report cannot classify them until a render records their layouts.
+Manifests are bounded in memory and on disk; omitted layouts remain unknown rather than false misses.
+**Clear render cache** also removes these managed manifests.
+
+This is an estimate: final crop bytes, decoded source pixels, runtime backend/precision and batching,
+LTX reference content and payload integrity are validated during the actual run. Split-job layouts may
+also differ from the preflight plan. Refinement, ordered overlap merging, temporal blending and encoding
+still run even if every AI clip is reusable. A partially cached primary batch may execute its neighboring
+cached slots too, preserving its original numerical behavior. The report describes result reuse rather
+than exact GPU operations avoided.
+
+## Start fresh for one object
+
+In **Review masks**, select the named object under **Selected object**, seek to the first source frame
+that should use fresh restoration, and click **Start fresh restoration here** (**从此处重新开始修复**).
+This divides its restoration history at the current frame while preserving its name, identity, masks,
+animation and hidden intervals. It does not create a second object or remove earlier masks. Ordinary
+regions must first be linked into a named object to use this control.
+
+Only that object's model windows stop at the boundary. Its first clip afterward starts without an old
+LTX reference, and temporal blending cannot carry its pre-reset appearance across the boundary, including
+after a hidden interval. Other objects keep their histories. The continuity strip marks resets in purple
+and the object controls list their source-frame numbers. On subsampled exports the reset applies at the
+first output frame on or after the marker.
+
+Seek back to a marker and click **Remove reset here** to reconnect the history; Undo/Redo also works.
+Save to use it in rendering. A reset can change AI clip windows on both sides, so some earlier frames
+in a crossing clip may require recomputation; use the cache report to inspect the estimated effect.
+This feature introduces no per-frame state checkpoint cache.
+
 ## Actual dependencies
 
 The pipeline has several distinct forms of temporal dependence:
@@ -97,6 +140,14 @@ and not necessarily the entire remaining video. Warm/cold render equivalence is 
 execution policies; cache hits retain the exact saved output bytes.
 
 ## Validation
+
+The preflight/history-reset update was validated with GPU access disabled and one CPU thread:
+the full suite passed **694 tests** with **14 skipped**; **58 focused tests** passed after the final
+header-validation and LTX/reset replay checks. These use generated pixels, mask projects and fake
+models. Preflight tests forbid video decoding, CUDA discovery and model loading. They cover a real
+generated render's layout manifest, LTX parent keys, mixed-object reuse, incomplete histories,
+header corruption, metadata clearing, Undo/Redo, saved reset markers and hidden-gap resets.
+No personal media or real GPU inference was used for this update.
 
 Generated integration tests cover cold/warm equivalence, interior edits, actual crop movement,
 independent object reuse, overlaps, named-object hidden returns and scene epochs, model identity changes,

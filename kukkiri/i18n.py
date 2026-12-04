@@ -3,6 +3,55 @@ from __future__ import annotations
 LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW": "繁體中文"}
 
 _STRINGS = {
+    "Start fresh restoration here": ("여기서 복원 이력 새로 시작", "从此处重新开始修复", "從此處重新開始修復"),
+    "Remove reset here": ("여기 재시작 지우기", "移除此处的重置点", "移除此處的重設點"),
+    "Restoration resets: {frames}": ("복원 재시작: {frames}", "修复重置帧：{frames}", "修復重設影格：{frames}"),
+    "Restoration resets: none": ("복원 재시작: 없음", "修复重置帧：无", "修復重設影格：無"),
+    "Restoration history reset at frame {frame}.": ("{frame} 프레임에서 복원 이력을 새로 시작합니다.", "从第 {frame} 帧开始使用新的修复历史。", "從第 {frame} 影格開始使用新的修復歷史。"),
+    "Removed restoration reset at frame {frame}.": ("{frame} 프레임의 복원 재시작을 지웠습니다.", "已移除第 {frame} 帧的修复重置点。", "已移除第 {frame} 影格的修復重設點。"),
+    "Start new AI and blending history for this object from the current frame. Masks and object identity stay unchanged.": (
+        "현재 프레임부터 이 물체의 AI 및 혼합 이력을 새로 시작합니다. 마스크와 물체 ID는 유지됩니다.",
+        "从当前帧开始为此对象建立新的 AI 和混合历史，保留蒙版及对象身份。",
+        "從目前影格開始為此物件建立新的 AI 與混合歷史，保留遮罩及物件身分。"),
+    "Source-frame continuity: green = same region with masks; amber = history starts; gray = missing mask; red = scene cut; purple = object history reset. Actual smoothing also depends on export sampling and motion confidence.": (
+        "원본 프레임 연속성: 초록 = 같은 영역의 마스크, 황색 = 이력 시작, 회색 = 마스크 없음, 빨강 = 장면 전환, 보라 = 물체 이력 재시작. 실제 평활화는 출력 샘플링 및 움직임 신뢰도에도 영향을 받습니다.",
+        "源帧连续性：绿色 = 同一区域有蒙版；黄色 = 历史开始；灰色 = 缺少蒙版；红色 = 场景切换；紫色 = 对象历史重置。实际平滑还取决于导出采样和运动置信度。",
+        "來源影格連續性：綠色 = 同一區域有遮罩；黃色 = 歷史開始；灰色 = 缺少遮罩；紅色 = 場景切換；紫色 = 物件歷史重設。實際平滑還取決於匯出取樣與移動信心度。"),
+    "Check cache reuse": ("캐시 재사용 확인", "检查缓存复用", "檢查快取重用"),
+    "Checking cache reuse…": ("캐시 재사용 확인 중…", "正在检查缓存复用…", "正在檢查快取重用…"),
+    "Estimated cache reuse": ("예상 캐시 재사용", "预计缓存复用", "預估快取重用"),
+    "Estimate AI clip reuse for the selected reviewed video using saved masks and cache records. No video decoding or GPU inference.": (
+        "저장된 마스크와 캐시 기록으로 선택한 검토 동영상의 AI 클립 재사용을 추정합니다. 영상 디코딩이나 GPU 추론은 하지 않습니다.",
+        "使用已保存的蒙版和缓存记录，估算所选已检查视频的 AI 片段复用情况，无需解码视频或 GPU 推理。",
+        "使用已儲存的遮罩與快取記錄，估算所選已檢查影片的 AI 片段重用情況，無需解碼影片或 GPU 推論。"),
+    "AI clips — estimated reusable: {reusable}; new: {new}; unknown: {unknown}.": (
+        "AI 클립 — 예상 재사용: {reusable}, 새 작업: {new}, 미확인: {unknown}.",
+        "AI 片段 — 预计可复用：{reusable}；需重新计算：{new}；未知：{unknown}。",
+        "AI 片段 — 預估可重用：{reusable}；需重新計算：{new}；未知：{unknown}。"),
+    "Processing frames — fully reusable: {reusable}; new work: {new}; unknown: {unknown}; passthrough: {passthrough}.": (
+        "처리 프레임 — 전체 재사용: {reusable}, 새 작업: {new}, 미확인: {unknown}, 그대로 출력: {passthrough}.",
+        "处理帧 — AI 结果可完全复用：{reusable}；有新计算：{new}；未知：{unknown}；无 AI 修复：{passthrough}。",
+        "處理影格 — AI 結果可完全重用：{reusable}；有新計算：{new}；未知：{unknown}；無 AI 修復：{passthrough}。"),
+    "Partially reusable frames: {partial}. Some objects or clips can be reused while other work in those frames must run.": (
+        "일부 재사용 프레임: {partial}. 해당 프레임의 일부 물체나 클립은 재사용하지만 나머지 작업은 실행됩니다.",
+        "部分可复用的帧：{partial}。这些帧中的部分对象或片段可复用，其余工作仍需执行。",
+        "部分可重用的影格：{partial}。這些影格中的部分物件或片段可重用，其餘工作仍需執行。"),
+    "Total processing frames: {total}; frames replayed for blending/output: {blend}.": (
+        "전체 처리 프레임: {total}, 혼합/출력을 다시 수행할 프레임: {blend}.",
+        "总处理帧数：{total}；需重新混合 / 输出的帧数：{blend}。",
+        "總處理影格數：{total}；需重新混合 / 輸出的影格數：{blend}。"),
+    "Refinement, overlap merging, temporal blending and video encoding still run.": (
+        "정밀 처리, 겹침 병합, 시간 혼합 및 영상 인코딩은 계속 실행됩니다.",
+        "细化、重叠合并、时序混合和视频编码仍会执行。", "細化、重疊合併、時序混合與影片編碼仍會執行。"),
+    "Caching is disabled; AI clips will be recomputed.": ("캐시가 꺼져 있어 AI 클립을 다시 계산합니다.", "缓存已禁用，将重新计算 AI 片段。", "快取已停用，將重新計算 AI 片段。"),
+    "No matching render history exists yet. Reuse is unknown until a render records it.": (
+        "일치하는 복원 기록이 없습니다. 복원 실행으로 기록이 생기기 전에는 재사용 여부를 알 수 없습니다.",
+        "尚无匹配的修复记录。完成一次修复并记录后，才能估算复用情况。",
+        "尚無相符的修復記錄。完成一次修復並記錄後，才能估算重用情況。"),
+    "Estimate from saved masks and recorded layouts; runtime policy, source decoding, batching and final payload checks may change actual reuse.": (
+        "저장된 마스크와 배치 기록에 따른 추정치입니다. 실행 정책, 원본 디코딩, 배치 구성 및 최종 데이터 검증에 따라 실제 재사용은 달라질 수 있습니다.",
+        "根据已保存的蒙版及布局记录估算。运行策略、源视频解码、批次组合和最终数据校验可能改变实际复用情况。",
+        "根據已儲存的遮罩及配置記錄估算。執行策略、來源影片解碼、批次組合與最終資料驗證可能改變實際重用情況。"),
     'Object: {name}. R{number} is a region label; this object keeps the same identity across frames.': (
         '물체: {name}. R{number}은 영역 표시이며 이 물체는 프레임 전체에서 같은 ID를 유지합니다.',
         '对象：{name}。R{number} 是区域标记；该对象在各帧中保持同一身份。',

@@ -312,7 +312,7 @@ def _hand_back_idle() -> None:
     torch.cuda.empty_cache()
 
 def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2 * CLIP, temporal_smoothing: float = 0.,
-                   *,clip_cache=None,cache_namespace=None) -> set[int]:
+                   *,clip_cache=None,cache_namespace=None,cache_history=None) -> set[int]:
     pending, by_frame = source.pending, source.by_frame
     frame_hw = getattr(frames, "hw", None) or frames[0].shape[:2]
     acc: dict = {}
@@ -496,6 +496,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
     ltx = getattr(restorer, "ltx", None)
 
     leads: dict[tuple, dict] = {}
+    lead_keys={}
 
     def large(tr, sp) -> bool:
         return routes_to_ltx(tr, sp, restorer.ltx_min_size, frame_hw[0])
@@ -521,6 +522,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                 policy={'group_size':len(small),'slot':slot,'length_group_size':len(peers),
                         'length_slot':peers.index(k),'primary_batch':B}
                 keys[k],outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'primary',restorer,group_policy=policy)
+                if cache_history is not None: cache_history.record(ccs[k],'primary',keys[k],group_policy=policy)
             misses=[k for k in small if outs[k] is None]
             token = limits.begin()
             started = _time.perf_counter()
@@ -547,6 +549,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             _, tr, sp, wts = group[k]
             tr.ltx_frames.update(sp)
             prev = leads.pop((tr.track_id, sp[0]), None)
+            parent_key=lead_keys.pop((tr.track_id,sp[0]),None)
             if getattr(ltx, "needs_pixels", True) or getattr(tr, "fisheye", None):
                 ccs[k] = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             else:
@@ -554,6 +557,7 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
             if getattr(ltx, "needs_pixels", True) and not getattr(tr, "fisheye", None):
                 lead = lead_canvas(prev, ccs[k], frames, ltx.canvas) if prev else None
                 key,outs[k]=lookup(clip_cache,cache_namespace,ccs[k],'ltx',ltx,lead=lead)
+                if cache_history is not None: cache_history.record(ccs[k],'ltx',key,parent_key=parent_key if lead is not None else None)
                 if outs[k] is None:
                     outs[k] = ltx.restore_clip(tr, sp, ccs[k], lead)
                     tstats["ltx_clips"] += 1
@@ -562,12 +566,14 @@ def restore_stream(source: JobSource, frames, restorer, sink, min_ahead: int = 2
                     tstats['ltx_clips_reused']=tstats.get('ltx_clips_reused',0)+1
                 if wts.get(sp[-1], 1.0) < 1.0:
                     leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(ccs[k], outs[k])
+                    lead_keys[(tr.track_id,sp[-1]-SEAM+1)]=key
             else:
                 outs[k] = ltx.restore_clip(tr, sp, ccs[k])
                 tstats["ltx_clips"] += 1
             tstats["ltx_s"] += _time.perf_counter() - started
         for k in small:
             leads.pop((group[k][1].track_id, group[k][2][0]), None)
+            lead_keys.pop((group[k][1].track_id,group[k][2][0]),None)
         tstats["groups"][len(group)] = tstats["groups"].get(len(group), 0) + 1
         _hand_back_idle()
         for (_, tr, sp, wts), cc, restored in zip(group, ccs, outs):

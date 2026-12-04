@@ -404,6 +404,28 @@ def _remove_partial(output: Path | None) -> None:
             pass
 
 
+def _cache_report_text(report):
+    lines=[tr("AI clips — estimated reusable: {reusable}; new: {new}; unknown: {unknown}.",
+              reusable=report.get("estimated_reusable_jobs",0),
+              new=report.get("estimated_new_jobs",report.get("new_jobs",0)),unknown=report.get("unknown_jobs",0)),
+           tr("Processing frames — fully reusable: {reusable}; new work: {new}; unknown: {unknown}; passthrough: {passthrough}.",
+              reusable=report.get("estimated_reusable_frames",0),
+              new=report.get("estimated_new_frames",report.get("new_frames",0)),
+              unknown=report.get("unknown_frames",0),passthrough=report.get("passthrough_frames",0)),
+           tr("Total processing frames: {total}; frames replayed for blending/output: {blend}.",
+              total=report.get("processing_frames_total",0),blend=report.get("blend_frames_total",0))]
+    if report.get("partial_reuse_frames",0):
+        lines.append(tr("Partially reusable frames: {partial}. Some objects or clips can be reused while other work in those frames must run.",
+                        partial=report["partial_reuse_frames"]))
+    if not report.get("cache_enabled",True):
+        lines.append(tr("Caching is disabled; AI clips will be recomputed."))
+    elif not report.get("has_history",False):
+        lines.append(tr("No matching render history exists yet. Reuse is unknown until a render records it."))
+    lines.append(tr("Refinement, overlap merging, temporal blending and video encoding still run."))
+    if report.get("note"): lines.append(tr(report["note"]))
+    return "\n\n".join(lines)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -662,9 +684,13 @@ class MainWindow(QMainWindow):
         self.clear_cut_btn=QPushButton()
         self.clear_cut_btn.setEnabled(False)
         self.clear_cut_btn.clicked.connect(self._clear_selected_cuts)
+        self.cache_report_btn=QPushButton()
+        self.cache_report_btn.setEnabled(False)
+        self.cache_report_btn.clicked.connect(self._check_cache_reuse)
         self.table.itemSelectionChanged.connect(self._update_requeue)
         top.insertWidget(0, self.requeue_btn)
         top.insertWidget(1, self.clear_cut_btn)
+        top.insertWidget(2,self.cache_report_btn)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
@@ -724,6 +750,8 @@ class MainWindow(QMainWindow):
                             (self.review_btn.setText, "Review masks"),
                             (self.requeue_btn.setText, "Queue again"),
                             (self.clear_cut_btn.setText, "Clear cut"),
+                            (self.cache_report_btn.setText,"Check cache reuse"),
+                            (self.cache_report_btn.setToolTip,"Estimate AI clip reuse for the selected reviewed video using saved masks and cache records. No video decoding or GPU inference."),
                             (self.clear_cut_btn.setToolTip, "Clear selected videos' cut ranges and their saved defaults. They return to Waiting for full-length export. Reviewed masks and previous outputs are kept. Available when the queue is idle."),
                             (self.requeue_btn.setToolTip, "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept."),
                             (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
@@ -1111,6 +1139,43 @@ class MainWindow(QMainWindow):
         self.render_cache.setEnabled(available)
         self.render_cache_gb.setEnabled(available and self.render_cache.isChecked())
         self.clear_render_cache.setEnabled(available and self.proc is None)
+        if hasattr(self,"cache_report_btn"): self._update_cache_report()
+
+    def _cache_report_row(self):
+        if self.proc is not None or self.full_frame.isChecked() or self.vr.currentData(): return None
+        rows={item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)}
+        if len(rows)!=1: return None
+        row=next(iter(rows))
+        return row if self.jobs[row].mask_project else None
+
+    def _update_cache_report(self):
+        self.cache_report_btn.setEnabled(self._cache_report_row() is not None)
+
+    def _check_cache_reuse(self):
+        row=self._cache_report_row()
+        if row is None: return
+        from kukkiri import cache_preflight,mask_review
+        from kukkiri.project_io import run_project_io
+        from kukkiri.remaster import RemasterConfig
+        job=self.jobs[row]
+        # Capture the settings and paths before the modal worker starts.
+        source,project_path,weights=Path(job.src),Path(job.mask_project),Path(self.weights.text())
+        try:
+            start=_seconds(job.start or "0")
+            duration=_seconds(job.duration) if job.duration else None
+            ltx=is_ltx(self._version())
+            cfg=RemasterConfig(ltx=ltx,ltx_compile=self.compile_ltx.isChecked() if ltx else True,
+                               max_pixels=1920*1088 if self.max_1080p.isChecked() else None,
+                               max_fps=0. if self.keep_fps.isChecked() else None,
+                               mask_padding=self.mask_padding.value(),temporal_smoothing=self.temporal_smoothing.value()/100,
+                               render_cache=self.render_cache.isChecked(),render_cache_gb=self.render_cache_gb.value())
+            def check():
+                project=mask_review.load(project_path,source)
+                return cache_preflight.analyze(project,source,weights,cfg,start_s=start,duration_s=duration)
+            report=run_project_io(self,check,"Checking cache reuse…")
+            QMessageBox.information(self,tr("Estimated cache reuse"),_cache_report_text(report))
+        except Exception as error:
+            QMessageBox.warning(self,tr("Check cache reuse"),str(error))
 
     def _clear_render_cache(self):
         if self.proc is not None: return
@@ -1275,6 +1340,7 @@ class MainWindow(QMainWindow):
                 if hasattr(dialog,"mask_padding"): self.mask_padding.setValue(dialog.mask_padding.value())
                 job.mask_project = dialog.project_path
                 self._remember_mask_project(job)
+                self._update_cache_report()
                 self.full_frame.setChecked(False)
                 self.table.item(row, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
                 if job.status != "Waiting":

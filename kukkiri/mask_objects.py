@@ -25,7 +25,35 @@ def hidden(region, frame):
 
 def _metadata(region):
     return {key:copy.deepcopy(region[key]) for key in
-            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color") if key in region}
+            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks") if key in region}
+
+
+def set_history_break(project,object_id,frame,enabled=True):
+    """Start a fresh restoration episode here without changing object masks/ID.
+
+    A source-frame reset belongs to the whole identity, including fragments and
+    hidden intervals. Removing the final reset restores the optional-field-free
+    representation used by older projects.
+    """
+    if not isinstance(frame,int) or isinstance(frame,bool) or not 0<=frame<project["frames"]:
+        raise ValueError("Object history reset is outside the video")
+    if not isinstance(enabled,bool): raise ValueError("Object history reset state must be boolean")
+    parts=[r for r in project["regions"] if r.get("object_track") and r.get("object_id")==object_id]
+    if not parts: raise ValueError("Select an object first")
+    breaks=set()
+    for region in parts:
+        values=region.get("history_breaks",[])
+        if (not isinstance(values,list) or any(not isinstance(v,int) or isinstance(v,bool)
+                                               or not 0<=v<project["frames"] for v in values)):
+            raise ValueError("Invalid object history reset list")
+        breaks.update(values)
+    if enabled: breaks.add(frame)
+    else: breaks.discard(frame)
+    result=sorted(breaks)
+    for region in parts:
+        if result: region["history_breaks"]=list(result)
+        else: region.pop("history_breaks",None)
+    return result
 
 
 def create(project, name, first, stop, source_ids=()):
@@ -153,6 +181,8 @@ def link(project, object_id, source_ids, first, stop):
     if not samples: raise ValueError("Selected regions have no masks in this review period")
     new=dict(id="object-region-"+uuid.uuid4().hex[:12],start=min(map(int,samples)),end=max(map(int,samples)),
              samples=samples,keyframes=[],enabled=True,label="manual",**_metadata(targets[0]))
+    breaks=sorted({frame for part in targets for frame in part.get("history_breaks",[])})
+    if breaks: new["history_breaks"]=breaks
     motion_keys={}
     for part in targets:
         for frame,key in part.get("motion_keys",{}).items():

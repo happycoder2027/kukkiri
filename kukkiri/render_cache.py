@@ -28,6 +28,8 @@ _MAX_RAW=512<<20
 _KEY=re.compile(r"[0-9a-f]{64}\Z")
 _ENTRY=re.compile(r"kukkiri-v1-[0-9a-f]{64}\.kclip\Z")
 _TEMP=re.compile(r"\.kukkiri-v1-[0-9a-f]{64}-[a-z0-9_]+\.tmp\Z")
+_PLAN=re.compile(r"plan-v1-[0-9a-f]{64}\.kplan\Z")
+_PLAN_TEMP=re.compile(r"\.plan-[a-z0-9_]+\.tmp\Z")
 _SAMPLE_BYTES=64*1024
 
 
@@ -257,7 +259,8 @@ class ClipCache:
             if not self.root.exists(): return 0
             with self._lock():
                 for path in self.root.iterdir():
-                    if (_ENTRY.fullmatch(path.name) or _TEMP.fullmatch(path.name)) and not path.is_symlink() and path.is_file():
+                    if (_ENTRY.fullmatch(path.name) or _TEMP.fullmatch(path.name) or _PLAN.fullmatch(path.name)
+                            or _PLAN_TEMP.fullmatch(path.name)) and not path.is_symlink() and path.is_file():
                         path.unlink()
                         removed+=1
                 self._usage()

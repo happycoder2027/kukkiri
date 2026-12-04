@@ -702,7 +702,8 @@ def _remaster_once(
                 progress(ProgressEvent(pct, "remaster", done, n_frames, eta))
 
     source = producer = None
-    clip_cache=cache_namespace=None
+    clip_cache=cache_namespace=cache_history=None
+    cache_plan_complete=False
     try:
         if cfg.render_cache and not cfg.full_frame and not cfg.vr:
             try:
@@ -715,9 +716,14 @@ def _remaster_once(
                     {'fps':fps,'stride':stride,'scale_to':scale_to,'offset_s':cfg.review_offset_s,
                      'start_frame':frame_range[0] if frame_range else 0})
                 clip_cache=AsyncClipCache(storage,max_pending=2)
+                from kukkiri.cache_preflight import PlanHistory,profile_for
+                cache_history=PlanHistory(storage.root,profile_for(cache_source,weights_dir,cfg,
+                    {'fps':fps,'stride':stride,'scale_to':scale_to,'offset_s':cfg.review_offset_s,
+                     'start_frame':frame_range[0] if frame_range else 0}))
             except Exception as error:
                 logger.warning('Restored-clip cache unavailable; continuing without reuse: %s',error)
-                clip_cache=cache_namespace=None
+                if clip_cache is not None: clip_cache.finish()
+                clip_cache=cache_namespace=cache_history=None
         if detector and detector.trt and not hasattr(detector, "_trt_ctx"):
             detector._trt_init()
         pstats = {"n_frames": 0, "n_detections": 0, "n_tracks": 0, "tracks": []}
@@ -800,7 +806,7 @@ def _remaster_once(
             results = staged.ltx_pass(events, SharedFrameStore(src, scale_to=scale_to, stride=stride, budget_bytes=0,
                                                                min_window=CLIP + 64, **rng), ltx,
                                       restorer.ltx_min_size, work / "ltx", ltx_progress,
-                                      clip_cache=clip_cache,cache_namespace=cache_namespace)
+                                      clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=cache_history)
             ltx = None
             health.pinned["bytes"] = 0
             staged.release_gpu()
@@ -830,7 +836,7 @@ def _remaster_once(
         if producer:
             producer.start()
             touched = restore_stream(source, frames, restorer, sink, min_ahead=window, temporal_smoothing=cfg.temporal_smoothing,
-                                     clip_cache=clip_cache,cache_namespace=cache_namespace)
+                                     clip_cache=clip_cache,cache_namespace=cache_namespace,cache_history=cache_history)
             producer.join()
         if "error" in pstats:
             raise pstats["error"]
@@ -846,6 +852,7 @@ def _remaster_once(
         if n_frames and pstats["n_frames"] < n_frames - max(2, round(fps)):
             raise SourceTruncated(pstats["n_frames"], n_frames, fps)
         writer.close()
+        cache_plan_complete=True
     except BaseException as e:
         logger.error(
             f"remaster failed after {done} frames written ({getattr(frames, 'decoded', '?')} decoded, "
@@ -865,6 +872,7 @@ def _remaster_once(
         raise
     finally:
         if clip_cache is not None: clip_cache.finish()
+        if cache_history is not None: cache_history.save(complete=cache_plan_complete)
     if clip_cache is not None and source is not None and hasattr(source,'timing'):
         source.timing['render_cache']=clip_cache.stats
     remaster_s = time.time() - t2

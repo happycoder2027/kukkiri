@@ -58,10 +58,13 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
             cache[frame] = refs, exists
         present[frame - first] = exists
     cuts = set(project.get("cuts", []))
+    history_breaks=({frame for part in object_parts if part.get("object_id")==region["object_id"]
+                     for frame in part.get("history_breaks",[])} if object_mode else set())
+    boundaries=cuts|history_breaks
     runs, start = [], None
     for index, exists in enumerate(present):
         frame = first + index
-        if start is not None and (not exists or frame in cuts):
+        if start is not None and (not exists or frame in boundaries):
             runs.append((start, frame - 1))
             start = None
         if exists and start is None:
@@ -72,7 +75,8 @@ def profile(project, region, first, stop, *, cache=None, cancelled=lambda: False
           "runs": runs, "cuts": sorted(c for c in cuts if first <= c < stop)}
     if object_mode:
         data["object_id"]=region["object_id"]
+        data["history_breaks"]=sorted(c for c in history_breaks if first<=c<stop)
         data["memory_links"]=[(a[1],b[0]) for a,b in zip(runs,runs[1:])
                               if (b[0]-a[1])/project["fps"]<=region["object_gap_s"]
-                              and not any(a[1]<c<=b[0] for c in cuts)]
+                              and not any(a[1]<c<=b[0] for c in boundaries)]
     return data,cache

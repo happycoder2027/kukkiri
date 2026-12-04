@@ -74,7 +74,7 @@ def check_disk(work: Path, n_clips: int, clip_bytes: float = CLIP_BYTES) -> None
 
 
 def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=None,
-             *,clip_cache=None,cache_namespace=None) -> dict:
+             *,clip_cache=None,cache_namespace=None,cache_history=None) -> dict:
     from kukkiri.geometry import SEAM, build_fixed_canvas_gpu, keep_lead, lead_canvas
 
     jobs = sorted(((sp[0], sp[-1], tr, sp) for kind, job in events if kind == "job"
@@ -82,6 +82,7 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
                   key=lambda j: (j[0], j[1]))
     out, k, head = {}, 0, 0
     starts, leads = {(j[2].track_id, j[0]) for j in jobs}, {}
+    lead_keys={}
     clip_frames, done_frames = sum(len(j[3]) for j in jobs), [0]
     work.mkdir(parents=True, exist_ok=True)
     check_disk(work, len(jobs))
@@ -99,14 +100,17 @@ def ltx_pass(events: list, frames, ltx, min_size: float, work: Path, progress=No
             cc = build_fixed_canvas_gpu(tr, sp, frames, ltx.canvas)
             p = work / f"ltx_{tr.track_id}_{sp[0]}.npz"
             prev = leads.pop((tr.track_id, sp[0]), None)
+            parent_key=lead_keys.pop((tr.track_id,sp[0]),None)
             fish = bool(getattr(tr, "fisheye", None))
             lead = lead_canvas(prev, cc, frames, ltx.canvas) if prev and not fish else None
             key,restored=(None,None) if fish else lookup(clip_cache,cache_namespace,cc,'ltx',ltx,lead=lead)
+            if cache_history is not None: cache_history.record(cc,'ltx',key,parent_key=parent_key if lead is not None else None)
             if restored is None:
                 restored = ltx.restore_canvas(cc.crops, lead)
                 if key is not None: clip_cache.put(key,restored)
             if not fish and (tr.track_id, sp[-1] - SEAM + 1) in starts:
                 leads[(tr.track_id, sp[-1] - SEAM + 1)] = keep_lead(cc, restored)
+                lead_keys[(tr.track_id,sp[-1]-SEAM+1)]=key
             saving.append(pool.submit(_save_clip, p, restored))
             while len(saving) > 2:
                 saved(saving.pop(0))
