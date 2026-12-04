@@ -529,7 +529,8 @@ def test_unfocused_input_wheel_scrolls_panel_without_changing_value(dialog):
     from PySide6.QtWidgets import QApplication,QScrollArea
     add_segmented_region(dialog)
     dialog.object_name.setText("A"); dialog.object_new.click()
-    field=dialog.object_gap; scroll=dialog.findChild(QScrollArea)
+    dialog._show_task('keys')
+    field=dialog.object_gap; scroll=dialog.task_scrolls['keys']
     dialog.canvas.setFocus(); QApplication.processEvents()
     bar=scroll.verticalScrollBar(); bar.setValue(0)
     value=field.value()
@@ -1763,6 +1764,43 @@ def test_editor_has_live_resource_stats_without_stealing_preview_height(dialog):
     assert dialog.meter_label.toolTip()
 
 
+def test_fixed_slot_and_separation_controls_reach_detection_and_layers_are_undoable(dialog,monkeypatch):
+    from kukkiri import mask_objects
+    d=dialog; starts=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
+    d.detect_slots.setValue(2); d._start_detection(interval=True)
+    args=starts[0]
+    assert '--separate-instances' in args and args[args.index('--object-slots')+1]=='2'
+    d._scan_done(1)
+    ordinary=masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.7],[.2,.7]],0,5)
+    a=mask_objects.create(d.project,'Cup',0,6,[ordinary['id']])
+    b=mask_objects.create(d.project,'Bill',0,6,[ordinary['id']])
+    ordinary['enabled']=False
+    d.current_id=a['id']; d._list(); d._select_id(a['id'])
+    assert d.object_layer.value()==1
+    d.object_layer.setValue(2)
+    assert mask_objects.layer_ranks(d.project)[a['object_id']]==2
+    assert 'L2' in d.canvas.region_annotation(a) and 'Cup' in d.canvas.region_annotation(a)
+    assert any('Cup' in d.regions.item(i).text() and 'L2' in d.regions.item(i).text() for i in range(d.regions.count()))
+    d._undo()
+    assert mask_objects.layer_ranks(d.project)[a['object_id']]==1
+
+
+def test_partial_slot_rescan_fragments_share_one_list_row_and_select_current_part(dialog):
+    from kukkiri import mask_objects
+    d=dialog
+    obj=mask_objects.create(d.project,'Cup',0,6)
+    obj.update(start=0,end=1,object_slot=1,slot_group='generated-slot-group',slot_range=[0,6])
+    part=dict(obj,id='generated-later-part',start=2,end=5)
+    d.project['regions'].append(part)
+    d.current_id=obj['id']; d._list()
+    assert d.regions.count()==1
+    d.timeline.setValue(3)
+    assert d.current_id==part['id'] and d.regions.count()==1
+    d.regions.item(0).setCheckState(editor.Qt.CheckState.Unchecked)
+    assert not any(r['enabled'] for r in d.project['regions'])
+
+
 def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkeypatch):
     import json
     from collections import deque
@@ -2024,6 +2062,72 @@ def test_resident_render_reuses_worker_and_has_cpu_and_full_ejection_controls(di
     emit({'event':'done','id':d.render_run_id,'code':0,'state':'gpu'})
     d._release_all_models()
     assert d.restoration_worker is None and d.resident_state=='released'
+
+
+def test_repeated_review_button_captures_current_cursor_and_keeps_warning(dialog,monkeypatch):
+    from kukkiri import render_preview
+    d=dialog; calls=[]
+    masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
+    d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
+    d.keep_restoration_warm.setChecked(False); d.render_start.setEnabled(True)
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
+    monkeypatch.setattr(editor.QProcess,'readAllStandardOutput',lambda self:b'')
+    for target in (2,5):
+        d.timeline.setValue(target); d.render_start.click()
+        assert d.render_target==target and d.fi==0
+        assert float(calls[-1][calls[-1].index('--duration')+1])==(target+1)/6
+        writer=render_preview.PreviewWriter(d.src,d.project,fps=6.,step=1,run_id=d.render_run_id)
+        for fi in range(target+1): writer.put(fi,np.full((64,96,3),70+fi,np.uint8))
+        writer.finish(complete=True)
+        d._poll_render(); d._advance_render_preview()
+        assert d.render_target==target  # Following the view cannot alter it.
+        if target==5: d._record_render_output('[WARN] INVALID INDEX 420\n')
+        d._render_finished(0)
+        assert d.fi==target and d.render_start.isEnabled()
+    assert 'INVALID INDEX 420' in d.status.text() and d.render_warnings
+    assert editor.tr('Review render finished with warnings; check before using the result.') in d.status.text()
+
+
+def test_cache_colors_live_on_seek_slider_and_edits_invalidate_them(dialog,monkeypatch):
+    from kukkiri import cache_preflight
+    from PySide6.QtWidgets import QApplication
+    d=dialog; calls=[]
+    def analyze(project,source,weights,cfg,**kwargs):
+        calls.append(kwargs)
+        return dict(processing_frames_total=4,processing_fps=6.,
+                    estimated_reusable_frames=2,estimated_new_frames=2,unknown_frames=0,passthrough_frames=0,
+                    jobs=[{'spec':{'frames':[0,1]},'status':'reusable'},
+                          {'spec':{'frames':[2,3]},'status':'new'}])
+    monkeypatch.setattr(cache_preflight,'analyze',analyze)
+    d.render_options=['--model','kiyo-v4','--weights','generated-fake-weights']
+    d.timeline.setValue(3); d._launch_cache_timeline()
+    assert d.cache_timeline_worker.wait(5000)
+    QApplication.instance().processEvents()
+    assert calls[-1]['start_s']==0. and calls[-1]['duration_s']==4/6
+    assert d.timeline.cache_spans==[(0,1,'reusable'),(2,3,'new')]
+    assert '2' in d.cache_timeline_label.text()
+    image=d.timeline.grab().toImage()
+    colors={image.pixelColor(x,y).name() for x in range(image.width()) for y in range(image.height())}
+    assert '#41b883' in colors and '#ee6262' in colors
+    d._remember()
+    assert not d.timeline.cache_spans
+
+
+def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
+    from PySide6.QtWidgets import QApplication
+    d=dialog
+    expected={'objects':(d.object_group,d.assignment_group,d.region_range_group),
+              'keys':(d.motion_group,d.visibility_group,d.propagation_group),
+              'detect':(d.confidence_group,d.detect_group,d.reset_group),
+              'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group),
+              'project':(d.project_group,d.model_memory)}
+    assert d.task_tabs.count()==5
+    for key,groups in expected.items():
+        d._show_task(key); QApplication.instance().processEvents()
+        assert d.task_tabs.currentIndex()==d.task_pages[key]
+        assert d.regions.isVisible()
+        assert all(d.task_scrolls[key].isAncestorOf(group) for group in groups)
+    d._show_task('objects')
 
 
 def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):

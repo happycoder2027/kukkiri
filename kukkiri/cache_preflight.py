@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from contextlib import nullcontext
 
 from filelock import FileLock
 
@@ -60,11 +61,15 @@ def profile_for(source,weights_dir,cfg,sampling):
                                   'fused_int8':os.environ.get('KUKKIRI_FUSED_INT8','1')}})
 
 
-def _read(root,profile):
+def _read(root,profile,*,locked=False):
     path=Path(root)/('plan-v1-'+_digest(profile)+'.kplan')
     try:
         if path.is_symlink() or path.stat().st_size>_MAX_PLAN: return {}
-        data=json.loads(path.read_text(encoding='utf-8'))
+        # Readers share the writer's lock: an open destination can prevent
+        # atomic plan publication on Windows and leave subsequent estimates
+        # without the history of an otherwise successful render.
+        lock=nullcontext() if locked else FileLock(str(Path(root)/'.kukkiri-render-cache.lock'),timeout=2)
+        with lock: data=json.loads(path.read_text(encoding='utf-8'))
         if data.get('format')!=1 or data.get('profile')!=profile: return {}
         data['records']=[r for r in data.get('records',[]) if isinstance(r,dict) and isinstance(r.get('spec'),dict)
                          and isinstance(r.get('key'),str) and _KEY.fullmatch(r['key'])
@@ -90,7 +95,7 @@ class PlanHistory:
         try:
             self.root.mkdir(parents=True,exist_ok=True)
             with FileLock(str(self.root/'.kukkiri-render-cache.lock'),timeout=2):
-                old=_read(self.root,self.profile)
+                old=_read(self.root,self.profile,locked=True)
                 records={_digest([r['spec'],r['key'],r.get('parent_key')]):r for r in old.get('records',[])+self.records}
                 values=[r for r in records.values() if (self.root/f"kukkiri-v1-{r['key']}.kclip").is_file()]
                 limited=self.limited or bool(old.get('limited')) or len(values)>2000
@@ -114,6 +119,15 @@ class PlanHistory:
 
 
 def available_keys(root,max_bytes):
+    root=Path(root)
+    if not root.is_dir(): return set()
+    try:
+        with FileLock(str(root/'.kukkiri-render-cache.lock'),timeout=2):
+            return _available_keys(root,max_bytes)
+    except OSError: return set()
+
+
+def _available_keys(root,max_bytes):
     """Read small headers only, without touching LRU order or decompressing data."""
     from kukkiri.render_cache import _ENTRY,_MAGIC,SCHEMA,_MAX_RAW
     import struct

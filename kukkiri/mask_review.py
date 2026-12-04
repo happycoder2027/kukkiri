@@ -170,6 +170,16 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
             if 'appearance_anchor' in r:
                 from kukkiri.appearance_anchor import validate as validate_anchor
                 validate_anchor(r['appearance_anchor'],project['frames'])
+            slot=r.get('object_slot')
+            if slot is not None and (type(slot) is not int or not 1<=slot<=32):
+                raise ValueError('Invalid persistent object slot')
+            if 'slot_group' in r and (not isinstance(r['slot_group'],str) or not 0<len(r['slot_group'])<=128):
+                raise ValueError('Invalid object slot group')
+            if 'slot_range' in r:
+                bounds=r['slot_range']
+                if (not isinstance(bounds,list) or len(bounds)!=2 or any(type(v) is not int for v in bounds)
+                        or not 0<=bounds[0]<bounds[1]<=project['frames']):
+                    raise ValueError('Invalid object slot range')
         shapes = [{"frame": int(f), "points": points} for f, points in r.get("frame_shapes", {}).items()]
         for k in r.get("keyframes", []) + shapes:
             points = np.asarray(k["points"], float)
@@ -483,7 +493,8 @@ def region_at(region, frame: int, hw: tuple[int, int], *, apply_brush=True):
     return Detection((x0, y0, x1, y1), score, 0, None if mask is None else mask.astype(bool, copy=False), erase_mask)
 
 
-def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0., duration_s=None) -> dict:
+def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0., duration_s=None,
+         separate_instances=False,object_slots=0) -> dict:
     """Detect only: no restoration models. Keep masks compressed as we scan."""
     import torch
     from contextlib import nullcontext
@@ -492,15 +503,21 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     from kukkiri.tracker import GappedTracker, is_face_track
 
     project = inspect_source(src)
+    if type(object_slots) is not int or not 0<=object_slots<=32: raise ValueError('Object slots must be between 0 and 32')
     first, stop = frame_range(project, start_s, duration_s)
     project["scanned_ranges"] = [[first, stop]]
     project["detector"] = {"threshold": threshold, "gap": gap, "weights": Path(detector.weights).name,
-                           "backend":getattr(detector,"backend","rfdetr")}
+                           "backend":getattr(detector,"backend","rfdetr"),
+                           'separate_instances':bool(separate_instances or object_slots),'object_slots':object_slots}
     if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
     cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
-    tracker, regions = GappedTracker(max_gap=gap, min_length=1), {}
+    if object_slots:
+        from kukkiri.mask_instances import SlotTracker
+        tracker=SlotTracker(object_slots,(project['height'],project['width']),max_gap=gap)
+    else: tracker=GappedTracker(max_gap=gap,min_length=1,separate_instances=separate_instances)
+    regions={}
     prev, fi = None, first
     # A fixed TensorRT engine executes its full batch even for a short input.
     # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
@@ -539,6 +556,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 r["samples"][str(f)] = {"box": box, "mask": pack_mask(mask),
                                          "score": previous.get("score", r["latest_score"]),
                                          "interpolated": f not in track.seen}
+                if object_slots and (track.track_id,f) in tracker.estimates:
+                    r['samples'][str(f)]['estimated_split']=True
                 cache[f] = (b, mask)
 
     try:
@@ -608,7 +627,28 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         cap.release()
     if fi != stop:
         raise ValueError(f"Detection read {fi - first} frames, expected {stop - first}; no incomplete project was saved")
-    project["regions"] = list(regions.values())
+    if object_slots:
+        # Empty slots are intentional editable objects, not invented masks.
+        for index in range(object_slots):
+            regions.setdefault(index,{'id':f'auto-{index}','label':'mosaic','enabled':True,'samples':{},'keyframes':[]})
+            regions[index]['start'],regions[index]['end']=first,stop-1
+        project['detector']['dropped_proposals']=tracker.dropped
+        project['detector']['estimated_split_frames']=len({fi for _,fi in tracker.estimates})
+    project["regions"] = [regions[key] for key in sorted(regions)]
+    if separate_instances or object_slots:
+        from kukkiri.mask_objects import create
+        slot_group=uuid.uuid4().hex
+        for index,region in enumerate(list(project['regions'])):
+            if region['label']=='face': continue
+            if region.get('samples'):
+                obj=create(project,f'Object {index+1}',first,stop,[region['id']])
+            else:
+                obj=create(project,f'Object {index+1}',first,stop)
+                obj['start'],obj['end']=first,stop-1
+            obj['object_slot']=index+1 if object_slots else None
+            if object_slots:
+                obj['slot_group']=slot_group; obj['slot_range']=[first,stop]
+            project['regions'].remove(region)
     project["original_masks"] = original_snapshot(project)
     validate(project)
     import logging
@@ -721,6 +761,27 @@ def apply_frame_detection(project, detected, frame):
 
 
 def apply_period_detection(project,detected,first,stop):
+    count=detected.get('detector',{}).get('object_slots',0)
+    if count:
+        groups={}
+        for region in project['regions']:
+            bounds=region.get('slot_range',[])
+            if region.get('slot_group') and len(bounds)==2 and bounds[0]<=first<stop<=bounds[1]:
+                groups.setdefault(region['slot_group'],{})[region.get('object_slot')]=region
+        existing=next((group for group in reversed(list(groups.values())) if set(group)==set(range(1,count+1))),None)
+        if existing:
+            from kukkiri.mask_instances import rescan_slot_mapping
+            mapping=rescan_slot_mapping(project,detected,existing,first,stop)
+            detected=copy.deepcopy(detected)
+            keys=('object_id','object_name','object_layer','object_color','object_gap_s','object_slot','slot_group','slot_range')
+            def remap(regions):
+                for region in regions:
+                    old=mapping.get(region.get('object_slot'))
+                    if old is not None:
+                        for key in keys:
+                            if key in old: region[key]=copy.deepcopy(old[key])
+            remap(detected['regions'])
+            if 'original_masks' in detected: remap(detected['original_masks']['regions'])
     result = replace_period(project, detected, first, stop)
     baseline = replace_period(original_project(project), original_project(detected), first, stop)
     result["original_masks"] = original_snapshot(baseline)

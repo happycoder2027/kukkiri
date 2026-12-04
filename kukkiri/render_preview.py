@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
+from contextlib import contextmanager,nullcontext
 import hashlib
 import json
 import logging
@@ -60,15 +61,45 @@ def _atomic(path, payload):
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.preview-',suffix='.tmp',delete=False) as out:
             temporary=Path(out.name); out.write(payload); out.flush()
-        os.replace(temporary,path)
+        # Antivirus/indexers can briefly deny replacement on Windows. Retry on
+        # this background writer instead of disabling the whole preview run.
+        with _index_lock(path):
+            for attempt in range(8):
+                try:
+                    os.replace(temporary,path)
+                    break
+                except PermissionError:
+                    if attempt==7: raise
+                    time.sleep(min(.05,.005*2**attempt))
     finally:
         if temporary is not None: temporary.unlink(missing_ok=True)
 
 
-def _json(path,limit=64*1024):
+def _index_lock(path,timeout=2):
+    if path.name!='run.json': return nullcontext()
+    lock=path.parent/'.preview-index.lock'; _safe(lock)
+    return FileLock(str(lock),timeout=timeout).acquire(poll_interval=.005)
+
+
+@contextmanager
+def _open_read(path):
+    # Serialize the tiny index read with replacement across GUI/worker
+    # processes. Windows can deny replacement while its destination is open.
+    # Never leave the GUI waiting for the background writer's retry budget.
+    with _index_lock(path,timeout=.025),path.open('rb') as stream:
+        yield stream
+
+
+def _bytes(path,limit):
     _safe(path)
     if path.stat().st_size>limit: raise ValueError('Preview metadata is too large')
-    data=json.loads(path.read_text(encoding='utf-8'))
+    with _open_read(path) as stream: data=stream.read(limit+1)
+    if len(data)>limit: raise ValueError('Preview file is too large')
+    return data
+
+
+def _json(path,limit=64*1024):
+    data=json.loads(_bytes(path,limit))
     if not isinstance(data,dict): raise ValueError('Invalid preview metadata')
     return data
 
@@ -106,9 +137,7 @@ def read_frame(source, run, source_frame):
     if not 0<=source_frame-represented<math.ceil(run['step'])+1: return None
     path=folder(source)/run['run']/f'frame-{fi:010d}.png'
     try:
-        _safe(path)
-        if path.stat().st_size>_MAX_FILE: return None
-        raw=path.read_bytes()
+        raw=_bytes(path,_MAX_FILE)
         if len(raw)<33 or raw[:16]!=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR': return None
         w,h=struct.unpack('>II',raw[16:24])
         if not 0<w*h<=_MAX_PIXELS or max(w,h)>8192 or raw[24:26]!=b'\x08\x02': return None
@@ -226,8 +255,11 @@ class PreviewWriter:
             for directory in sorted(directories,key=lambda p:p.stat().st_mtime_ns)[:-16]:
                 if directory==self.directory: continue
                 if any(_FRAME.fullmatch(p.name) for p in directory.iterdir()): continue
-                (directory/'run.json').unlink(missing_ok=True)
-                try: directory.rmdir()
+                try:
+                    with _index_lock(directory/'run.json'):
+                        (directory/'run.json').unlink(missing_ok=True)
+                    (directory/'.preview-index.lock').unlink(missing_ok=True)
+                    directory.rmdir()
                 except OSError: pass
 
     def finish(self,complete=False):

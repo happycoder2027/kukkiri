@@ -42,7 +42,15 @@ otherwise identical cached AI jobs. Blending/encoding still replays in order.
 
 ## Inspect, adjust, render and stop
 
-**Rendered review / 渲染结果检查** is in the side panel. Select a snapshot; the selector under the
+The sidebar has five task pages, with the object/region list always visible above them. **Objects /
+对象** contains names, layers, assignments and region duration. **Keyframes / 关键帧** contains
+motion/shape keys, occlusion intervals and correction propagation. **Detect / 检测** contains model,
+confidence, rescan and reset controls. **Render / 渲染** contains cached review, export coverage,
+appearance anchors and history resets. **Project / 项目** contains mask variants and model-memory
+controls. Each page retains its own scroll position. K opens the Keyframes page; rendering/detection
+opens the corresponding task page. Groups do not require expanding or collapsing.
+
+**Rendered review / 渲染结果检查** is on the Render page. Select a snapshot; the selector under the
 preview switches source/final result. Editing uses original source coordinates even with smaller
 previews. Missing/evicted frames explicitly fall back to Source. At reduced export frame rates, a
 result may represent an earlier sampled source frame; the actual frame number is shown. Set anchors
@@ -54,11 +62,31 @@ Snapshots are historical results. The panel labels matching saved masks or an ea
 export settings may differ. Comparing does not apply mask edits to cached pixels. Rerender after
 editing. AI-cache reuse percentage remains the existing model-clip metric, not preview reuse.
 
-Choose an inclusive **Render through source frame** and click **Render review through this frame**.
+Seek the main playback slider to the desired inclusive end frame and click **Render review through
+current cursor / 渲染检查片段至当前帧**. The endpoint is captured at click time, including on repeated
+renders; there is no separate endpoint field that can disagree with the playback cursor.
 It saves the project without closing the editor, uses current export settings, starts at the review
 period's beginning, and follows completed frames at source playback speed while waiting for new ones.
-Uncheck **Follow rendered frames** to inspect elsewhere. Model preparation/the first AI batch can delay
+**Follow rendered frames / 跟随已渲染帧播放** only moves the view and never changes the captured endpoint.
+Uncheck it to inspect elsewhere. A successful followed render seeks to its requested endpoint when
+finished, including when cached inference completes faster than playback. Warnings and missing-preview
+endpoints remain in the final status and log instead of being overwritten by generic completion.
+Model preparation/the first AI batch can delay
 the first available frame. Editing is locked while this subprocess runs.
+
+The **actual playback slider**, separate from the continuity/keyframe strip, colors a metadata-only
+AI-cache estimate through the current cursor: **green** = estimated model-cache reuse, **red** = new
+inference, **yellow** = uncertain, **gray** = no AI mask or outside the requested interval. The compact
+caption counts processing frames; reduced-rate output can represent multiple source frames. Moving
+the cursor or editing invalidates old colors immediately and recomputes after a short idle delay in
+a background CPU thread. No source video is decoded and no models/GPU are loaded for this estimate.
+Runtime input validation can change actual hits. Altering the endpoint can change the final AI window
+and its cache eligibility even if its masks did not change.
+
+Green describes **AI inference**, not reuse of an encoded/final blended prefix. Review still replays
+source decoding, compositing, temporal history and encoding from the review start. Changing masks,
+layers, anchors or smoothing can affect later blending even while model clips remain reusable; the
+color bar must not be interpreted as a guarantee that every green frame is copied unchanged.
 
 **Stop review render** requests a stop after the current AI batch at a finalized frame. Published
 previews and AI-cache results remain; the temporary review MP4 is discarded. Editing unlocks when the
@@ -97,6 +125,10 @@ They do not show codec artifacts or carry audio. Async writes retain at most two
 GPU frames are reduced before downloading when needed. Metadata records source identity, sampling,
 mask digest and visible ownership for anchor capture. Atomic publication allows live reading. Corrupt
 or absent data falls back to Source; optional cache errors do not fail restoration.
+Live index readers and writers use a short interprocess lock around index reading/replacement, plus
+bounded writer retries for transient Windows sharing violations. GUI polls skip a busy index rather
+than waiting for the entire write retry budget. AI-plan metadata/header probes likewise share the
+AI-cache writer lock so estimates cannot prevent plan publication on Windows.
 
 The per-source preview budget is 20% of the AI-cache budget, minimum 32 MiB and maximum 2 GiB,
 in addition to AI-cache/checkpoint space. Oldest preview frames are evicted across snapshots; at most

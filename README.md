@@ -260,11 +260,22 @@ are no eligible named objects. The owner color/name updates; input fields retain
 
 **Rendered review / 渲染结果检查** adds a source/final-result switch and saved render snapshots. After
 one reviewed render, choose **Last rendered result / 已渲染结果** to inspect final composited pixels
-with editable masks. Existing AI clips alone are not final previews. Set **Render through source frame**
-(inclusive), then **Render review through this frame**: it saves the masks, rebuilds blending from the
+with editable masks. Existing AI clips alone are not final previews. Seek to the desired inclusive end
+frame on the main playback slider, then **Render review through current cursor / 渲染检查片段至当前帧**:
+it captures that endpoint, saves the masks, rebuilds blending from the
 review start, reuses eligible AI clips and follows available frames. **Stop review render** stops at a
 completed frame after the current AI batch; completed previews/cache remain and editing unlocks.
 Review renders use one GPU and do not resume encoded checkpoints; final queue exports retain checkpointing.
+**Follow rendered frames** moves the view without changing the endpoint. Render warnings remain visible
+after completion. The playback slider estimates AI-cache reuse through the current cursor: green for
+reusable inference, red for new inference, yellow for uncertain and gray for no AI work/outside the period.
+Green still requires compositing/encoding to preserve temporal state.
+
+The sidebar keeps the object list visible and groups controls into **Objects / 对象**, **Keyframes /
+关键帧**, **Detect / 检测**, **Render / 渲染** and **Project / 项目** task pages. Each page keeps its own
+scroll position; controls need no expanding/collapsing. Names, layers and linking are under Objects;
+movement, shape and occlusion under Keyframes; detector selection, rescan and reset under Detect;
+cached review, anchors and history resets under Render; mask files and model memory under Project.
 
 To preserve a cup's chosen texture through partial coverage and shrinking, keep Cup and Bill as separate
 named objects, with Bill in front. Keep Cup's full estimated silhouette underneath it; foreground ownership
@@ -288,6 +299,25 @@ reviewed project uses its saved masks. The editor can also change its own sensit
 including both endpoints, plus buttons to use the current frame as either endpoint. Only this interval
 is replaced; review/export cuts and outside edits remain. Redetection clears custom masks, object
 assignments and anchors in the interval; Undo can restore them.
+
+**Keep overlapping detections as separate objects / 将重叠的检测保留为不同对象** bypasses tracker
+mask unions during review detection. In the same range panel, set **Persistent object slots / 此区间的固定对象数量**
+to `2` for exactly two editable identities across that scan range, including empty placeholders when
+undetected. Missing frames do not create new IDs or synthetic masks. Partial rescans inside that slot
+group retain its identities/names/layers; mask edits are replaced. The list shows one row per slot,
+even when a rescan internally divides its time range. `0` allows unlimited detector tracks.
+
+Object annotations show **name · L#** on the canvas and in the list/dropdown. **Object layer / 对象图层**
+sets order: layer 1 is back, the largest number is front. Overlapping rectangles do not combine identities;
+only shared mask pixels are owned by the front object. Bring-to-front/send-to-back and layer changes
+support Undo and Save/reopen. A disconnected mask can be split into empty existing slots on the current
+frame. For touching shapes, select the other slot, brush its silhouette and place it in front.
+
+Fixed-slot association uses masks and motion, not semantic object recognition. A joined blob can be
+partitioned from recent masks; those and disconnected-component splits are labelled **Estimated split**.
+A connected blob at the very beginning has no known boundary, so an unused slot stays empty until
+you define it. A low cap can omit real detections, and ambiguous crossings/reappearances need review.
+See [separate objects and fixed slots](docs/object-slots-and-layers.md).
 **Keep detector loaded between scans / 在多次检测间保留模型** retains one detector in an isolated worker,
 on GPU with CUDA, until switching to restoration or closing the editor. Confidence/range changes reuse
 it; different backend/weights or changed weight files replace it. Disable this to use a fresh isolated

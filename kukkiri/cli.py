@@ -872,6 +872,9 @@ def parser():
     review.add_argument("--start", type=_seconds, default=0., help="detect only from this source time")
     review.add_argument("--duration", type=_seconds, help="detect only this long; masks keep original frame numbers")
     review.add_argument("--gpu", type=int)
+    review.add_argument('--separate-instances',action='store_true',help='keep detector instances separate even when their boxes/masks overlap')
+    review.add_argument('--object-slots',type=partial(_bounded_int,low=0,high=32),default=0,
+                        help='fixed named object slots for this detection interval (0=unlimited, 1-32=finite identities)')
     from kukkiri.detector_backends import CHOICES
     for detector_parser in (r,review):
         detector_parser.add_argument("--detector",choices=list(CHOICES),default="rfdetr",help="mosaic detector, independent of restoration model")
@@ -943,6 +946,7 @@ def main(argv: list[str] | None = None) -> None:
                 detector=create(args.detector,weights=args.detector_weights,threshold=threshold,device=args.device or pick().value)
             project = scan(Path(args.input), detector, gap=args.gap, threshold=threshold,
                            start_s=args.start, duration_s=args.duration,
+                           separate_instances=args.separate_instances,object_slots=args.object_slots,
                            progress=lambda done, total: print(f"detect: {done / total * 100:.1f}% ({done}/{total})", flush=True))
             save(project, Path(args.output))
             print(f"saved mask project: {args.output} ({len(project['regions'])} regions)", flush=True)

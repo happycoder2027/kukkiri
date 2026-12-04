@@ -190,8 +190,10 @@ class GpuFrameStore:
 
     def __getitem__(self, i: int) -> torch.Tensor:
         with self._lock:
+            if i<0 or self.n>0 and i>=self.n: raise IndexError(i)
             while i >= self._next:
-                frames, _ = _decode(self, self.batch)
+                want=min(self.batch,self.n-self._next) if self.n>0 else self.batch
+                frames, _ = _decode(self, want)
                 if not frames:
                     self.n = self._next
                     raise IndexError(i)
@@ -207,10 +209,12 @@ class GpuFrameStore:
             self._buf.pop(i, None)
 
     def iter_batches(self):
-        while True:
-            batch, _ = _decode(self, self.batch)
+        read=0; total=self.n or None
+        while total is None or read<total:
+            batch, got = _decode(self, min(self.batch,total-read) if total is not None else self.batch)
             if not batch:
                 return
+            read+=got
             torch.cuda.current_stream().synchronize()
             yield batch
 
@@ -250,12 +254,12 @@ class SharedFrameStore:
         meta = self.dec.get_stream_metadata()
         self.stride = stride
         total = int(meta.num_frames)
-        self._end = end
+        self._end = min(total,end) if end is not None and total>0 else end if end is not None else total or None
         if start:
             with _NVC_LOCK:
                 self.dec.seek_to_index(start)
         self._src = start
-        self.n = len(range(-(-start // stride) * stride, total if end is None else end, stride))
+        self.n = len(range(-(-start // stride) * stride, self._end if self._end is not None else total, stride))
         self.hw = _decoded_hw(video, meta, gpu_id)
         self.fps = float(meta.average_fps) / stride
         self.device, self.batch = device, batch

@@ -27,9 +27,12 @@ def arguments(argv):
     parser.add_argument('--threshold',type=float); parser.add_argument('--start',type=float,default=0.)
     parser.add_argument('--duration',type=float); parser.add_argument('--detector',default='rfdetr')
     parser.add_argument('--detector-weights'); parser.add_argument('--device',choices=('cpu','cuda','mps'))
+    parser.add_argument('--separate-instances',action='store_true')
+    parser.add_argument('--object-slots',type=int,default=0)
     args=parser.parse_args(argv)
     if not 0<=args.gap<=120: raise ValueError('Invalid detection gap')
     if args.threshold is not None and not 0<args.threshold<=1: raise ValueError('Invalid detection confidence')
+    if not 0<=args.object_slots<=32: raise ValueError('Object slots must be between 0 and 32')
     return args
 
 
@@ -118,7 +121,8 @@ def detect(args,cache,progress=None,*,keep_gpu=False):
     complete=False
     try:
         project=masks.scan(Path(args.input),detector,gap=args.gap,threshold=threshold,
-                           start_s=args.start,duration_s=args.duration,progress=progress)
+                           start_s=args.start,duration_s=args.duration,progress=progress,
+                           separate_instances=args.separate_instances,object_slots=args.object_slots)
         masks.save(project,Path(args.output))
         scan_s=time.perf_counter()-started
         complete=True

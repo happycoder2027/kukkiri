@@ -25,7 +25,66 @@ def hidden(region, frame):
 
 def _metadata(region):
     return {key:copy.deepcopy(region[key]) for key in
-            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks","appearance_anchor") if key in region}
+            ("object_track","object_id","object_name","object_gap_s","object_layer","hidden_ranges","object_color","history_breaks","appearance_anchor","object_slot","slot_group","slot_range") if key in region}
+
+
+def layer_order(project):
+    """Back-to-front IDs, preserving the renderer's stable tie ordering."""
+    named=objects(project)
+    layers={oid:r['object_layer'] for oid,r in named.items()}
+    for region in project['regions']:
+        if region.get('object_id') in layers: layers[region['object_id']]=max(layers[region['object_id']],region['object_layer'])
+    return list(reversed(sorted(named,key=layers.get,reverse=True)))
+
+
+def layer_ranks(project): return {oid:index+1 for index,oid in enumerate(layer_order(project))}
+
+
+def set_layer(project,object_id,position):
+    order=layer_order(project)
+    if object_id not in order: raise ValueError('Select an object first')
+    if type(position) is not int or not 1<=position<=len(order): raise ValueError('Layer is outside the object stack')
+    order.remove(object_id); order.insert(position-1,object_id)
+    ranks={oid:index for index,oid in enumerate(order)}
+    for region in project['regions']:
+        if region.get('object_id') in ranks: region['object_layer']=ranks[region['object_id']]
+    return ranks
+
+
+def split_islands(project,region_id,frame):
+    """Split disconnected pixels into existing empty slots first, on one frame.
+
+    Touching silhouettes have no reliable automatic boundary. Named-object
+    painting and layer ownership provide the manual partition in that case.
+    """
+    from kukkiri.mask_instances import components
+    from kukkiri.mask_motion import set_mask
+    region=next(r for r in project['regions'] if r['id']==region_id)
+    hw=(project['height'],project['width'])
+    det=masks.region_at(region,frame,hw)
+    if det is None or det.mask is None: raise ValueError('Select a visible mask first')
+    pieces=components(det.mask)
+    if len(pieces)<2: raise ValueError('This mask is connected. Select another object slot, brush its silhouette, and move that layer in front to separate ownership.')
+    empty=[]
+    for oid,representative in objects(project).items():
+        if oid==region.get('object_id'): continue
+        parts=[r for r in project['regions'] if r.get('object_id')==oid]
+        if any(masks.region_at(r,frame,hw) is not None for r in parts): continue
+        empty.append(next((r for r in parts if r['start']<=frame<=r['end']),representative))
+    fixed=bool(project.get('detector',{}).get('object_slots'))
+    if fixed and len(empty)<len(pieces)-1: raise ValueError('There are not enough empty object slots here. Increase the slot count or paint the intended partition manually.')
+    targets=[]
+    for piece in pieces[1:]:
+        target=empty.pop(0) if empty else create(project,f'Object {len(objects(project))+1}',frame,frame+1)
+        if target.get('motion_keys'): set_mask(target,frame,piece,hw,cuts=project.get('cuts',()))
+        else:
+            masks.set_brush(target,frame,piece,np.zeros_like(piece)); target['brushes'][str(frame)]['replace_base']=True
+        set_hidden(project,target['object_id'],frame,frame+1,False)
+        targets.append(target['id'])
+    if region.get('motion_keys'): set_mask(region,frame,pieces[0],hw,cuts=project.get('cuts',()))
+    else:
+        masks.set_brush(region,frame,pieces[0],np.zeros_like(pieces[0])); region['brushes'][str(frame)]['replace_base']=True
+    return targets
 
 
 def set_history_break(project,object_id,frame,enabled=True):
@@ -134,13 +193,15 @@ def frame_detections(project, frame, hw, regions=None):
         from kukkiri.mask_motion import object_parts
         parts=object_parts(parts,frame)
         union=np.zeros(grid,bool)
+        representative=None
         for r in parts:
             if not hidden(r,frame) and (d:=masks.region_at(r,frame,hw)) is not None:
                 union|=_mask(d,grid)
+                if representative is None: representative=r
         visible=union & ~owned
         det=detection(visible,owned.copy())
         if det is not None:
-            result.append(("object:"+oid,det,dict(parts[0],object_pose=detection(union).box)))
+            result.append(("object:"+oid,det,dict(representative,object_pose=detection(union).box)))
         owned|=union
     for r in enabled:
         if r.get("object_track"):

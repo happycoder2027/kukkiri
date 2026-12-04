@@ -86,6 +86,40 @@ def test_preview_failure_is_optional_and_leaves_render_usable(scene,monkeypatch)
     assert writer.disabled and writer.closed
 
 
+def test_metadata_replacement_succeeds_while_reader_handle_remains_open(scene):
+    # The writer waits for a live index reader to close before replacing it.
+    from concurrent.futures import ThreadPoolExecutor
+    source,project,image=scene
+    writer=previews.PreviewWriter(source,project,fps=30.,step=1)
+    writer.put(0,image); writer.pending.popleft().result()
+    with ThreadPoolExecutor(1) as pool:
+        with previews._open_read(writer.directory/'run.json') as reader:
+            assert json.load(reader)['latest']==0
+            writer.put(1,image+1)
+            finishing=pool.submit(writer.finish,complete=True)
+        finishing.result(timeout=5)
+    assert not writer.disabled
+    run=previews.runs(source)[0]
+    assert run['complete'] and run['latest']==1
+    np.testing.assert_array_equal(previews.read_frame(source,run,1)[0],image+1)
+
+
+def test_transient_windows_access_denial_does_not_disable_preview(scene,monkeypatch):
+    source,project,image=scene
+    replace=previews.os.replace; denied=[]
+    def busy_once(src,dst):
+        if dst.name=='run.json' and not denied:
+            denied.append(True)
+            raise PermissionError('generated sharing violation')
+        return replace(src,dst)
+    monkeypatch.setattr(previews.os,'replace',busy_once)
+    writer=previews.PreviewWriter(source,project,fps=30.,step=1)
+    for fi in range(3): writer.put(fi,image+fi)
+    writer.finish(complete=True)
+    assert denied and not writer.disabled and previews.runs(source)[0]['latest']==2
+    assert not list(writer.directory.glob('*.tmp'))
+
+
 def test_display_names_do_not_change_render_snapshot_digest(scene):
     _,project,_=scene
     changed=copy.deepcopy(project)

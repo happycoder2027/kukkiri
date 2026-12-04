@@ -217,20 +217,22 @@ class Track:
 
 class GappedTracker:
 
-    def __init__(self, iou_threshold: float = 0.3, max_gap: int = 6, min_length: int = 2):
+    def __init__(self, iou_threshold: float = 0.3, max_gap: int = 6, min_length: int = 2,*,separate_instances=False):
         self.iou_threshold, self.max_gap, self.min_length = iou_threshold, max_gap, min_length
         self.active: list[Track] = []
         self.confirmed: dict[int, int] = {}
         self.next_id = 0
         self.mosaic_at = None
+        self.separate_instances=separate_instances
 
     def push(self, fi: int, dets: list[Detection]) -> list[Track]:
-        regions = merge_regions(_drop_spanning(list(dets), [tr.boxes[tr.seen[-1]] for tr in self.active], self.iou_threshold))
+        regions = (list(dets) if self.separate_instances else
+                   merge_regions(_drop_spanning(list(dets), [tr.boxes[tr.seen[-1]] for tr in self.active], self.iou_threshold)))
         used_t, used_r = set(), set()
         matched: dict[int, Track] = {}
         for box_of in (lambda tr: tr.predict(fi), lambda tr: tr.boxes[tr.seen[-1]]):
             pairs = sorted(
-                ((iou(box_of(tr), r.box), ti, ri) for ti, tr in enumerate(self.active) for ri, r in enumerate(regions)
+                ((self._match(tr,r,box_of(tr)), ti, ri) for ti, tr in enumerate(self.active) for ri, r in enumerate(regions)
                  if ti not in used_t and ri not in used_r),
                 reverse=True,
             )
@@ -247,16 +249,16 @@ class GappedTracker:
         for ti, tr in enumerate(self.active):
             if ti in used_t:
                 tr.absorbed_by = None
-            elif (m := tr.masks.get(tr.seen[-1])) is not None and m.any():
+            elif not self.separate_instances and (m := tr.masks.get(tr.seen[-1])) is not None and m.any():
                 tr.absorbed_by = next((t for ri, t in matched.items() if regions[ri].mask is not None
                                        and regions[ri].mask.shape == m.shape
                                        and np.logical_and(m, regions[ri].mask).sum() >= ABSORB_COVER * m.sum()), None)
-        for tr in matched.values():
-            _fill_dip(tr, fi, self.mosaic_at)
+        if not self.separate_instances:
+            for tr in matched.values(): _fill_dip(tr, fi, self.mosaic_at)
         for ri, r in enumerate(regions):
             if ri not in used_r:
                 tr = Track(self.next_id)
-                tr.split_from = _split_parent(r, fi, matched, regions)
+                tr.split_from = None if self.separate_instances else _split_parent(r, fi, matched, regions)
                 tr.add(fi, r)
                 self.confirmed[tr.track_id] = fi
                 self.active.append(tr)
@@ -266,6 +268,12 @@ class GappedTracker:
             (closed if fi - self.confirmed[tr.track_id] > self.max_gap else still).append(tr)
         self.active = still
         return [t for t in map(self._close, closed) if t is not None]
+
+    def _match(self,track,det,box):
+        if self.separate_instances and det.mask is not None:
+            from kukkiri.mask_instances import mask_iou
+            return .7*mask_iou(track.masks.get(track.seen[-1]),det.mask)+.3*iou(box,det.box)
+        return iou(box,det.box)
 
     @staticmethod
     def hand_over(tr: Track, frames: int) -> None:
