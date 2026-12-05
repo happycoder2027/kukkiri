@@ -20,7 +20,8 @@ from contextlib import contextmanager
 import cv2
 import numpy as np
 
-VERSION = 1
+VERSION = 1  # The project layout in memory.
+FILE_VERSION = 2  # On disk: each distinct mask payload stored once (see ``_pack_payloads``).
 GRID = 256
 
 
@@ -320,11 +321,85 @@ def _precheck_masks(project, checked):
             checked.update(good)
 
 
-def load(path: Path, src: Path | None = None, *, _checked_masks=None) -> dict:
-    """``_checked_masks`` lets a following merge skip re-checking these payloads."""
-    checked = {} if _checked_masks is None else _checked_masks
+def _pack_payloads(project):
+    """The file form of ``project``: every mask payload ({"shape", "data"})
+    becomes {"shape", "payload": index} into one table of distinct payloads.
+
+    The detector baseline kept for Reset mostly repeats the current masks, and
+    repeated masks are common, so each is written (and read) once.
+    """
+    table, payloads = {}, []
+    def walk(value):
+        if isinstance(value, dict):
+            data = value.get("data")
+            if len(value) == 2 and "shape" in value and isinstance(data, str):
+                index = table.get(data)
+                if index is None:
+                    index = table[data] = len(payloads)
+                    payloads.append(data)
+                return {"shape": value["shape"], "payload": index}
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+    packed = {key: walk(value) for key, value in project.items() if key != "version"}
+    return {"version": FILE_VERSION, "mask_payloads": payloads, **packed}
+
+
+def _unpack_payloads(data, refs):
+    """The in-memory project from its file form; ``refs`` are the mask entries
+    the parser saw. Identical masks share one string."""
+    payloads = data.pop("mask_payloads", None)
+    if not isinstance(payloads, list) or not all(isinstance(v, str) for v in payloads):
+        raise ValueError("Invalid mask payload table")
+    count = len(payloads)
+    for entry in refs:
+        index = entry.pop("payload")
+        if type(index) is not int or not 0 <= index < count:
+            raise ValueError("Invalid mask payload reference")
+        entry["data"] = payloads[index]
+    data["version"] = VERSION
+    return data
+
+
+def _legacy_version_1(data):
+    """Compatibility layer: version 1 files stored every payload inline.
+
+    They load unchanged and the next save writes version 2. Remove once the
+    existing version 1 projects have been opened and saved again.
+    """
+    return data
+
+
+def is_legacy_file(file_info) -> bool:
+    """Part of the version 1 compatibility layer (see ``_legacy_version_1``)."""
+    return file_info.get("version") == 1
+
+
+def read_project_file(path: Path):
+    """(project, file version) without validation."""
+    refs = []
+    def collect(entry):  # Collected while parsing: a second walk costs more.
+        if len(entry) == 2 and "payload" in entry and "shape" in entry:
+            refs.append(entry)
+        return entry
     with open(path, encoding="utf-8") as f:
-        project = json.load(f)
+        data = json.load(f, object_hook=collect)
+    version = data.get("version") if isinstance(data, dict) else None
+    if version == FILE_VERSION:
+        return _unpack_payloads(data, refs), version
+    if version == 1:
+        return _legacy_version_1(data), version
+    return data, version  # ``validate`` names the unsupported version.
+
+
+def load(path: Path, src: Path | None = None, *, _checked_masks=None, _file=None) -> dict:
+    """``_checked_masks`` lets a following merge skip re-checking these payloads.
+    ``_file`` (a dict) receives the file's format ``version``."""
+    checked = {} if _checked_masks is None else _checked_masks
+    project, version = read_project_file(path)
+    if _file is not None:
+        _file["version"] = version
     if isinstance(project, dict) and isinstance(project.get("regions"), list):
         _precheck_masks(project, checked)
     validate(project, src, _checked_masks=checked)
@@ -376,7 +451,7 @@ def save(project: dict, path: Path, *, validated=False, _checked_masks=None) -> 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(project, separators=(",", ":")), encoding="utf-8")
+    temp.write_text(json.dumps(_pack_payloads(project), separators=(",", ":")), encoding="utf-8")
     # Keep the last saved state recoverable, including its original detections.
     if path.exists():
         backup = path.with_name(path.name + ".bak")

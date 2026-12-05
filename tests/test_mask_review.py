@@ -735,3 +735,63 @@ def test_save_rechecks_only_masks_not_checked_before_and_backups_survive_more_sa
     assert path.with_name(path.name + ".bak").read_bytes() == second != path.read_bytes()
     masks.save(loaded, path, _checked_masks=checked)
     assert path.with_name(path.name + ".bak").read_bytes() != second
+
+
+def _brushed(project):
+    masks.add_region(project, 1, RECT, 1, 5)
+    stroke = np.zeros((80, 100), bool); stroke[10:30, 20:60] = True
+    for frame in (2, 3):  # The same stroke twice: one stored payload.
+        masks.set_brush(project["regions"][0], frame, stroke, np.zeros((80, 100), bool))
+    project["original_masks"] = masks.original_snapshot(project)
+    return project
+
+
+def test_saved_file_stores_each_distinct_mask_once_and_loads_the_same_project(project, tmp_path):
+    import json
+    path = tmp_path / "generated.json"
+    _brushed(project)
+    masks.save(project, path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    inline = json.dumps(project, separators=(",", ":"))
+    assert data["version"] == masks.FILE_VERSION and '"data"' not in path.read_text(encoding="utf-8")
+    assert len(data["mask_payloads"]) == len(set(data["mask_payloads"]))
+    assert inline.count('"data"') > len(data["mask_payloads"])  # Duplicates were folded.
+    assert path.stat().st_size < len(inline)
+    info = {}
+    loaded = masks.load(path, _file=info)
+    assert loaded == project and info["version"] == masks.FILE_VERSION
+    assert not masks.is_legacy_file(info)
+    assert masks.fingerprint(loaded) == masks.fingerprint(project)
+
+
+def test_version_1_file_loads_and_the_next_save_converts_it(project, tmp_path):
+    import json
+    path = tmp_path / "generated.json"
+    _brushed(project)
+    path.write_text(json.dumps(project), encoding="utf-8")  # The older inline layout.
+    info = {}
+    loaded = masks.load(path, _file=info)
+    assert loaded == project and masks.is_legacy_file(info)
+    masks.save(loaded, path)
+    info = {}
+    assert masks.load(path, _file=info) == project and info["version"] == masks.FILE_VERSION
+
+
+@pytest.mark.parametrize("bad", [5, -1, "0", None])
+def test_bad_payload_reference_is_rejected(project, tmp_path, bad):
+    import json
+    path = tmp_path / "generated.json"
+    _brushed(project)
+    masks.save(project, path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    def first_ref(value):
+        if isinstance(value, dict):
+            if "payload" in value: return value
+            value = list(value.values())
+        if isinstance(value, list):
+            for item in value:
+                if (found := first_ref(item)) is not None: return found
+    first_ref(data["regions"])["payload"] = bad if bad != 5 else len(data["mask_payloads"])
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        masks.load(path)

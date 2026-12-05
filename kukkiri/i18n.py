@@ -1459,6 +1459,7 @@ _STRINGS = {
     'Right-click the ruler': ('눈금자 오른쪽 클릭', '右键单击标尺', '右鍵按一下標尺'),
     'Set, clear or zoom to A–B; render A–B': ('A–B 지정, 지우기, 확대, 렌더', '设置、清除或缩放到 A–B；渲染 A–B', '設定、清除或縮放至 A–B；算繪 A–B'),
     'AI cache {a}–{b}: green {reuse} · red {new} · yellow {unknown} · gray {plain}': ('AI 캐시 {a}–{b}: 초록 {reuse} · 빨강 {new} · 노랑 {unknown} · 회색 {plain}', 'AI 缓存 {a}–{b}：绿 {reuse} · 红 {new} · 黄 {unknown} · 灰 {plain}', 'AI 快取 {a}–{b}：綠 {reuse} · 紅 {new} · 黃 {unknown} · 灰 {plain}'),
+    'This mask file uses the older, larger format. Save writes the smaller format.': ('이 마스크 파일은 예전의 큰 형식입니다. 저장하면 더 작은 형식으로 기록합니다.', '此遮罩文件使用旧的较大格式。保存时将写入更小的格式。', '此遮罩檔案使用舊的較大格式。儲存時將寫入更小的格式。'),
     'Closing after the render stops…': ('렌더가 멈추면 닫습니다…', '渲染停止后关闭…', '算繪停止後關閉…'),
     '{fps:.1f} fps': ('{fps:.1f} fps', '{fps:.1f} fps', '{fps:.1f} fps'),
     'AI cache estimate resumes after rendering': ('렌더가 끝나면 AI 캐시 추정을 다시 합니다', '渲染结束后继续预估 AI 缓存', '算繪結束後繼續預估 AI 快取'),

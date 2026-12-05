@@ -2908,3 +2908,28 @@ def test_canvas_label_shows_the_objects_key_state(dialog):
     assert mask_tracks.key_state(d.project,region,1)=='start' and green_pixels()>0
     d.timeline.setValue(2)
     assert mask_tracks.key_state(d.project,region,2)=='keyed' and green_pixels()==0
+
+
+def test_older_mask_file_shows_a_note_and_save_writes_the_smaller_format(dialog):
+    import json
+    from kukkiri.i18n import tr
+    masks.add_region(dialog.project, 0, [[.2,.2],[.4,.2],[.4,.5],[.2,.5]], 0, 5)
+    dialog.project["original_masks"] = masks.original_snapshot(dialog.project)
+    dialog.project_path.write_text(json.dumps(dialog.project), encoding="utf-8")  # Version 1 layout.
+    note = tr("This mask file uses the older, larger format. Save writes the smaller format.")
+    reopened = editor.MaskReviewDialog(None, dialog.src, can_detect=False)
+    try:
+        assert reopened.legacy_file and reopened.status.text() == note
+        reopened._save()  # No edits needed: Save converts the file.
+        info = {}
+        assert masks.load(dialog.project_path, _file=info) == dialog.project
+        assert info["version"] == masks.FILE_VERSION
+    finally:
+        reopened.dirty = False; reopened.reject(); reopened.deleteLater()
+    reopened = editor.MaskReviewDialog(None, dialog.src, can_detect=False)
+    try:
+        assert not reopened.legacy_file and reopened.status.text() != note
+        reopened._open_project_path(str(dialog.project_path))
+        assert not reopened.legacy_file
+    finally:
+        reopened.reject(); reopened.deleteLater()

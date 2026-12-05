@@ -956,10 +956,11 @@ class MaskReviewDialog(QDialog):
         # overwrite. Report the failure to the caller and keep the file intact.
         def load_project():
             # Mask payloads checked on load (by content); saving re-checks only new ones.
-            self.checked_masks={}
-            project=(masks.load(self.project_path,self.read_src,_checked_masks=self.checked_masks) if self.project_path.exists()
+            self.checked_masks={}; file_info={}
+            project=(masks.load(self.project_path,self.read_src,_checked_masks=self.checked_masks,_file=file_info) if self.project_path.exists()
                      else masks.inspect_source(self.read_src))
             if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
+            self.legacy_file=masks.is_legacy_file(file_info)
             return project
         self.project=run_project_io(parent,load_project,"Loading mask project…")
         self.start_s, self.duration_s = start_s, duration_s
@@ -1515,6 +1516,7 @@ class MaskReviewDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.status.setMaximumHeight(self.fontMetrics().lineSpacing()*3+8)
+        if self.legacy_file: self.status.setText(tr('This mask file uses the older, larger format. Save writes the smaller format.'))
         mask_help = tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
@@ -4236,9 +4238,9 @@ class MaskReviewDialog(QDialog):
                 return
             self.timer.stop()
             def load_project():
-                checked={}
-                project=masks.load(Path(path),self.read_src,_checked_masks=checked)
-                self.checked_masks=checked
+                checked={}; file_info={}
+                project=masks.load(Path(path),self.read_src,_checked_masks=checked,_file=file_info)
+                self.checked_masks=checked; self.legacy_file=masks.is_legacy_file(file_info)
                 if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
                 return project
             project=run_project_io(self,load_project,"Loading mask project…")
@@ -4263,6 +4265,7 @@ class MaskReviewDialog(QDialog):
             self._list()
             self._refresh()
             self._queue_cache_timeline()
+            if self.legacy_file: self.status.setText(tr('This mask file uses the older, larger format. Save writes the smaller format.'))
         except Exception as e:
             QMessageBox.warning(self, tr("Review and edit masks"), str(e))
 
