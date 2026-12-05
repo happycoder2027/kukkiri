@@ -3,6 +3,7 @@ import copy
 import json
 import struct
 
+import cv2
 import numpy as np
 import pytest
 
@@ -15,7 +16,10 @@ def scene(tmp_path):
     project=masks.new_project(source,96,64,30.,100)
     ordinary=masks.add_region(project,0,[[.1,.2],[.5,.2],[.5,.7],[.1,.7]],0,99)
     objects.create(project,'Cup',0,100,[ordinary['id']])
-    image=np.random.default_rng(42).integers(0,256,(64,96,3),dtype=np.uint8)
+    # Smooth generated pixels with mild noise: previews are lossy JPEG.
+    y,x=np.mgrid[:64,:96]
+    image=np.dstack([x*2,y*3,x+y]).astype(np.uint8)
+    image=np.clip(image+np.random.default_rng(42).integers(-4,5,image.shape),0,255).astype(np.uint8)
     return source,project,image
 
 
@@ -30,7 +34,7 @@ def test_atomic_live_partial_preview_sampling_and_complete(scene):
     assert previews.read_frame(source,run,34) is None
     restored,represented=previews.read_frame(source,run,33)
     assert represented==32
-    np.testing.assert_array_equal(restored,image+1)
+    assert restored.shape==image.shape and np.abs(restored.astype(int)-(image+1)).mean()<3
     owner=next(r for r in project['regions'] if r.get('object_track'))
     metadata=previews.read_ownership(source,run,32,owner['object_id'])
     assert metadata is not None
@@ -71,11 +75,31 @@ def test_different_snapshots_source_changes_and_corrupt_headers(scene):
     writer=previews.PreviewWriter(source,project,fps=30.,step=1)
     writer.put(0,image); writer.finish()
     run=previews.runs(source)[0]
-    path=writer.directory/'frame-0000000000.png'
-    raw=bytearray(path.read_bytes()); raw[16:24]=struct.pack('>II',2**20,2**20); path.write_bytes(raw)
-    assert previews.read_frame(source,run,0) is None
+    path=writer.directory/'frame-0000000000.jpg'
+    good=path.read_bytes(); assert good[:2]==b'\xff\xd8'
+    sof=good.index(b'\xff\xc0')
+    raw=bytearray(good); raw[sof+5:sof+9]=struct.pack('>HH',65000,65000); path.write_bytes(raw)
+    assert previews.read_frame(source,run,0) is None  # Rejected before decoding.
+    path.write_bytes(b'\xff\xd8\xff\xd9'); assert previews.read_frame(source,run,0) is None
+    path.write_bytes(b'not a jpeg'); assert previews.read_frame(source,run,0) is None
     source.write_bytes(b'different generated source')
     assert not previews.runs(source)
+
+
+def test_png_frames_from_earlier_runs_still_read_and_prune(scene):
+    source,project,image=scene
+    writer=previews.PreviewWriter(source,project,fps=30.,step=1)
+    writer.put(0,image); writer.finish()
+    run=previews.runs(source)[0]
+    jpeg=writer.directory/'frame-0000000000.jpg'; jpeg.unlink()
+    png=jpeg.with_suffix('.png'); png.write_bytes(cv2.imencode('.png',image)[1].tobytes())
+    restored,represented=previews.read_frame(source,run,0)
+    assert represented==0; np.testing.assert_array_equal(restored,image)
+    raw=bytearray(png.read_bytes()); raw[16:24]=struct.pack('>II',2**20,2**20); png.write_bytes(raw)
+    assert previews.read_frame(source,run,0) is None
+    later=previews.PreviewWriter(source,project,fps=30.,step=1,max_bytes=1)
+    later.put(0,image); later.finish()
+    assert not png.exists() and not png.with_suffix('.json').exists()
 
 
 def test_preview_failure_is_optional_and_leaves_render_usable(scene,monkeypatch):
@@ -101,7 +125,7 @@ def test_metadata_replacement_succeeds_while_reader_handle_remains_open(scene):
     assert not writer.disabled
     run=previews.runs(source)[0]
     assert run['complete'] and run['latest']==1
-    np.testing.assert_array_equal(previews.read_frame(source,run,1)[0],image+1)
+    assert np.abs(previews.read_frame(source,run,1)[0].astype(int)-(image+1)).mean()<3
 
 
 def test_transient_windows_access_denial_does_not_disable_preview(scene,monkeypatch):

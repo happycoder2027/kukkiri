@@ -25,10 +25,12 @@ import numpy as np
 from filelock import FileLock
 
 _RUN=re.compile(r'[0-9a-f]{32}\Z')
-_FRAME=re.compile(r'frame-[0-9]{10}\.png\Z')
+_FRAME=re.compile(r'frame-[0-9]{10}\.(?:jpg|png)\Z')
 _MAX_PIXELS=4096*2160
 _PREVIEW_PIXELS=1280*720
 _MAX_FILE=40*2**20
+_JPEG_QUALITY=95
+_SOF={*range(0xC0,0xC4),*range(0xC5,0xC8),*range(0xC9,0xCC),*range(0xCD,0xD0)}
 
 
 class PreviewStopped(RuntimeError): pass
@@ -49,21 +51,23 @@ def mask_digest(project):
     return hashlib.sha256(json.dumps(render(project),sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
-def _safe(path):
-    for part in (path,*path.parents):
+def _safe(path,depth=None):
+    # The writer checks the whole chain once, then only its own run directory
+    # and file: walking every parent for each frame cost more than encoding.
+    for part in (path,*path.parents)[:depth]:
         if part.is_symlink() or getattr(part,'is_junction',lambda:False)():
             raise OSError('Preview cache cannot use symlink or junction directories')
 
 
-def _atomic(path, payload):
-    _safe(path)
+def _atomic(path, payload, depth=None):
+    _safe(path,depth)
     temporary=None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.preview-',suffix='.tmp',delete=False) as out:
             temporary=Path(out.name); out.write(payload); out.flush()
         # Antivirus/indexers can briefly deny replacement on Windows. Retry on
         # this background writer instead of disabling the whole preview run.
-        with _index_lock(path):
+        with _index_lock(path,depth=depth):
             for attempt in range(8):
                 try:
                     os.replace(temporary,path)
@@ -75,9 +79,9 @@ def _atomic(path, payload):
         if temporary is not None: temporary.unlink(missing_ok=True)
 
 
-def _index_lock(path,timeout=2):
+def _index_lock(path,timeout=2,depth=None):
     if path.name!='run.json': return nullcontext()
-    lock=path.parent/'.preview-index.lock'; _safe(lock)
+    lock=path.parent/'.preview-index.lock'; _safe(lock,depth)
     return FileLock(str(lock),timeout=timeout).acquire(poll_interval=.005)
 
 
@@ -128,6 +132,32 @@ def runs(source):
     return sorted(result,key=lambda r:r.get('updated',0),reverse=True)
 
 
+def _png_size(raw):
+    if len(raw)<33 or raw[:16]!=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' or raw[24:26]!=b'\x08\x02': return None
+    return struct.unpack('>II',raw[16:24])
+
+
+def _jpeg_size(raw):
+    # Read the frame header before decoding so a bad file cannot ask for a
+    # huge allocation. Only 3-component 8-bit frames come from the writer.
+    if raw[:2]!=b'\xff\xd8': return None
+    i=2
+    while i+4<=len(raw):
+        if raw[i]!=0xFF: return None
+        marker=raw[i+1]
+        if marker==0xFF: i+=1; continue
+        if marker in (0xD8,0x01) or 0xD0<=marker<=0xD7: i+=2; continue
+        if marker in (0xD9,0xDA): return None
+        length=int.from_bytes(raw[i+2:i+4],'big')
+        if length<2: return None
+        if marker in _SOF:
+            if length<8 or i+10>len(raw) or raw[i+4]!=8 or raw[i+9]!=3: return None
+            h,w=struct.unpack('>HH',raw[i+5:i+9])
+            return w,h
+        i+=2+length
+    return None
+
+
 def read_frame(source, run, source_frame):
     if not _RUN.fullmatch(str(run.get('run',''))): return None
     relative=(source_frame-run['offset'])/run['step']
@@ -135,12 +165,14 @@ def read_frame(source, run, source_frame):
     if fi<0 or fi>run['latest']: return None
     represented=int(math.floor(run['offset']+fi*run['step']+1e-6))
     if not 0<=source_frame-represented<math.ceil(run['step'])+1: return None
-    path=folder(source)/run['run']/f'frame-{fi:010d}.png'
+    base=folder(source)/run['run']/f'frame-{fi:010d}'
     try:
-        raw=_bytes(path,_MAX_FILE)
-        if len(raw)<33 or raw[:16]!=b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR': return None
-        w,h=struct.unpack('>II',raw[16:24])
-        if not 0<w*h<=_MAX_PIXELS or max(w,h)>8192 or raw[24:26]!=b'\x08\x02': return None
+        try: raw=_bytes(base.with_suffix('.jpg'),_MAX_FILE); size=_jpeg_size(raw)
+        except FileNotFoundError:
+            raw=_bytes(base.with_suffix('.png'),_MAX_FILE); size=_png_size(raw)
+        if size is None: return None
+        w,h=size
+        if not 0<w*h<=_MAX_PIXELS or max(w,h)>8192: return None
         image=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR)
         if image is None or image.shape!=(h,w,3): return None
         return image,represented
@@ -175,7 +207,7 @@ class PreviewWriter:
         self.root=folder(source); _safe(self.root); self.root.mkdir(parents=True,exist_ok=True)
         run_id=run_id or uuid.uuid4().hex
         if not _RUN.fullmatch(run_id): raise ValueError('Invalid preview run ID')
-        self.directory=self.root/run_id; self.directory.mkdir(exist_ok=False)
+        self.directory=self.root/run_id; self.directory.mkdir(exist_ok=False); _safe(self.directory)
         self.data={'version':1,'run':run_id,'source':identity(Path(source)),'mask_digest':mask_digest(project),
                    'fps':fps,'step':step,'offset':offset,'first':None,'latest':-1,'complete':False,'updated':time.time(),
                    'options':options or {},'evicted':False}
@@ -186,7 +218,7 @@ class PreviewWriter:
     def put(self,fi,frame):
         if self.disabled or self.closed: return
         try:
-            # Two CPU buffers bound GPU downloads and asynchronous PNG writes.
+            # Two CPU buffers bound GPU downloads and asynchronous JPEG writes.
             while len(self.pending)>=2: self.pending.popleft().result()
             if hasattr(frame,'detach'):
                 h,w=frame.shape[:2]
@@ -209,11 +241,13 @@ class PreviewWriter:
         self.disabled=True
 
     def _publish(self):
-        _atomic(self.directory/'run.json',json.dumps(self.data,separators=(',',':'),allow_nan=False).encode())
+        _atomic(self.directory/'run.json',json.dumps(self.data,separators=(',',':'),allow_nan=False).encode(),2)
 
     def _write(self,fi,array):
         if self.disabled: return
-        ok,png=cv2.imencode('.png',array,[cv2.IMWRITE_PNG_COMPRESSION,1])
+        # JPEG encodes a 720p frame ~30x faster than even the fastest PNG; a
+        # slow preview write used to hold back the whole restore.
+        ok,jpeg=cv2.imencode('.jpg',array,[cv2.IMWRITE_JPEG_QUALITY,_JPEG_QUALITY])
         if not ok: raise OSError('Could not encode rendered preview')
         from kukkiri.mask_objects import frame_detections
         from kukkiri.mask_review import pack_mask
@@ -223,11 +257,11 @@ class PreviewWriter:
             if region is None: continue
             x0,y0,x1,y1=region['object_pose']
             owners[region['object_id']]={'pose':[x0/w,y0/h,x1/w,y1/h],'mask':pack_mask(det.mask)}
-        _atomic(self.directory/f'frame-{fi:010d}.json',json.dumps({'frame':source_frame,'objects':owners},separators=(',',':')).encode())
-        _atomic(self.directory/f'frame-{fi:010d}.png',png.tobytes())
+        _atomic(self.directory/f'frame-{fi:010d}.json',json.dumps({'frame':source_frame,'objects':owners},separators=(',',':')).encode(),2)
+        _atomic(self.directory/f'frame-{fi:010d}.jpg',jpeg.tobytes(),2)
         if self.data['first'] is None: self.data['first']=fi
         self.data['latest']=fi; self.data['updated']=time.time(); self._publish()
-        self.since_prune+=len(png)
+        self.since_prune+=len(jpeg)
         if self.since_prune>=min(64*2**20,max(1,self.max_bytes//4)):
             self._prune(); self.since_prune=0
 
@@ -237,14 +271,19 @@ class PreviewWriter:
             entries=[]; total=0; directories=[]
             for directory in self.root.iterdir():
                 if not _RUN.fullmatch(directory.name) or not directory.is_dir(): continue
-                _safe(directory); directories.append(directory)
-                for path in directory.iterdir():
-                    if _FRAME.fullmatch(path.name):
-                        _safe(path); stat=path.stat(); total+=stat.st_size
-                        metadata=path.with_suffix('.json'); _safe(metadata)
-                        size=stat.st_size+(metadata.stat().st_size if metadata.exists() else 0)
-                        total+=size-stat.st_size
-                        entries.append((stat.st_mtime_ns,path,size))
+                _safe(directory,1); directories.append(directory)
+                # One listing gives every size; Windows fills these stats from
+                # the directory scan, so no per-file system calls are needed.
+                frames=[]; sizes={}
+                with os.scandir(directory) as listing:
+                    for entry in listing:
+                        if entry.is_symlink(): raise OSError('Preview cache cannot use symlinks')
+                        if not entry.is_file(follow_symlinks=False): continue
+                        stat=entry.stat(follow_symlinks=False); sizes[entry.name]=stat.st_size
+                        if _FRAME.fullmatch(entry.name): frames.append((stat.st_mtime_ns,entry.name,stat.st_size))
+                for mtime,name,size in frames:
+                    size+=sizes.get(name[:-4]+'.json',0); total+=size
+                    entries.append((mtime,directory/name,size))
             for _,path,size in sorted(entries):
                 if total<=self.max_bytes: break
                 path.unlink(missing_ok=True); total-=size
