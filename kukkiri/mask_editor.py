@@ -2165,7 +2165,7 @@ class MaskReviewDialog(QDialog):
               ('Delete',tr("Delete the selected key, the selected timeline frames, or the selected object's masks in the run at the playhead")),
               ('Shift+Delete',tr('Delete the runs connected to the selected timeline frames, or the whole selected object')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
               ('Esc',tr('Cancel the current drag, or clear the timeline selection')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
-              (tr('Object tracks'),None),(tr('Click / drag'),tr('Select a frame / a range and move the playhead')),
+              (tr('Object tracks'),None),(tr('Click / drag'),tr('Move the playhead and select the object / select a range of frames')),
               (tr('Ctrl+click / Shift+click'),tr('Add or remove a frame / select a range from the last click')),
               (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
               ('Ctrl+wheel / Shift+wheel',tr('Zoom / scroll the timeline')),
@@ -3823,7 +3823,8 @@ class MaskReviewDialog(QDialog):
         targets=[(name,parts,ranges) for name,parts,ranges in targets
                  if mask_tracks.connected_runs(parts,ranges,self.first_frame,self.stop_frame)]
         if not targets:
-            self.status.setText(tr("No masks on the selected frames"))
+            self.status.setText(tr("No masks on the selected frames") if self.tracks.selection else
+                                tr("The selected object has no mask on this frame"))
             return False
         self.timer.stop()
         self.canvas.cancel_move()
@@ -3868,6 +3869,8 @@ class MaskReviewDialog(QDialog):
             targets.append((lane["name"],parts,[list(r) for r in ranges]))
         if self._delete_ranges(targets,'Delete connected runs' if connected else 'Delete selected frames'):
             self.tracks.clear_selection()
+        else:
+            self.status.setText(tr("No masks on the selected timeline frames. Press Esc to clear the selection."))
 
     def _hide_track_selection(self):
         from kukkiri.mask_objects import set_hidden

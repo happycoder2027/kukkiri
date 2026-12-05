@@ -1453,6 +1453,8 @@ _STRINGS = {
     'Click or drag to move the playhead. Double-click to show the whole timeline.': ('클릭하거나 드래그해 재생 헤드를 이동합니다. 더블클릭하면 전체 타임라인을 봅니다.', '单击或拖动以移动播放头。双击显示整个时间轴。', '單擊或拖曳以移動播放頭。雙擊顯示整個時間軸。'),
     'Playback speed. Faster than the screen can show, frames are skipped to keep time; masks always match the frame shown.': ('재생 속도. 화면이 표시할 수 있는 것보다 빠르면 시간을 맞추기 위해 프레임을 건너뜁니다. 마스크는 항상 표시된 프레임과 일치합니다.', '播放速度。超出屏幕能显示的速度时会跳帧以保持时间；蒙版始终与显示的帧一致。', '播放速度。超出螢幕能顯示的速度時會跳格以保持時間；遮罩始終與顯示的影格一致。'),
     'Playback speed': ('재생 속도', '播放速度', '播放速度'),
+    'No masks on the selected timeline frames. Press Esc to clear the selection.': ('타임라인에서 선택한 프레임에 마스크가 없습니다. Esc로 선택을 해제하세요.', '时间轴所选帧上没有蒙版。按 Esc 清除选择。', '時間軸所選影格上沒有遮罩。按 Esc 清除選取。'),
+    'Move the playhead and select the object / select a range of frames': ('재생 헤드 이동 및 객체 선택 / 프레임 범위 선택', '移动播放头并选中对象 / 选择一段帧', '移動播放頭並選取物件 / 選取一段影格'),
 }
 _COLUMN = {"ko": 0, "zh_CN": 1, "zh_TW": 2}
 _lang = "en"

@@ -2637,8 +2637,10 @@ def test_timeline_selection_clicks_and_delete_selected_frames(dialog):
         y = round(tracks._lane_top(0) + tracks.LANE / 2)
         QTest.mouseClick(tracks, Qt.MouseButton.LeftButton, modifier, QPoint(round(tracks._x(frame)), y))
     key = tracks.data[0]["key"]
-    click(1)
-    assert tracks.selection == {key: [[1, 1]]} and dialog.fi == 1
+    click(1)  # Moves the playhead only: Delete must keep meaning "this run".
+    assert tracks.selection == {} and dialog.fi == 1
+    click(1, Qt.KeyboardModifier.ControlModifier)
+    assert tracks.selection == {key: [[1, 1]]}
     click(4, Qt.KeyboardModifier.ControlModifier)
     assert tracks.selection == {key: [[1, 1], [4, 4]]} and dialog.fi == 1
     click(4, Qt.KeyboardModifier.ControlModifier)
@@ -2653,9 +2655,24 @@ def test_timeline_selection_clicks_and_delete_selected_frames(dialog):
     press(dialog, Qt.Key.Key_Delete)
     assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0, 4, 5]
     assert tracks.selection == {}
-    click(5)
+    click(5, Qt.KeyboardModifier.ControlModifier)
     press(dialog, Qt.Key.Key_Delete, Qt.KeyboardModifier.ShiftModifier)  # Its connected run 4–5.
     assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0]
+
+
+def test_delete_after_clicking_a_lane_and_jumping_removes_the_run_at_the_playhead(dialog):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    add_two_runs(dialog)
+    tracks = dialog.tracks
+    tracks.resize(tracks.HEADER + 600, tracks.height())
+    y = round(tracks._lane_top(0) + tracks.LANE / 2)
+    QTest.mouseClick(tracks, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(tracks._x(3)), y))
+    assert dialog.fi == 3 and tracks.selection == {}  # Frame 3 has no mask.
+    QTest.keyClick(tracks, Qt.Key.Key_Period)  # Where it appears again.
+    assert dialog.fi == 4
+    QTest.keyClick(tracks, Qt.Key.Key_Delete)
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0, 1, 2]
 
 
 def test_timeline_double_click_selects_the_run_and_menu_lists_actions(dialog):

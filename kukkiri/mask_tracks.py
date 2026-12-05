@@ -252,10 +252,10 @@ def _toggle_frame(runs, frame):
 class TrackView(QWidget):
     """Lanes of object presence and keys under a time ruler, with a playhead.
 
-    Like a video editor's timeline: click a lane to select that object and a
-    frame (moving the playhead), drag to select a range, Ctrl+click to add or
-    remove frames, Shift+click to select a range from the last click, and
-    double-click to select the connected run. Right-click opens actions for the
+    Like a video editor's timeline: click a lane to select that object and
+    move the playhead there, drag to select a range of frames, Ctrl+click to
+    add or remove frames, Shift+click to select a range from the last click,
+    and double-click to select the connected run. Right-click opens actions for the
     selection. Ctrl+wheel zooms around the cursor, Shift+wheel scrolls, and
     double-clicking the ruler shows the whole timeline. Click a key diamond to
     jump to it exactly; click or drag the ruler to move only the playhead.
@@ -585,10 +585,15 @@ class TrackView(QWidget):
         if event.button() == Qt.MouseButton.RightButton:
             if index is not None and pos.x() >= self.HEADER:
                 key = self.data[index]["key"]
-                if not any(a <= frame <= b for a, b in self.selection.get(key, [])):
+                implicit = not any(a <= frame <= b for a, b in self.selection.get(key, []))
+                if implicit:
                     self.set_selection({key: [[frame, frame]]}, (key, frame))
                 self.select.emit(key, frame)
                 self.menu_requested.emit(event.globalPosition().toPoint(), key, frame)
+                # A frame selected only for the menu must not linger and
+                # redirect a later Delete away from the playhead.
+                if implicit and self.selection == {key: [[frame, frame]]}:
+                    self.clear_selection()
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -613,7 +618,11 @@ class TrackView(QWidget):
             selection[key] = _toggle_frame(selection.get(key, []), frame)
             self.set_selection(selection, (key, frame))
         else:
-            self.set_selection({key: [[frame, frame]]}, (key, frame))
+            # A plain click moves the playhead and selects the object; frames
+            # are selected only by dragging, Ctrl/Shift+click or double-click,
+            # so Delete keeps acting on the run at the playhead.
+            self.clear_selection()
+            self.anchor = (key, frame)
             self.select.emit(key, frame)
             self.seek.emit(frame)
             self._dragging = "select"
@@ -639,7 +648,8 @@ class TrackView(QWidget):
             frame = self._frame_at(pos.x())
             if self._dragging == "select" and self.anchor is not None:
                 key, start = self.anchor
-                self.set_selection({key: [[min(start, frame), max(start, frame)]]})
+                if frame != start or self.selection:
+                    self.set_selection({key: [[min(start, frame), max(start, frame)]]})
             self.seek.emit(frame)
             return
         index = self._lane_at(pos.y())
