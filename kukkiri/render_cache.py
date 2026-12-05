@@ -42,8 +42,8 @@ def default_dir(source: str | Path | None = None) -> Path:
     override=os.environ.get("KUKKIRI_RENDER_CACHE_DIR")
     if override: return Path(override).expanduser()
     if source is not None:
-        source=Path(source).expanduser().absolute()
-        return source.with_name(source.name+".kukkiri-cache")
+        from kukkiri import project
+        return project.cache_dir(source)
     if os.name=="nt":
         base=Path(os.environ.get("LOCALAPPDATA") or Path.home()/"AppData"/"Local")
     else:

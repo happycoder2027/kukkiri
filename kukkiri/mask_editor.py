@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                 QGridLayout)
 
 from kukkiri import mask_review as masks
+from kukkiri import project as kproject
 from kukkiri.i18n import tr
 from kukkiri.project_io import run_project_io
 from kukkiri.ui_theme import color as theme_color
@@ -863,7 +864,7 @@ class MaskReviewDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint,True)
         self.resize(1150, 730)
         self.src = Path(src)
-        self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
+        self.project_path = Path(project_path) if project_path else kproject.default_mask_path(self.src)
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
         def load_project():
@@ -2061,7 +2062,7 @@ class MaskReviewDialog(QDialog):
         prefix=self.src.stem+"."
         paths={self.project_path.resolve()}
         paths.update(getattr(self,"known_project_paths",set()))
-        paths.update(p.resolve() for p in self.src.parent.glob("*.kukkiri-masks.json") if p.name.startswith(prefix))
+        paths.update(p.resolve() for p in kproject.mask_dir(self.src).glob("*.kukkiri-masks.json") if p.name.startswith(prefix))
         self.known_project_paths=paths
         self.project_choices.blockSignals(True); self.project_choices.clear()
         for path in sorted(paths,key=lambda p:p.name.lower()):

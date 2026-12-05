@@ -63,7 +63,8 @@ TRUNCATED_EXIT = 86
 
 
 def job_dir(dst: Path) -> Path:
-    return Path(dst).with_name(Path(dst).name + JOB_SUFFIX)
+    from kukkiri import project
+    return project.job_dir(dst)
 
 
 def _write_json(path: Path, obj) -> None:
