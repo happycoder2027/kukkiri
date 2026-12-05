@@ -7,6 +7,14 @@ from kukkiri import mask_review as masks
 editor = pytest.importorskip("kukkiri.mask_editor")
 
 
+@pytest.fixture(autouse=True)
+def confirmations(monkeypatch):
+    """Destructive buttons ask first; answer Yes and record the questions."""
+    asked = []
+    monkeypatch.setattr(editor.MaskReviewDialog, "_confirm", lambda self, text: (asked.append(text), True)[1])
+    return asked
+
+
 @pytest.fixture
 def dialog(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -1902,7 +1910,8 @@ def test_detection_progress_shows_fps_elapsed_remaining_and_reused_frames(dialog
 
 def test_detection_page_has_one_task_button_and_separate_settings_and_reset(dialog):
     d=dialog;content=d.task_scrolls['detect'].widget().layout()
-    assert [content.itemAt(i).widget() for i in range(3)]==[d.detect_group,d.confidence_group,d.reset_group]
+    # Item 0 is the page's one-line explanation.
+    assert [content.itemAt(i).widget() for i in range(1,4)]==[d.detect_group,d.confidence_group,d.reset_group]
     assert d.detect_group.isAncestorOf(d.detect) and d.detect_group.isAncestorOf(d.cancel_scan)
     assert d.confidence_group.isAncestorOf(d.detect_batch) and d.confidence_group.isAncestorOf(d.detect_slots)
     assert not hasattr(d,'detect_frame') and not hasattr(d,'detect_range') and not hasattr(d,'detect_missing')
@@ -2351,15 +2360,53 @@ def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
     expected={'objects':(d.object_group,d.assignment_group,d.region_range_group),
               'keys':(d.motion_group,d.visibility_group,d.propagation_group),
               'detect':(d.confidence_group,d.detect_group,d.reset_group),
-              'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group),
-              'project':(d.project_group,d.model_memory)}
-    assert d.task_tabs.count()==5
+              'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group,d.model_memory),
+              'project':(d.project_group,)}
+    steps={'objects':'edit','keys':'edit','detect':'detect','render':'render','project':'detect'}
+    assert d.task_tabs.count()==4 and not d.task_tabs.tabBar().isVisible()
     for key,groups in expected.items():
         d._show_task(key); QApplication.instance().processEvents()
         assert d.task_tabs.currentIndex()==d.task_pages[key]
         assert d.regions.isVisible()
         assert all(d.task_scrolls[key].isAncestorOf(group) for group in groups)
+        assert d.step_buttons[steps[key]].isChecked()
+        assert d.edit_nav.isVisible()==(steps[key]=='edit')
+    d._show_step('render'); assert d.task_tabs.currentIndex()==d.task_pages['render']
+    d._show_step('edit'); assert d.task_tabs.currentIndex()==d.task_pages['keys']
     d._show_task('objects')
+
+
+def test_tool_rail_mirrors_the_tool_choice(dialog):
+    d=dialog
+    for index in range(d.tool.count()):
+        d.tool_buttons.button(index).click()
+        assert d.tool.currentIndex()==index and d.tool_buttons.checkedId()==index
+    d.tool.setCurrentIndex(d.tool.findData('paint'))
+    assert d.tool_buttons.checkedId()==d.tool.findData('paint') and d.brush_label.isEnabled()
+
+
+def test_unsaved_state_is_shown_and_cancel_becomes_close(dialog):
+    from PySide6.QtWidgets import QDialogButtonBox
+    cancel=dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+    dialog.dirty=True
+    assert dialog.dirty_label.text() and cancel.text()==editor.tr('Cancel')
+    dialog.dirty=False
+    assert not dialog.dirty_label.text() and cancel.text()==editor.tr('Close')
+
+
+def test_deleting_a_multi_region_object_asks_first(dialog,monkeypatch,confirmations):
+    import copy
+    first,_=add_segmented_region(dialog)
+    second=copy.deepcopy(first); second['id']='auto-1'
+    dialog.project['regions'].append(second)
+    for region in dialog.project['regions']: region['object_id']='obj-a'
+    dialog.current_id=second['id']; dialog._list()
+    monkeypatch.setattr(editor.MaskReviewDialog,'_confirm',lambda self,text:(confirmations.append(text),False)[1])
+    dialog._confirm_delete_region()
+    assert len(confirmations)==1 and len(dialog.project['regions'])==2
+    monkeypatch.setattr(editor.MaskReviewDialog,'_confirm',lambda self,text:True)
+    dialog._confirm_delete_region()
+    assert dialog.project['regions']==[]
 
 
 def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):

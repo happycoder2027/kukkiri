@@ -13,18 +13,20 @@ import uuid
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QProcessEnvironment, QEvent, QThread, QItemSelectionModel
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal, QProcess, QProcessEnvironment, QEvent, QThread, QItemSelectionModel
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
                                QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog,
-                                QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget)
+                                QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget, QButtonGroup,
+                                QGridLayout)
 
 from kukkiri import mask_review as masks
 from kukkiri.i18n import tr
 from kukkiri.project_io import run_project_io
+from kukkiri.ui_theme import color as theme_color
 
 
 def _duration_text(seconds):
@@ -185,7 +187,7 @@ class MaskCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#181818"))
+        painter.fillRect(self.rect(), theme_color("viewer"))
         if self.frame is None:
             return
         rgb = np.ascontiguousarray((self.display_frame if self.display_frame is not None else self.frame)[..., ::-1])
@@ -1071,7 +1073,7 @@ class MaskReviewDialog(QDialog):
         self.motion_add=QPushButton(tr("Add / update motion key (K)"))
         self.motion_add.clicked.connect(lambda:self._motion_key())
         self.motion_clear=QPushButton(tr("Remove animation; restore original masks"))
-        self.motion_clear.clicked.connect(self._clear_motion)
+        self.motion_clear.clicked.connect(lambda: self._confirm(tr("Remove this animation and restore the original masks? Undo is available.")) and self._clear_motion())
         self.motion_info=QLabel()
         self.motion_info.setWordWrap(True)
         self.motion_key_choices=QComboBox()
@@ -1204,11 +1206,11 @@ class MaskReviewDialog(QDialog):
         _help_on(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."),
                  self.object_group,self.object_combo,self.object_new,self.object_edit,self.object_gap,self.object_hide,self.object_show,self.object_front)
         remove_key.clicked.connect(self._delete_key)
-        delete.clicked.connect(self._delete_region)
+        delete.clicked.connect(self._confirm_delete_region)
         self.can_detect=can_detect
         self.detect = QPushButton()
         self.detect.setEnabled(can_detect)
-        self.detect.clicked.connect(self._detect)
+        self.detect.clicked.connect(lambda: (self.detect_action.currentData()=="missing" or self._confirm(tr("Run the detector again and replace mask edits in this scope? Other frames are kept and Undo is available."))) and self._detect())
         self.detect_group=QGroupBox(tr('Detection task'))
         detect_form=QFormLayout(self.detect_group)
         detect_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -1331,7 +1333,7 @@ class MaskReviewDialog(QDialog):
                  self.reset_group,self.reset_start,self.reset_end)
         self.reset_masks = QPushButton(tr('Restore this period — no detector run'))
         self.reset_masks.setToolTip(tr("Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available."))
-        self.reset_masks.clicked.connect(self._reset_masks)
+        self.reset_masks.clicked.connect(lambda: self._confirm(tr("Replace the masks in this period with the saved original detections? Undo is available.")) and self._reset_masks())
         reset_form.addRow(self.reset_masks)
         self.can_detect = can_detect
         self.cancel_scan = QPushButton(tr("Cancel detection"))
@@ -1384,45 +1386,126 @@ class MaskReviewDialog(QDialog):
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
         _help_on(mask_help,self.overlay,self.regions)
+        from kukkiri.ui_theme import set_role
+        from kukkiri.ui_widgets import bar, divider, icon, label as ui_label
+
+        # Side panel: object list on top, then the page for the current step.
         sidebar = QVBoxLayout()
-        sidebar.setContentsMargins(0,0,0,0); sidebar.setSpacing(4)
-        sidebar.addWidget(QLabel(tr('Objects and regions')))
+        sidebar.setContentsMargins(12,12,12,8); sidebar.setSpacing(6)
+        sidebar.addWidget(ui_label(tr('Objects and regions'),'heading'))
         sidebar.addWidget(self.regions)
+        self.edit_nav=QWidget()
+        nav_row=QHBoxLayout(self.edit_nav); nav_row.setContentsMargins(0,6,0,0); nav_row.setSpacing(4)
+        self.edit_nav_group=QButtonGroup(self); self.edit_nav_group.setExclusive(True)
+        self.edit_nav_buttons={}
+        for key,title in (('objects','Objects'),('keys','Keyframes')):
+            button=QPushButton(tr(title)); button.setObjectName('nav'); button.setCheckable(True)
+            button.clicked.connect(lambda _=False,k=key:self._show_task(k))
+            self.edit_nav_group.addButton(button); nav_row.addWidget(button); self.edit_nav_buttons[key]=button
+        nav_row.addStretch()
+        sidebar.addWidget(self.edit_nav)
         self.task_tabs=QTabWidget()
         self.task_tabs.setDocumentMode(True)
-        self.task_tabs.setUsesScrollButtons(True)
-        self.task_tabs.tabBar().setExpanding(False)
+        self.task_tabs.tabBar().hide()
         self.task_pages={}; self.task_scrolls={}
-        pages=(('objects','Objects','Edit names, layers and object assignments.',
+        pages=(('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
+                (self.detect_group,self.confidence_group,self.reset_group,self.project_group,open_project)),
+               ('objects','Objects','Edit names, layers and object assignments.',
                 (self.object_group,self.assignment_group,self.region_range_group)),
                ('keys','Keyframes','Animate movement and shape, propagate corrections and manage occlusion.',
                 (self.motion_group,self.visibility_group,self.propagation_group,self.shape_keys_group)),
-               ('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
-                (self.detect_group,self.confidence_group,self.reset_group)),
                ('render','Render','Inspect cached results, render through the cursor and keep object appearance.',
-                (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group)),
-               ('project','Project','Switch mask files and manage GPU / system memory.',
-                (self.project_group,open_project,self.model_memory)))
+                (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group,self.model_memory)))
         for key,title,help_text,widgets in pages:
             content=QWidget(); column=QVBoxLayout(content)
-            column.setContentsMargins(4,6,4,6); column.setSpacing(8)
+            column.setContentsMargins(0,0,6,6); column.setSpacing(4)
+            note=ui_label(tr(help_text),'hint',wrap=True)
+            column.addWidget(note)
             for widget in widgets: column.addWidget(widget)
             column.addStretch()
+            # Long labels must never widen the panel past the window: let controls shrink instead.
+            for button in content.findChildren(QPushButton):
+                button.setMinimumWidth(24)
+                if not button.toolTip(): button.setToolTip(button.text())
+            for form in content.findChildren(QFormLayout):
+                form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+            for text_label in content.findChildren(QLabel):
+                if len(text_label.text())>28: text_label.setWordWrap(True)
+            for spin in content.findChildren(QAbstractSpinBox):
+                spin.setMinimumWidth(70)
+            for combo in content.findChildren(QComboBox):
+                combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                combo.setMinimumContentsLength(6)
+                combo.setSizePolicy(QSizePolicy.Policy.Expanding,combo.sizePolicy().verticalPolicy())
             scroll=QScrollArea(); scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             scroll.setWidget(content)
             index=self.task_tabs.addTab(scroll,tr(title))
             self.task_tabs.setTabToolTip(index,tr(help_text))
             self.task_pages[key]=index; self.task_scrolls[key]=scroll
+        self.task_pages['project']=self.task_pages['detect']; self.task_scrolls['project']=self.task_scrolls['detect']
         sidebar.addWidget(self.task_tabs,1)
+
+        # Viewer toolbar, canvas, transport and timeline.
         view = QVBoxLayout()
         view.setContentsMargins(0,0,0,0)
-        view.setSpacing(4)
-        view.addWidget(self.canvas, 1)
+        view.setSpacing(0)
+        view_bar=bar('bar'); view_tools=QHBoxLayout(view_bar)
+        view_tools.setContentsMargins(10,6,10,6); view_tools.setSpacing(6)
+        for button,kind,text in ((self.undo_button,'undo','Undo (Ctrl+Z)'),(self.redo_button,'redo','Redo (Ctrl+Y)')):
+            button.setText(''); button.setIcon(icon(kind)); button.setObjectName('ghost'); button.setToolTip(tr(text))
+            button.setAccessibleName(tr(text))
+            view_tools.addWidget(button)
+        view_tools.addWidget(divider(vertical=True))
+        view_tools.addWidget(self.preview_view)
+        view_tools.addWidget(self.overlay)
+        self.tool_hint=ui_label('', 'muted')
+        self.tool_hint.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.tool_hint.setMinimumWidth(1)
+        view_tools.addWidget(self.tool_hint,1)
+        self.brush_label=ui_label(tr("Brush diameter"),'muted')
+        view_tools.addWidget(self.brush_label)
+        view_tools.addWidget(self.brush_size)
+        self.zoom_reset=QPushButton()
+        self.zoom_reset.setObjectName('ghost')
+        self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
+        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels."))
+        self.zoom_reset.clicked.connect(self.canvas.reset_view)
+        self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
+        view_tools.addWidget(self.zoom_reset)
+        for combo in (self.preview_view,self.carry_mode):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(9)
+        view.addWidget(view_bar)
+        view.addWidget(divider())
+        viewer=bar('viewer'); viewer_box=QVBoxLayout(viewer); viewer_box.setContentsMargins(0,0,0,0)
+        viewer_box.addWidget(self.canvas)
+        view.addWidget(viewer,1)
+        view.addWidget(divider())
         self.review_period_help=tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
                                    start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"])
         _help_on(self.review_period_help,self.timeline,self.frame_box,self.position)
+        transport_bar=bar('bar'); transport=QHBoxLayout(transport_bar)
+        transport.setContentsMargins(10,6,10,6); transport.setSpacing(6)
+        prev.setText(''); prev.setIcon(icon('prev')); prev.setObjectName('ghost')
+        nxt.setText(''); nxt.setIcon(icon('next')); nxt.setObjectName('ghost')
+        self.play.setText(''); self.play.setIcon(icon('play')); self.play.setToolTip(tr("Play / pause")+" (Space)")
+        self.play.setAccessibleName(tr("Play / pause"))
+        for widget in (prev, self.play, nxt, self.frame_box):
+            transport.addWidget(widget)
+        transport.addStretch(1)
+        set_role(self.position,'mono')
+        self.backward_button.setText(tr("Carry back")+"  ⇧F"); self.backward_button.setObjectName('ghost')
+        self.forward_button.setText(tr("Carry forward")+"  F"); self.forward_button.setObjectName('ghost')
+        transport.addWidget(ui_label(tr("Carry mode"),'muted'))
+        transport.addWidget(self.carry_mode)
+        transport.addWidget(self.backward_button)
+        transport.addWidget(self.forward_button)
+        view.addWidget(transport_bar)
+        timeline_bar=bar('panel'); timeline_box=QVBoxLayout(timeline_bar)
+        timeline_box.setContentsMargins(12,6,12,8); timeline_box.setSpacing(3)
         self.continuity_label=QLabel()
+        set_role(self.continuity_label,'hint')
         self.continuity_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.continuity_bar=ContinuityBar()
         self.continuity_bar.seek.connect(self.timeline.setValue)
@@ -1431,85 +1514,122 @@ class MaskReviewDialog(QDialog):
             text=(tr("Temporal smoothing is off for export; the strip shows mask continuity only.") if not temporal_smoothing else
                   tr("Export smoothing: up to {percent}% previous output. Links show eligibility, not measured blending weights.",percent=round(100*temporal_smoothing)))
             self.continuity_help+="\n\n"+text
-        view.addWidget(self.continuity_label)
-        view.addWidget(self.continuity_bar)
+        timeline_box.addWidget(self.position)
+        timeline_box.addWidget(self.timeline)
+        timeline_box.addWidget(self.continuity_bar)
+        timeline_box.addWidget(self.continuity_label)
         self.cache_timeline_label=QLabel()
+        set_role(self.cache_timeline_label,'hint')
         self.cache_timeline_label.setVisible(render_options is not None)
         self.cache_timeline_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.cache_timeline_help=tr('Seek slider: green = estimated AI cache reuse; red = new AI inference; yellow = unknown; gray = no AI mask or outside the requested period. Estimates end at the current cursor. Green frames still need compositing and encoding from the period start to preserve temporal history. Actual payload validation can change reuse.')
         self.cache_timeline_label.setToolTip(self.cache_timeline_help)
         self.timeline.setToolTip(self.timeline.toolTip()+'\n\n'+self.cache_timeline_help)
-        view.addWidget(self.cache_timeline_label)
-        view.addWidget(self.timeline)
-        bar = QHBoxLayout()
-        for widget in (prev, self.play, nxt, self.frame_box, self.position, self.preview_view,self.overlay):
-            bar.addWidget(widget,1 if widget is self.position else 0)
-        view.addLayout(bar)
-        tools = QHBoxLayout()
-        tools.addWidget(self.tool)
-        tools.addWidget(add)
-        tools.addWidget(QLabel(tr("Brush diameter")))
-        tools.addWidget(self.brush_size)
-        tools.addWidget(self.undo_button)
-        tools.addWidget(self.redo_button)
+        timeline_box.addWidget(self.cache_timeline_label)
+        view.addWidget(timeline_bar)
+
+        # Tool rail: one button per tool, mirroring the tool combo (which stays the single source of truth).
+        rail=bar('bar'); rail_box=QVBoxLayout(rail)
+        rail_box.setContentsMargins(8,10,8,10); rail_box.setSpacing(4)
+        self.tool_buttons=QButtonGroup(self); self.tool_buttons.setExclusive(True)
+        for index,kind in enumerate(self.tool.itemData(i) for i in range(self.tool.count())):
+            button=QToolButton(); button.setObjectName('tool'); button.setCheckable(True)
+            button.setIcon(icon(kind,22)); button.setIconSize(button.iconSize().expandedTo(QSize(22,22)))
+            button.setToolTip(self.tool.itemText(index)); button.setAccessibleName(self.tool.itemText(index))
+            button.clicked.connect(lambda _=False,i=index:self.tool.setCurrentIndex(i))
+            self.tool_buttons.addButton(button,index); rail_box.addWidget(button)
+        self.tool.currentIndexChanged.connect(self._sync_tool_rail)
+        rail_box.addSpacing(6)
+        add.setText(''); add.setIcon(icon('add',22)); add.setObjectName('ghost')
+        add.setToolTip(tr("Add region")); add.setAccessibleName(tr("Add region"))
+        add.setFixedSize(38,38)
+        rail_box.addWidget(add)
+        rail_box.addStretch()
         self.editor_help=QToolButton()
         self.editor_help.setText("?")
+        self.editor_help.setObjectName('tool')
         self.editor_help.setAccessibleName(tr("Editor help"))
         keyboard_help=tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
         self.editor_help.setToolTip(keyboard_help)
-        self.editor_help.clicked.connect(lambda:QToolTip.showText(self.editor_help.mapToGlobal(self.editor_help.rect().bottomLeft()),self.editor_help.toolTip(),self.editor_help))
-        tools.addWidget(self.editor_help)
-        view.addLayout(tools)
-        carry_tools=QHBoxLayout()
-        carry_tools.addWidget(QLabel(tr("Carry mode")))
-        carry_tools.addWidget(self.carry_mode)
-        carry_tools.addStretch()
-        self.zoom_reset=QPushButton()
-        self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
-        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels."))
+        self.editor_help.clicked.connect(self._show_shortcuts)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
-        self.zoom_reset.clicked.connect(self.canvas.reset_view)
-        self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
         _help_on(self.zoom_reset.toolTip(),self.editor_help)
-        carry_tools.addWidget(self.zoom_reset)
-        carry_tools.addWidget(self.backward_button)
-        carry_tools.addWidget(self.forward_button)
-        view.addLayout(carry_tools)
+        rail_box.addWidget(self.editor_help)
+        self.tool.hide()
+        self._sync_tool_rail()
+
         preview_widget=QWidget()
         preview_widget.setLayout(view)
-        sidebar_widget = QWidget()
+        sidebar_widget = bar('panel')
         sidebar_widget.setLayout(sidebar)
-        sidebar_widget.setMinimumWidth(280)
+        sidebar_widget.setMinimumWidth(340)
         self.editor_splitter=QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.setChildrenCollapsible(False)
-        self.editor_splitter.setHandleWidth(7)
+        self.editor_splitter.setHandleWidth(1)
         self.editor_splitter.addWidget(preview_widget)
         self.editor_splitter.addWidget(sidebar_widget)
         self.editor_splitter.setStretchFactor(0,1)
         self.editor_splitter.setStretchFactor(1,0)
-        self.editor_splitter.setSizes([800,310])
+        self.editor_splitter.setSizes([1000,400])
         self.editor_splitter.handle(1).setToolTip(tr("Drag to resize the preview and side controls."))
         body=QHBoxLayout()
-        body.setContentsMargins(0,0,0,0)
-        body.addWidget(self.editor_splitter)
+        body.setContentsMargins(0,0,0,0); body.setSpacing(0)
+        body.addWidget(rail)
+        body.addWidget(divider(vertical=True))
+        body.addWidget(self.editor_splitter,1)
+
+        # Header: video, workflow steps, save state and Save / Cancel.
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName('primary')
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr('Save and close'))
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setObjectName('ghost')
+        header=bar('bar'); head=QHBoxLayout(header)
+        head.setContentsMargins(14,8,14,8); head.setSpacing(10)
+        title=ui_label(self.src.name,'heading')
+        title.setToolTip(str(self.src))
+        head.addWidget(title)
+        from kukkiri.ui_widgets import first_sentence
+        span=ui_label(first_sentence(self.review_period_help).rstrip('.。'),'muted')
+        span.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        head.addWidget(span,1)
+        self.steps=QButtonGroup(self); self.steps.setExclusive(True)
+        self.step_buttons={}
+        for number,(key,text) in enumerate((('detect','Detect'),('edit','Review and edit'),('render','Preview render')),1):
+            button=QPushButton(f"{number}  {tr(text)}"); button.setObjectName('step'); button.setCheckable(True)
+            button.clicked.connect(lambda _=False,k=key:self._show_step(k))
+            self.steps.addButton(button); head.addWidget(button); self.step_buttons[key]=button
+        head.addStretch(1)
+        self.dirty_label=ui_label('', 'warning')
+        head.addWidget(self.dirty_label)
+        head.addWidget(self.buttons)
+
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0); layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addWidget(divider())
         self.editor_body = QWidget()
         self.editor_body.setLayout(body)
         layout.addWidget(self.editor_body, 1)
-        layout.addWidget(self.status)
         from kukkiri.resource_monitor import Meters
         self.meters=Meters(self.gpu)
         self.meter_label=QLabel(self.meters.text())
-        self.meter_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        set_role(self.meter_label,'mono')
+        self.meter_label.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed)
         self.meter_label.setToolTip(tr('System-wide GPU load, VRAM used/total, CPU load and RAM used/total. Other applications are included. Updates every two seconds.'))
         self.meter_timer=QTimer(self); self.meter_timer.setInterval(2000)
         self.meter_timer.timeout.connect(lambda:self.meter_label.setText(self.meters.text()))
         self.meter_timer.start()
-        footer=QHBoxLayout(); footer.addWidget(self.meter_label,1); footer.addWidget(self.buttons)
-        layout.addLayout(footer)
+        set_role(self.status,'muted')
+        footer_bar=bar('bar'); footer=QHBoxLayout(footer_bar)
+        footer.setContentsMargins(14,6,14,6)
+        footer.addWidget(self.status,1); footer.addWidget(self.meter_label)
+        self.meter_label.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(divider())
+        layout.addWidget(footer_bar)
+        self._show_step('edit' if self.project.get('regions') else 'detect')
+        self._update_dirty_label()
         self._list()
         self._seek(self.first_frame)
         self._load_preview_runs()
@@ -1860,7 +1980,75 @@ class MaskReviewDialog(QDialog):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
 
     def _show_task(self,key):
-        if hasattr(self,'task_tabs'): self.task_tabs.setCurrentIndex(self.task_pages[key])
+        if not hasattr(self,'task_tabs'): return
+        self.task_tabs.setCurrentIndex(self.task_pages[key])
+        step='detect' if key in ('detect','project') else 'render' if key=='render' else 'edit'
+        if step=='edit': self._last_edit_page=key
+        if hasattr(self,'step_buttons'): self.step_buttons[step].setChecked(True)
+        if hasattr(self,'edit_nav'):
+            self.edit_nav.setVisible(step=='edit')
+            if key in self.edit_nav_buttons: self.edit_nav_buttons[key].setChecked(True)
+
+    def _show_step(self,step):
+        self._show_task({'detect':'detect','render':'render'}.get(step,getattr(self,'_last_edit_page','objects')))
+
+    def _sync_tool_rail(self,*_):
+        if not hasattr(self,'tool_buttons'): return
+        button=self.tool_buttons.button(self.tool.currentIndex())
+        if button is not None: button.setChecked(True)
+        self.tool_hint.setText(self.tool.currentText())
+        painting=self.tool.currentData() in ('paint','erase')
+        self.brush_label.setEnabled(painting)
+
+    @property
+    def dirty(self):
+        return self.__dict__.get('_dirty_state',False)
+
+    @dirty.setter
+    def dirty(self,value):
+        self.__dict__['_dirty_state']=value
+        self._update_dirty_label()
+
+    def _update_dirty_label(self):
+        if not hasattr(self,'dirty_label'): return
+        dirty=self.dirty
+        self.dirty_label.setText(tr('Unsaved changes') if dirty else '')
+        cancel=self.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        cancel.setText(tr('Cancel') if dirty else tr('Close'))
+
+    def _confirm(self,text):
+        return QMessageBox.question(self,tr("Review and edit masks"),text)==QMessageBox.StandardButton.Yes
+
+    def _confirm_delete_region(self):
+        region=self._region()
+        if region is None: return
+        oid=region.get("object_id")
+        count=sum(1 for r in self.project["regions"] if oid and r.get("object_id")==oid)
+        if count>1 and not self._confirm(tr("Delete this object and all {count} of its regions? Undo is available.",count=count)):
+            return
+        self._delete_region()
+
+    def _show_shortcuts(self):
+        rows=((tr('Frames'),None),('A / ←',tr('Previous frame')),('D / →',tr('Next frame')),('Space',tr('Play / pause')),
+              (tr('Tools'),None),('S',tr('Select / edit vertices')),('M',tr('Move mask')),('T',tr('Move / resize mask')),
+              ('R',tr('Draw rectangle')),('B',tr('Paint mask')),('E',tr('Erase mask')),('C / V  ·  [ / ]',tr('Smaller / larger brush')),
+              ('Ctrl+Wheel',tr('Brush diameter')),
+              (tr('Editing'),None),('K',tr('Add or update a motion key')),('F',tr('Carry forward')),('Shift+F',tr('Carry back')),
+              ('Delete',tr('Delete the selected keyframe or region')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
+              ('Esc',tr('Cancel the current drag')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
+              (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
+              ('Alt+'+tr('Right-drag'),tr('Erase temporarily')))
+        dialog=QDialog(self); dialog.setWindowTitle(tr('Keyboard shortcuts'))
+        grid=QGridLayout(dialog); grid.setContentsMargins(20,16,20,16); grid.setHorizontalSpacing(24); grid.setVerticalSpacing(5)
+        from kukkiri.ui_theme import set_role
+        for row,(key,text) in enumerate(rows):
+            if text is None:
+                heading=set_role(QLabel(key),'eyebrow'); heading.setContentsMargins(0,10 if row else 0,0,2)
+                grid.addWidget(heading,row,0,1,2); continue
+            grid.addWidget(set_role(QLabel(key),'mono'),row,0); grid.addWidget(QLabel(text),row,1)
+        close=QDialogButtonBox(QDialogButtonBox.StandardButton.Close); close.rejected.connect(dialog.reject)
+        grid.addWidget(close,len(rows),0,1,2)
+        dialog.exec()
 
     def _preview_padding(self,value):
         self.canvas.mask_padding=value
@@ -2120,7 +2308,7 @@ class MaskReviewDialog(QDialog):
             action=menu.addAction(tr("Rename object"))
             action.triggered.connect(self._rename_from_menu)
         action=menu.addAction(tr("Delete object / region (Delete)"))
-        action.triggered.connect(self._delete_region)
+        action.triggered.connect(self._confirm_delete_region)
         menu.exec(position)
         menu.deleteLater()
 

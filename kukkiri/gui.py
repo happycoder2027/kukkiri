@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPalette
 from kukkiri.cli import LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
@@ -20,6 +20,12 @@ from kukkiri.mux import partial_path
 from kukkiri.split import BUSY_EXIT, job_dir
 from kukkiri.weights import MODELS as ALL_MODELS
 from kukkiri.weights import default_dir, download_size, is_ltx, missing, version_of
+from kukkiri.ui_theme import color as ui_color
+from kukkiri.ui_theme import set_role as ui_set_role
+from kukkiri.ui_widgets import SettingsDialog
+from kukkiri.ui_widgets import bar as ui_bar
+from kukkiri.ui_widgets import divider as ui_divider
+from kukkiri.ui_widgets import label as ui_label
 
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -37,6 +43,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -89,64 +96,11 @@ def _cache_usage(usage, label):
     return tr(label, size=_cache_size(usage.size), count=usage.count)
 
 
-THEMES = {
-    "light": dict(bg="#f6eedd", card="#fbf6ea", text="#221d1a", muted="#6b6056", rule="#e2d5bc", accent="#d8394f", code="#ede2ca"),
-    "dark": dict(bg="#17130f", card="#1d1813", text="#f1e9e2", muted="#a59a91", rule="#2e2721", accent="#f4606f", code="#231d18"),
-}
-_QSS = """
-QWidget {{ background: {bg}; color: {text}; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 10pt; }}
-QLineEdit, QPlainTextEdit, QTableWidget {{ background: {card}; border: 1px solid {rule}; border-radius: 6px;
-    selection-background-color: {accent}; selection-color: #ffffff; }}
-QLineEdit {{ padding: 5px 8px; }}
-QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {muted}; }}
-QPlainTextEdit {{ padding: 4px; font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 9pt; }}
-QPushButton {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; padding: 6px 16px; font-weight: 600; }}
-QPushButton:hover {{ border-color: {muted}; }}
-QPushButton:pressed {{ background: {code}; }}
-QPushButton:disabled {{ color: {muted}; }}
-QPushButton#primary {{ background: {accent}; border-color: {accent}; color: #ffffff; }}
-QPushButton#primary:hover {{ border-color: {text}; }}
-QPushButton#primary:disabled {{ background: {rule}; border-color: {rule}; color: {muted}; }}
-QPushButton:flat {{ background: transparent; border: none; color: {muted}; }}
-QPushButton:flat:checked {{ color: {accent}; }}
-QTableWidget {{ gridline-color: {rule}; }}
-QTableWidget::item {{ padding: 4px; }}
-QTableWidget::item:selected {{ background: {code}; color: {text}; }}
-QHeaderView::section {{ background: {code}; color: {muted}; border: none; border-bottom: 1px solid {rule};
-    border-right: 1px solid {rule}; padding: 6px; font-weight: 600; }}
-QTableCornerButton::section {{ background: {code}; border: none; }}
-QProgressBar {{ background: {code}; border: none; border-radius: 5px; margin: 8px 8px; }}
-QProgressBar::chunk {{ background: {accent}; border-radius: 5px; }}
-QComboBox {{ background: {card}; border: 1px solid {rule}; border-radius: 6px; padding: 4px 8px; }}
-QComboBox:focus {{ border-color: {muted}; }}
-QComboBox QAbstractItemView {{ background: {card}; selection-background-color: {code}; selection-color: {text}; }}
-QCheckBox {{ spacing: 6px; }}
-QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {muted}; border-radius: 3px; background: {card}; }}
-QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
-QToolButton {{ background: transparent; border: none; padding: 2px; }}
-QToolButton:hover {{ color: {accent}; }}
-QToolButton:disabled {{ color: {rule}; }}
-QStatusBar {{ color: {muted}; }}
-QStatusBar::item {{ border: none; }}
-QMessageBox, QDialog {{ background: {bg}; }}
-"""
+def apply_theme(app: QApplication, mode: str | None = None) -> str:
+    """Style the application; see kukkiri.ui_theme."""
+    from kukkiri.ui_theme import apply_theme as apply
 
-
-def apply_theme(app: QApplication) -> None:
-    from kukkiri.ui_controls import install_wheel_guard
-    install_wheel_guard(app)
-    dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    t = THEMES["dark" if dark else "light"]
-    app.setStyle("Fusion")
-    pal = app.palette()
-    for role, key in ((QPalette.ColorRole.Window, "bg"), (QPalette.ColorRole.Base, "card"), (QPalette.ColorRole.Text, "text"),
-                      (QPalette.ColorRole.WindowText, "text"), (QPalette.ColorRole.Button, "card"),
-                      (QPalette.ColorRole.ButtonText, "text"), (QPalette.ColorRole.Highlight, "accent"),
-                      (QPalette.ColorRole.PlaceholderText, "muted"), (QPalette.ColorRole.AlternateBase, "code")):
-        pal.setColor(role, QColor(t[key]))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    app.setPalette(pal)
-    app.setStyleSheet(_QSS.format(**t))
+    return apply(app, mode)
 
 
 @dataclass
@@ -251,7 +205,7 @@ class SupportDialog(QDialog):
 
 class CheckDialog(QDialog):
 
-    MARKS = {"ok": ("✓", "#3a9a5b"), "info": ("•", None), "warn": ("!", "#d08a1c"), "fail": ("✗", "#d8394f")}
+    MARKS = {"ok": ("✓", "success_text"), "info": ("•", None), "warn": ("!", "warning_text"), "fail": ("✗", "danger_text")}
 
     def __init__(self, parent, args: list[str]) -> None:
         super().__init__(parent)
@@ -303,7 +257,7 @@ class CheckDialog(QDialog):
             mark, color = self.MARKS.get(r["status"], ("•", None))
             m = QLabel(mark)
             if color:
-                m.setStyleSheet(f"color: {color}; font-weight: 700;")
+                m.setStyleSheet(f"color: {ui_color(color).name()}; font-weight: 700;")
             name = QLabel(tr(r["item"], **r.get("item_args", {})))
             name.setStyleSheet("font-weight: 600;")
             detail = QLabel(tr(r["detail"], **r.get("args", {})))
@@ -422,12 +376,11 @@ class MainWindow(QMainWindow):
         from kukkiri import __version__
 
         self.setWindowTitle(f"kukkiri {__version__}")
-        if not QApplication.instance().property("kukkiri_theme"):
-            apply_theme(QApplication.instance())
-            QApplication.instance().setProperty("kukkiri_theme", True)
-        self.resize(1040, 640)
-        self.setAcceptDrops(True)
         self.settings = QSettings("kukkiri", "kukkiri")
+        if not QApplication.instance().property("kukkiri_theme"):
+            apply_theme(QApplication.instance(), self.settings.value("theme", "dark") or "dark")
+        self.resize(1280, 780)
+        self.setAcceptDrops(True)
         set_language(self.settings.value("language", "") or system_language(QLocale.system().name()))
         self.jobs: list[Job] = []
         self.proc: QProcess | None = None
@@ -445,17 +398,18 @@ class MainWindow(QMainWindow):
         self.language.setCurrentIndex(self.language.findData(self.settings.value("language", "")
                                                              or system_language(QLocale.system().name())))
         self.language.currentIndexChanged.connect(self._language_changed)
-        self.check_btn = QPushButton()
-        self.check_btn.setFlat(True)
-        self.check_btn.clicked.connect(self._system_check)
-        self.support_btn = QPushButton()
-        self.support_btn.setFlat(True)
-        self.support_btn.clicked.connect(lambda: SupportDialog(self).exec())
-        top = QHBoxLayout()
-        top.addStretch(1)
-        top.addWidget(self.support_btn)
-        top.addWidget(self.check_btn)
-        top.addWidget(self.language)
+        self.theme = QComboBox()
+        for key, value in (("Dark", "dark"), ("Light", "light"), ("Follow system", "system")):
+            self.theme.addItem(tr(key), value)
+            self._t(lambda text, i=self.theme.count() - 1: self.theme.setItemText(i, text), key)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(self.settings.value("theme", "dark") or "dark")))
+        self.theme.currentIndexChanged.connect(self._theme_changed)
+        self._t(self.theme.setToolTip, "Colours of every kukkiri window. Applies immediately.")
+        self._t(self.language.setToolTip, "Language of every kukkiri window. Applies immediately.")
+        self.check_action = QAction(self)
+        self.check_action.triggered.connect(self._system_check)
+        self.support_action = QAction(self)
+        self.support_action.triggered.connect(lambda: SupportDialog(self).exec())
 
         self.model = QComboBox()
         for m in MODELS:
@@ -500,11 +454,6 @@ class MainWindow(QMainWindow):
             self.settings.setValue("custom_confidence", "true" if on else "false"),
             self.confidence.setEnabled(on), self.sensitivity.setEnabled(not on)))
         self.confidence.valueChanged.connect(lambda value: self.settings.setValue("confidence", value))
-        confidence_row = QWidget()
-        confidence_layout = QHBoxLayout(confidence_row)
-        confidence_layout.setContentsMargins(0, 0, 0, 0)
-        confidence_layout.addWidget(self.custom_confidence)
-        confidence_layout.addWidget(self.confidence)
         self.gap, self.min_track_length, self.mask_padding = QSpinBox(), QSpinBox(), QSpinBox()
         for box, key, low, high, default in ((self.gap, "gap", 0, 120, 6),
                                             (self.min_track_length, "min_track_length", 1, 30, 2),
@@ -553,9 +502,6 @@ class MainWindow(QMainWindow):
         self._cache_poll = QTimer(self)
         self._cache_poll.setInterval(60)
         self._cache_poll.timeout.connect(self._poll_cache_overview)
-        cache_row=QWidget()
-        cache_layout=QHBoxLayout(cache_row); cache_layout.setContentsMargins(0,0,0,0)
-        cache_layout.addWidget(self.cache_overview,1); cache_layout.addWidget(self.clear_render_cache)
         self.checkpoint=QCheckBox()
         self._t(self.checkpoint.setText,"Save recovery checkpoints")
         self.checkpoint.setChecked(self.settings.value("checkpoint","true")=="true")
@@ -633,66 +579,33 @@ class MainWindow(QMainWindow):
         self._t(self.gpu_memory.setToolTip, "The most graphics memory kukkiri aims to use. Lower it to leave room for games or other apps. kiyo-ltx needs at least 8 GB and gets slower with less.")
         self._t(self.ram_limit.setToolTip, "The most system memory kukkiri aims to use. Lower it if your PC slows down while restoring. Below 32 GB, kiyo-ltx gets slower.")
         self._t(self.gpu_time.setToolTip, "How much of the graphics card's time kukkiri takes. At 50%, it pauses as long as it works, so games and other apps stay smooth. Restoring takes longer.")
-        self.resource_heading = QLabel()
-        self.resource_heading.setStyleSheet("font-weight: bold; margin-top: 6px")
-        self._t(self.resource_heading.setText, "Resource use")
-        info = QLabel()
-        info.setPixmap(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(14, 14))
-        info.setStyleSheet("margin-top: 6px")
-        resource_row = QWidget()
-        row = QHBoxLayout(resource_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
-        row.addWidget(self.resource_heading)
-        row.addWidget(info)
-        row.addStretch()
-        for widget in (self.resource_heading, info):
-            self._t(widget.setToolTip, "Still being tested. If kukkiri runs out of memory, set these back to their defaults.")
-        form = QFormLayout()
-        whole_row = QWidget()
-        whole_layout = QVBoxLayout(whole_row)
-        whole_layout.setContentsMargins(0, 0, 0, 0)
-        whole_layout.addWidget(self.full_frame)
-        whole_layout.addWidget(self.mode_note)
-        for key, field in (("Model", self.model), ("Weights folder", self._with_browse(self.weights, "weights")),
-                           ("", whole_row), ("", self.compile_ltx),
-                           ("Output folder", self._with_browse(self.outdir, "outdir")),
-                           ("Detection sensitivity", self.sensitivity), *([] if MAC else [("VR video", self.vr)]),
-                           ("Mosaic detector",self.detector_controls),
-                           ("", confidence_row),
-                           ("Fill detection gaps (frames)", self.gap),
-                           ("Minimum track length (frames)", self.min_track_length),
-                           ("Extra mask expansion (pixels)", self.mask_padding),
-                           ('',self.small_object_boost),
-                           ("Temporal smoothing", self.temporal_smoothing),
-                           ("",self.render_cache), ("Render cache budget",self.render_cache_gb), ("On disk",cache_row),
-                           ("",self.checkpoint),("Recovery interval",self.checkpoint_seconds),
-                           ("Video format", self.codec), ("Output quality", self.quality), *([("GPU", self.gpu)] if len(self.gpus) > 1 else []),
-                           ("", self.max_1080p),
-                           ("", self.skip_check),
-                           ("", self.keep_fps),
-                           ("", resource_row),
-                           *([] if MAC else [("GPU memory", self.gpu_memory)]), ("RAM", self.ram_limit),
-                           *([] if MAC else [("GPU time", self.gpu_time)])):
-            label = QLabel()
-            if key:
-                self._t(label.setText, key)
-            form.addRow(label, field)
-            form.setRowVisible(form.rowCount() - 1, False)
 
         self.table = QTableWidget(0, len(COLS))
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(_TRIM, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(_TRIM, 34)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(_TRIM, QHeaderView.ResizeMode.Fixed)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setHighlightSections(False)
+        self.table.setColumnWidth(_TRIM, 40)
+        for column, width in ((_SECTION, 130), (_STATUS, 170), (_PROGRESS, 150), (_SPEED, 90), (_ETA, 90)):
+            self.table.setColumnWidth(column, width)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.setShowGrid(False)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.cellDoubleClicked.connect(self._open_output)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
 
         self.add_btn = QPushButton()
+        self.add_btn.setObjectName("primary")
         self.add_btn.clicked.connect(self._pick_files)
         self.folder_btn = QPushButton()
         self.folder_btn.clicked.connect(self._pick_folder)
         self.remove_btn = QPushButton()
+        self.remove_btn.setObjectName("danger")
         self.remove_btn.clicked.connect(self._remove_selected)
         self.review_btn = QPushButton()
         self.review_btn.clicked.connect(self._review_masks)
@@ -706,20 +619,16 @@ class MainWindow(QMainWindow):
         self.cache_report_btn.setEnabled(False)
         self.cache_report_btn.clicked.connect(self._check_cache_reuse)
         self.table.itemSelectionChanged.connect(self._update_requeue)
-        top.insertWidget(0, self.requeue_btn)
-        top.insertWidget(1, self.clear_cut_btn)
-        top.insertWidget(2,self.cache_report_btn)
         self.up_btn, self.down_btn = QToolButton(), QToolButton()
         self.up_btn.setText("▲")
         self.down_btn.setText("▼")
+        for b in (self.up_btn, self.down_btn):
+            b.setObjectName("outlined")
         self.up_btn.clicked.connect(lambda: self._move_selected(-1))
         self.down_btn.clicked.connect(lambda: self._move_selected(1))
         self.advanced_btn = QPushButton()
-        self.advanced_btn.setFlat(True)
+        self.advanced_btn.setObjectName("ghost")
         self.advanced_btn.setCheckable(True)
-        self.advanced_btn.toggled.connect(lambda on: [form.setRowVisible(row, on) for row in range(form.rowCount())])
-        self.advanced_btn.toggled.connect(self._refresh_cache_overview)
-        self.advanced_btn.setChecked(bool(self.outdir.text()))
         self.previews = QCheckBox()
         self.previews.setChecked(self.settings.value("previews", "false") == "true")
         self.previews.toggled.connect(lambda on: self.settings.setValue("previews", "true" if on else "false"))
@@ -727,6 +636,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setObjectName("primary")
         self.run_btn.clicked.connect(self._start_queue)
         self.cancel_btn = QPushButton()
+        self.cancel_btn.setObjectName("danger")
         self.cancel_btn.clicked.connect(self._cancel)
         self.cancel_btn.setEnabled(False)
         self.pause_btn = QPushButton()
@@ -736,12 +646,6 @@ class MainWindow(QMainWindow):
         self.watch_btn = QPushButton()
         self.watch_btn.clicked.connect(lambda: self._watch(self.current))
         self.watch_btn.setEnabled(False)
-        buttons = QHBoxLayout()
-        for b in (self.add_btn, self.folder_btn, self.remove_btn, self.review_btn, self.up_btn, self.down_btn, self.advanced_btn):
-            buttons.addWidget(b)
-        buttons.addStretch(1)
-        for b in (self.previews, self.watch_btn, self.run_btn, self.pause_btn, self.cancel_btn):
-            buttons.addWidget(b)
         self._watch_index = None
         self._watched: set = set()
         self._leftovers: list[Path] = []
@@ -750,21 +654,21 @@ class MainWindow(QMainWindow):
         self._watch_timer.start(1000)
 
         self.log = QPlainTextEdit()
+        self.log.setObjectName("log")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(2000)
-        self.log.setFixedHeight(130)
+        self.log.setFixedHeight(170)
+        self.log.setVisible(False)
         self._full_log: list[str] = []
         self._log_stage, self._log_tick = None, 0.0
-        log_label = QLabel()
-        self.save_log_btn = QPushButton()
-        self.save_log_btn.setFlat(True)
-        self.save_log_btn.clicked.connect(self._save_log)
-        log_row = QHBoxLayout()
-        log_row.addWidget(log_label)
-        log_row.addStretch(1)
-        log_row.addWidget(self.save_log_btn)
+        self.log_btn = QPushButton()
+        self.log_btn.setObjectName("ghost")
+        self.log_btn.setCheckable(True)
+        self.log_btn.toggled.connect(self._show_log)
+        self.save_log_action = QAction(self)
+        self.save_log_action.triggered.connect(self._save_log)
 
-        for setter, key in ((self.check_btn.setText, "System check"), (self.add_btn.setText, "Add videos"),
+        for setter, key in ((self.check_action.setText, "System check…"), (self.add_btn.setText, "Add videos"),
                             (self.folder_btn.setText, "Add folder"), (self.remove_btn.setText, "Remove"),
                             (self.review_btn.setText, "Review masks"),
                             (self.requeue_btn.setText, "Queue again"),
@@ -773,46 +677,328 @@ class MainWindow(QMainWindow):
                             (self.cache_report_btn.setToolTip,"Estimate AI clip reuse for the selected reviewed video using saved masks and cache records. No video decoding or GPU inference."),
                             (self.clear_cut_btn.setToolTip, "Clear selected videos' cut ranges and their saved defaults. They return to Waiting for full-length export. Reviewed masks and previous outputs are kept. Available when the queue is idle."),
                             (self.requeue_btn.setToolTip, "When idle, put selected finished videos back in Waiting. Keep their cut ranges and reviewed masks, then press Start to use the current settings. Previous output files are kept."),
+                            (self.review_btn.setToolTip, "Check, correct and preview the masks of the selected video before restoring it."),
+                            (self.remove_btn.setToolTip, "Remove the selected videos from the queue. Files on disk are kept."),
                             (self.up_btn.setToolTip, "Move up"), (self.down_btn.setToolTip, "Move down"),
-                            (self.advanced_btn.setText, "Advanced"),
+                            (self.advanced_btn.setText, "Settings"),
                             (self.previews.setText, "Before/after previews"),
                             (self.run_btn.setText, "Start"), (self.cancel_btn.setText, "Stop"),
                             (lambda t: self.pause_btn.setText(tr("Resume") if self.pause_btn.isChecked() else t), "Pause"),
                             (self.pause_btn.setToolTip, "Pause the restore to use the PC for something else. Resume carries on where it stopped."),
                             (self.watch_btn.setText, "Watch"),
                             (self.watch_btn.setToolTip, "Play the video being restored while it is restored, in VLC"),
-                            (log_label.setText, "Log"), (self.outdir.setPlaceholderText, "next to each input"),
-                            (self.save_log_btn.setText, "Save log"),
-                            (self.support_btn.setText, "Support"),
+                            (self.log_btn.setText, "Log"), (self.outdir.setPlaceholderText, "next to each input"),
+                            (self.save_log_action.setText, "Save log…"),
+                            (self.support_action.setText, "Support…"),
                             (self.previews.setToolTip, "Also write up to 3 short side-by-side clips (with a kukkiri "
                              "watermark) of the most restored moments, next to each restored video")):
             self._t(setter, key)
 
+        def text(key: str, role: str | None = None, wrap: bool = False) -> QLabel:
+            widget = ui_label(role=role, wrap=wrap)
+            self._t(widget.setText, key)
+            return widget
+
+        # Top bar: brand, live meters, limits, settings and help.
+        top = ui_bar("bar")
+        top_row = QHBoxLayout(top)
+        top_row.setContentsMargins(16, 8, 12, 8)
+        top_row.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(Path(__file__).with_name("icon.png"))).pixmap(22, 22))
+        top_row.addWidget(logo)
+        top_row.addWidget(ui_label("kukkiri", role="brand"))
+        top_row.addStretch(1)
+        self.meters = Meters(max(0, self._gpu()))
+        self.meter_label = ui_label(role="mono")
+        self._t(self.meter_label.setToolTip, "System-wide GPU load, VRAM used/total, CPU load and RAM used/total. Other applications are included. Updates every two seconds.")
+        self.limits_label = ui_label(role="warning")
+        top_row.addWidget(self.limits_label)
+        top_row.addWidget(self.meter_label)
+        top_row.addSpacing(6)
+        top_row.addWidget(self.advanced_btn)
+        self.help_btn = QToolButton()
+        self.help_btn.setObjectName("outlined")
+        self.help_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        help_menu = QMenu(self.help_btn)
+        for action in (self.check_action, self.support_action, self.save_log_action):
+            help_menu.addAction(action)
+        self.help_btn.setMenu(help_menu)
+        self._t(self.help_btn.setText, "Help")
+        top_row.addWidget(self.help_btn)
+
+        # Queue: header, selection actions, table.
+        queue = QWidget()
+        queue_column = QVBoxLayout(queue)
+        queue_column.setContentsMargins(20, 18, 16, 14)
+        queue_column.setSpacing(10)
+        heading = QHBoxLayout()
+        heading.setSpacing(8)
+        heading.addWidget(text("Queue", "title"))
+        self.queue_count = ui_label(role="muted")
+        heading.addWidget(self.queue_count)
+        heading.addStretch(1)
+        heading.addWidget(self.folder_btn)
+        heading.addWidget(self.add_btn)
+        queue_column.addLayout(heading)
+        selection = QHBoxLayout()
+        selection.setSpacing(6)
+        for b in (self.review_btn, self.requeue_btn, self.clear_cut_btn, self.cache_report_btn):
+            selection.addWidget(b)
+        selection.addStretch(1)
+        for b in (self.up_btn, self.down_btn, self.remove_btn):
+            selection.addWidget(b)
+        queue_column.addLayout(selection)
+        queue_column.addWidget(self.table, 1)
+        self.drop_hint = text("Drop videos or folders anywhere in this window. Right-click a video for more actions.", "hint")
+        self.drop_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        queue_column.addWidget(self.drop_hint)
+
+        # Inspector: the settings people change per batch.
+        inspector = ui_bar("panel")
+        inspector.setFixedWidth(330)
+        side = QVBoxLayout(inspector)
+        side.setContentsMargins(18, 18, 18, 18)
+        side.setSpacing(6)
+        side.addWidget(text("Restore settings", "eyebrow"))
+        side.addSpacing(6)
+
+        def field(key: str, widget) -> None:
+            side.addWidget(text(key, "hint"))
+            if isinstance(widget, QWidget):
+                side.addWidget(widget)
+            else:
+                side.addLayout(widget)
+            side.addSpacing(4)
+
+        side.addWidget(text("Model", "heading"))
+        side.addWidget(self.model)
+        self.model_note = ui_label(role="hint", wrap=True)
+        side.addWidget(self.model_note)
+        side.addSpacing(10)
+        side.addWidget(text("Detection", "heading"))
+        field("Detection sensitivity", self.sensitivity)
+        side.addSpacing(6)
+        side.addWidget(text("Output", "heading"))
+        field("Video format", self.codec)
+        field("Output quality", self.quality)
+        field("Output folder", self._with_browse(self.outdir, "outdir"))
+        side.addWidget(self.previews)
+        side.addStretch(1)
+        self.all_settings_btn = QPushButton()
+        self.all_settings_btn.setObjectName("link")
+        self._t(self.all_settings_btn.setText, "All settings (detector, cache, resources)…")
+        self.all_settings_btn.clicked.connect(lambda: self.advanced_btn.setChecked(True))
+        side.addWidget(self.all_settings_btn)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(queue, 1)
+        body.addWidget(ui_divider(vertical=True))
+        body.addWidget(inspector)
+
+        # Action bar: log toggle on the left, run controls on the right.
+        actions = ui_bar("bar")
+        action_row = QHBoxLayout(actions)
+        action_row.setContentsMargins(16, 10, 16, 10)
+        action_row.setSpacing(8)
+        action_row.addWidget(self.log_btn)
+        action_row.addStretch(1)
+        for b in (self.watch_btn, self.pause_btn, self.cancel_btn, self.run_btn):
+            action_row.addWidget(b)
+        self.run_btn.setMinimumWidth(110)
+
         root = QVBoxLayout()
-        root.addLayout(top)
-        root.addLayout(form)
-        root.addWidget(self.table, 1)
-        root.addLayout(buttons)
-        root.addLayout(log_row)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(top)
+        root.addWidget(ui_divider())
+        root.addLayout(body, 1)
+        root.addWidget(ui_divider())
         root.addWidget(self.log)
+        root.addWidget(actions)
         w = QWidget()
         w.setLayout(root)
         self.setCentralWidget(w)
 
-        self.meters = Meters(max(0, self._gpu()))
-        self.limits_label = QLabel()
-        self.limits_label.setStyleSheet("font-weight: bold")
-        self.statusBar().addPermanentWidget(self.limits_label)
+        self._build_settings_dialog(text)
+        self.advanced_btn.toggled.connect(self.settings_dialog.setVisible)
+        self.advanced_btn.toggled.connect(self._refresh_cache_overview)
+        self.settings_dialog.shown.connect(self._settings_shown)
+
         for box in (self.gpu_memory, self.ram_limit, self.gpu_time):
             box.currentIndexChanged.connect(lambda _i: self._update_limits_label())
-        self.meter_label = QLabel()
-        self.statusBar().addPermanentWidget(self.meter_label)
+        self.model.currentIndexChanged.connect(self._update_model_note)
         self._timer = QTimer(self)
         self._timer.timeout.connect(lambda: self.meter_label.setText(self.meters.text()))
         self._timer.start(2000)
+        self.meter_label.setText(self.meters.text())
         self._retranslate()
+        self._update_requeue()
         QTimer.singleShot(2000, self._check_update)
 
+
+    def _build_settings_dialog(self, text) -> None:
+        from kukkiri import __version__
+
+        dialog = self.settings_dialog = SettingsDialog(self)
+        self._t(dialog.setWindowTitle, "Settings")
+        self._t(dialog.close_btn.setText, "Close")
+
+        def page(key, nav, title, blurb):
+            button = QPushButton()
+            self._t(button.setText, nav)
+            return dialog.add_page(key, button, text(title), text(blurb))
+
+        def wrap(layout) -> QWidget:
+            holder = QWidget()
+            layout.setContentsMargins(0, 0, 0, 0)
+            holder.setLayout(layout)
+            return holder
+
+        general = page("general", "General", "General", "Language and appearance.")
+        general.add_row(text("Language"), self.language)
+        general.add_row(text("Theme"), self.theme)
+
+        restoration = page("restoration", "Restoration", "Restoration",
+                           "The restoration model and how it redraws each area.")
+        restoration.add_row(text("Weights folder"), wrap(self._with_browse(self.weights, "weights")),
+                            hint_from=self.weights)
+        restoration.add_row(text("Temporal smoothing"), self.temporal_smoothing)
+        restoration.add_row(self.small_object_boost)
+        restoration.add_row(self.full_frame)
+        restoration.add_widget(self.mode_note)
+        ui_set_role(self.mode_note, "warning")
+        restoration.add_row(self.compile_ltx)
+
+        detection = page("detection", "Detection", "Detection",
+                         "How mosaics are found and tracked. Changes apply to the next detection run, not to saved masks.")
+        detection.add_section(text("Mosaic detector"))
+        detection.add_widget(self.detector_controls)
+        detection.add_row(self.custom_confidence, self.confidence, hint_from=self.confidence)
+        detection.add_row(text("Fill detection gaps (frames)"), self.gap)
+        detection.add_row(text("Minimum track length (frames)"), self.min_track_length)
+        detection.add_row(text("Extra mask expansion (pixels)"), self.mask_padding)
+        detection.add_row(self.skip_check)
+
+        output = page("output", "Output", "Output", "Where and how restored videos are written.")
+        if not MAC:
+            output.add_row(text("VR video"), self.vr)
+        output.add_row(self.max_1080p)
+        output.add_row(self.keep_fps)
+
+        performance = page("performance", "Performance", "Performance",
+                           "Share the PC with other apps. Still being tested: if kukkiri runs out of memory, set these back to their defaults.")
+        if len(self.gpus) > 1:
+            performance.add_row(text("GPU"), self.gpu)
+        if not MAC:
+            performance.add_row(text("GPU memory"), self.gpu_memory)
+        performance.add_row(text("RAM"), self.ram_limit)
+        if not MAC:
+            performance.add_row(text("GPU time"), self.gpu_time)
+
+        cache = page("cache", "Cache and recovery", "Cache and recovery",
+                     "Reuse finished AI clips after mask edits and resume interrupted runs.")
+        cache.add_row(self.render_cache, self.render_cache_gb, hint_from=self.render_cache)
+        cache.add_row(self.checkpoint, self.checkpoint_seconds, hint_from=self.checkpoint)
+        cache.add_section(text("On disk"))
+        disk = QHBoxLayout()
+        disk.setSpacing(12)
+        self.cache_overview.setWordWrap(True)
+        disk.addWidget(self.cache_overview, 1)
+        disk.addWidget(self.clear_render_cache, 0, Qt.AlignmentFlag.AlignTop)
+        cache.add_widget(wrap(disk))
+
+        footer = ui_label(f"kukkiri {__version__}", role="hint")
+        dialog.add_nav_footer(footer)
+        check = QPushButton()
+        check.setObjectName("link")
+        self._t(check.setText, "System check…")
+        check.clicked.connect(self._system_check)
+        dialog.add_nav_footer(check)
+
+    def _settings_shown(self, shown: bool) -> None:
+        self.settings_dialog.refresh()
+        if self.advanced_btn.isChecked() != shown:
+            self.advanced_btn.blockSignals(True)
+            self.advanced_btn.setChecked(shown)
+            self.advanced_btn.blockSignals(False)
+
+    def open_settings(self, page: str | None = None) -> None:
+        if page:
+            self.settings_dialog.show_page(page)
+        self.advanced_btn.setChecked(True)
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
+
+    def _show_log(self, on: bool) -> None:
+        self.log.setVisible(on)
+        if self.log_btn.isChecked() != on:
+            self.log_btn.setChecked(on)
+        self._update_log_button()
+
+    def _update_log_button(self) -> None:
+        self.log_btn.setText(tr("Hide log") if self.log_btn.isChecked() else tr("Log"))
+
+    def _theme_changed(self) -> None:
+        mode = self.theme.currentData()
+        self.settings.setValue("theme", mode)
+        apply_theme(QApplication.instance(), mode)
+        for row in range(len(self.jobs)):
+            self._paint_status(row)
+
+    def _update_model_note(self) -> None:
+        if not hasattr(self, "model_note"):
+            return
+        ltx = is_ltx(self._version())
+        self.model_note.setText(tr("Clearest detail on larger mosaics; needs 8 GB and is slower.") if ltx
+                                else tr("Fastest; works on any supported GPU."))
+
+    def _update_queue_count(self) -> None:
+        if not hasattr(self, "queue_count"):
+            return
+        running = sum(1 for job in self.jobs if job.status not in ("Waiting", "Done", "Stopped")
+                      and not job.status.startswith(("Skipped", "Failed")))
+        count = tr("1 video") if len(self.jobs) == 1 else tr("{n} videos", n=len(self.jobs))
+        self.queue_count.setText(count + (" · " + tr("{n} running", n=running) if running else ""))
+        self.drop_hint.setVisible(not self.jobs)
+
+    def _paint_status(self, row: int) -> None:
+        item = self.table.item(row, _STATUS)
+        if item is None:
+            return
+        status = self.jobs[row].status
+        name = ("success_text" if status == "Done" else "danger_text" if status.startswith("Failed")
+                else "warning_text" if status.startswith(("Skipped", "Stopped", "Paused")) else
+                "muted" if status == "Waiting" else "text")
+        item.setForeground(ui_color(name))
+
+    def _row_menu(self, pos) -> None:
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        if row not in {i.row() for i in self.table.selectedIndexes()}:
+            self.table.selectRow(row)
+        job = self.jobs[row]
+        menu = QMenu(self)
+        single = len({i.row() for i in self.table.selectedIndexes()}) == 1
+        review = menu.addAction(tr("Review masks"), self._review_masks)
+        review.setEnabled(single)
+        section = menu.addAction(tr("Restore only part of this video"), lambda: self._edit_section(job))
+        section.setEnabled(single and job.status == "Waiting")
+        watch = menu.addAction(tr("Watch"), lambda: self._open_output(row, 0))
+        watch.setEnabled(self._watchable(row) is not None or job.status == "Done")
+        menu.addSeparator()
+        for button in (self.requeue_btn, self.clear_cut_btn, self.cache_report_btn):
+            action = menu.addAction(button.text(), button.click)
+            action.setEnabled(button.isEnabled())
+        menu.addSeparator()
+        menu.addAction(tr("Move up"), lambda: self._move_selected(-1))
+        menu.addAction(tr("Move down"), lambda: self._move_selected(1))
+        remove = menu.addAction(tr("Remove"), self._remove_selected)
+        remove.setEnabled(self.remove_btn.isEnabled())
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def _check_update(self) -> None:
         from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
@@ -1039,18 +1225,23 @@ class MainWindow(QMainWindow):
         on = [f"{tr(name)} {box.currentData()}{' GB' if unit == 'GB' else '%'}" for name, box, unit in boxes
               if box.currentData()]
         self.limits_label.setText(tr("Limits on") + ": " + ", ".join(on) if on else "")
-        self.limits_label.setToolTip(tr("Set under Advanced, Resource use") if on else "")
+        self.limits_label.setToolTip(tr("Set in Settings, Performance") if on else "")
         self.limits_label.setVisible(bool(on))
 
     def _retranslate(self) -> None:
         self._update_limits_label()
+        self._update_model_note()
+        self._update_queue_count()
+        self._update_log_button()
+        if hasattr(self, "settings_dialog"):
+            self.settings_dialog.refresh()
         self.detector_controls.retranslate()
         for setter, key in self._texts:
             setter(tr(key))
         self.table.setHorizontalHeaderLabels([tr(c) if c else "" for c in COLS])
         for i, m in enumerate(MODELS):
             if is_ltx(version_of(m)):
-                self.model.setItemText(i, f"{m} ({tr('best quality, needs an 8 GB GPU')})")
+                self.model.setItemText(i, m)
         for row, job in enumerate(self.jobs):
             self.table.item(row, _SECTION).setText(_section_text(job))
             self.table.item(row, _STATUS).setText(tr(job.status, **(job.status_args or {})))
@@ -1413,6 +1604,7 @@ class MainWindow(QMainWindow):
             self.table.insertRow(r)
             for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", ""]):
                 self.table.setItem(r, c, QTableWidgetItem(text))
+            self._paint_status(r)
             if job.mask_project:
                 self.table.item(r, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
                 self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
@@ -1421,6 +1613,7 @@ class MainWindow(QMainWindow):
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
             self.table.setCellWidget(r, _PROGRESS, bar)
+        self._update_queue_count()
         self._restore_cache_controls()
         self._refresh_cache_overview()
 
@@ -1660,6 +1853,10 @@ class MainWindow(QMainWindow):
         self._refresh_cache_overview()
         self.requeue_btn.setEnabled(self.proc is None and bool(self._requeue_rows()))
         rows={i.row() for i in self.table.selectedIndexes() if i.row()<len(self.jobs)}
+        self.review_btn.setEnabled(len(rows)==1)
+        self.remove_btn.setEnabled(bool(rows - ({self.current} if self.proc is not None else set())))
+        for b in (self.up_btn,self.down_btn): b.setEnabled(bool(rows))
+        self._update_queue_count()
         self.clear_cut_btn.setEnabled(self.proc is None and any(self.jobs[i].start or self.jobs[i].duration for i in rows))
 
     def _requeue_selected(self) -> None:
@@ -1678,6 +1875,7 @@ class MainWindow(QMainWindow):
             job = self.jobs[row]
             job.status, job.status_args = status, status_args or None
             self.table.item(row, _STATUS).setText(tr(status, **status_args))
+            self._paint_status(row)
             self.table.cellWidget(row, _TRIM).setEnabled(status == "Waiting")
         if pct is not None:
             self.table.cellWidget(row, _PROGRESS).setValue(int(pct * 10))
@@ -1859,6 +2057,7 @@ class MainWindow(QMainWindow):
             self._set(row, "Skipped: {reason}", 0, "", "", reason=tr(reason))
         else:
             self._set(row, "Failed (exit {code}), see log", None, "", "", code=code)
+            self._show_log(True)
             if code != BUSY_EXIT:
                 _remove_partial(job.output)
         self.proc = None
