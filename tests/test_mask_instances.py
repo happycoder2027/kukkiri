@@ -312,3 +312,22 @@ def test_partial_rescan_matches_saved_identities_when_initial_left_right_order_c
     assert next(r['object_name'] for _,d,r in own if d.mask[30,65])=='Cup'
     assert next(r['object_name'] for _,d,r in own if d.mask[30,15])=='Bill'
     assert len(objects.objects(result))==2
+
+
+@pytest.mark.parametrize('box_local',[False,True])
+def test_box_local_seed_distance_matches_the_full_frame_transform(box_local,monkeypatch):
+    from kukkiri.box_mask import BoxMask
+    rng=np.random.default_rng(7); shape=(270,480)
+    for _ in range(40):
+        y0,x0=int(rng.integers(0,200)),int(rng.integers(0,380))
+        y1,x1=int(rng.integers(y0+8,shape[0]+1)),int(rng.integers(x0+8,shape[1]+1))
+        window=np.s_[y0:y1,x0:x1]
+        seed=np.zeros(shape,bool)
+        cy,cx=int(rng.integers(y0,y1)),int(rng.integers(x0,x1))
+        seed[max(y0,cy-6):cy+6,max(x0,cx-9):min(x1,cx+9)]=True
+        value=BoxMask.from_dense(seed) if box_local else seed
+        monkeypatch.setenv('KUKKIRI_DETECT_FRAME_SEED_DISTANCE','1')
+        full=instances.SlotTracker._seed_distance(value,window)
+        monkeypatch.delenv('KUKKIRI_DETECT_FRAME_SEED_DISTANCE')
+        local=instances.SlotTracker._seed_distance(value,window)
+        assert local.shape==full.shape and np.allclose(local,full,rtol=1e-5,atol=1e-5)  # float32 rounding only
