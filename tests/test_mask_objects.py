@@ -303,3 +303,40 @@ def test_object_memory_cuda_matches_cpu_through_motion_and_hidden_gap():
     assert gpu.stats["object_gap_reuses"]>0
     gpu.clear()
     assert not gpu.history and gpu.history_bytes==0 and not gpu.object_boxes
+
+
+def sampled_object(project,name,first,stop,x_of,layer):
+    region=objects.create(project,name,first,stop)
+    region['object_layer']=layer
+    for f in range(first,stop):
+        m=np.zeros((64,96),bool); x=x_of(f); m[20:40,x:x+20]=True
+        region.setdefault('samples',{})[str(f)]={'box':[x/96,20/64,(x+20)/96,40/64],'mask':masks.pack_mask(m)}
+    return region
+
+
+def planning_view(result):
+    # What planning reads: owners and object poses, or the box of an unassigned region.
+    return [(key,owner['object_pose'],owner['id']) if owner else (key,det.box) for key,det,owner in result]
+
+
+def test_frame_boxes_match_frame_detections_and_remember_sample_boxes(project,monkeypatch):
+    front=sampled_object(project,'front',0,16,lambda f:4*f,2)  # Sweeps across the others.
+    sampled_object(project,'middle',0,16,lambda f:40,1)
+    sampled_object(project,'covered',0,16,lambda f:40,0)  # Fully behind "middle".
+    loose=masks.add_region(project,0,[[.3,.2],[.6,.2],[.6,.7],[.3,.7]],0,15)  # Unassigned.
+    paint_object(front,3,70)
+    front['hidden_ranges']=[[6,7]]
+    memo={}
+    for f in range(16):
+        expected=planning_view(objects.frame_detections(project,f,(64,96)))
+        assert planning_view(objects.frame_boxes(project,f,(64,96),memo=memo))==expected
+    unpacked=[]
+    original=masks.unpack_mask
+    monkeypatch.setattr(masks,'unpack_mask',lambda value:unpacked.append(1) or original(value))
+    for f in range(16):
+        assert planning_view(objects.frame_boxes(project,f,(64,96),memo=memo))==planning_view(objects.frame_detections(project,f,(64,96)))
+    loose['enabled']=False  # Unassigned regions meeting objects always compare pixels.
+    for f in range(16): objects.frame_boxes(project,f,(64,96),memo=memo)
+    unpacked.clear()
+    for f in (0,8,12): objects.frame_boxes(project,f,(64,96),memo=memo)
+    assert not unpacked  # Unchanged samples and overlaps come from the memo.

@@ -41,13 +41,27 @@ class SpanEmitter:
     def next_start(self, tr: Track) -> int:
         return self._next.get(tr.track_id, tr.start)
 
+    def end(self, tr: Track, s: int) -> int:
+        """The last frame of the clip starting at ``s``.
+
+        After a track's first clip, clips sit on one grid for every track
+        (starting every clip-seam frames from frame 0). A track that starts
+        elsewhere, such as after an edit splits it, then has the same later
+        clips as before and reuses their cached AI results. The first clip
+        reaches a seam into the grid: 13 to 96 frames.
+        """
+        stride = self.clip - self.seam
+        if tr.track_id in self._next or s % stride == 0:
+            return s + self.clip - 1
+        return (s // stride + 1) * stride + self.seam - 1
+
     def poll(self, tr: Track, confirmed: int) -> list[tuple]:
         jobs = []
         if confirmed - tr.start + 1 < self.min_length:
             return jobs
         while True:
             s = self.next_start(tr)
-            e = s + self.clip - 1
+            e = self.end(tr, s)
             if confirmed <= e:
                 return jobs
             sp = list(range(s, e + 1))
@@ -58,7 +72,7 @@ class SpanEmitter:
         s = self.next_start(tr)
         has_parent = tr.track_id in self._next
         self._next.pop(tr.track_id, None)
-        e = min(s + self.clip - 1, tr.end)
+        e = min(self.end(tr, s), tr.end)
         sp = list(range(s, e + 1))
         return [(e, tr, sp, seam_weights(sp, has_parent, False, self.seam))]
 

@@ -967,7 +967,7 @@ class MaskReviewDialog(QDialog):
         # A/B marks bound the period to render (None: the review period start / end).
         self.mark_a=self.mark_b=None; self.render_range=None; self.render_samples=[]
         self.close_after_render=None
-        self.cache_timeline_worker=None; self.cache_timeline_revision=0
+        self.cache_timeline_worker=None; self.cache_timeline_revision=0; self.cache_bounds_memo={}
         self.small_object_report=None; self.small_object_error=None
         self.cache_timeline_timer=QTimer(self); self.cache_timeline_timer.setSingleShot(True)
         self.cache_timeline_timer.timeout.connect(self._launch_cache_timeline)
@@ -2795,8 +2795,11 @@ class MaskReviewDialog(QDialog):
             snapshot=masks.project_without_original(self._snapshot())
             snapshot['cuts']=list(snapshot.get('cuts',[]))
             a,b=self._render_span()
+            # Boxes of unchanged detector samples (entries check identity, so
+            # a stale entry is never used; the size bound only limits memory).
+            if len(self.cache_bounds_memo)>2_000_000: self.cache_bounds_memo={}
             worker=CacheTimelineWorker(snapshot,self.read_src,weights,cfg,a,b+1,
-                                       self.cache_timeline_revision,self)
+                                       self.cache_timeline_revision,self,bounds_memo=self.cache_bounds_memo)
             self.cache_timeline_worker=worker
             worker.finished.connect(self._cache_timeline_done)
             worker.start()
@@ -4176,6 +4179,7 @@ class MaskReviewDialog(QDialog):
                 return project
             project=run_project_io(self,load_project,"Loading mask project…")
             self.project, self.project_path, self.current_id = project, Path(path), None
+            self.cache_bounds_memo={}  # Boxes of the previous project's samples.
             self.preview_project_digest=None
             self.anchor_recovery_preview=None
             self._preview_digest_initialized=False

@@ -71,12 +71,32 @@ def test_changed_crop_is_new_and_unrelated_object_is_reusable_on_the_same_frames
     assert report["partial_reuse_frames"] == 96
 
 
-def test_batch_layout_change_is_unknown_instead_of_a_false_reuse_or_miss():
-    old = spec(group={"count": 2, "slot": 0})
-    changed = spec(group={"count": 1, "slot": 0})
+def test_engine_batch_change_is_unknown_instead_of_a_false_reuse_or_miss():
+    old = spec(group={"group_size": 2, "slot": 0, "primary_batch": 8})
+    changed = spec(group={"group_size": 2, "slot": 0, "primary_batch": 4})
     report = estimate([job(changed)], [record(old)], ["a"*64])
     assert report["unknown_jobs"] == 1
     assert report["estimated_new_jobs"] == report["estimated_reusable_jobs"] == 0
+
+
+def test_a_clip_moved_to_another_batch_slot_is_still_reusable():
+    # An edit earlier in the video shifts every later clip to another slot.
+    old = spec(group={"group_size": 8, "slot": 3, "length_group_size": 8, "length_slot": 3, "primary_batch": 8})
+    moved = spec(group={"group_size": 5, "slot": 0, "length_group_size": 5, "length_slot": 0, "primary_batch": 8})
+    report = estimate([job(moved)], [record(old)], ["a"*64])
+    assert report["estimated_reusable_jobs"] == 1
+
+
+def test_plans_recorded_with_slots_still_match(tmp_path):
+    from kukkiri import cache_preflight
+    profile = {"format": 1}
+    full = {"group_size": 8, "slot": 3, "length_group_size": 8, "length_slot": 3, "primary_batch": 8}
+    legacy = dict(spec(), group_policy=full)
+    path = tmp_path / ("plan-v1-" + cache_preflight._digest(profile) + ".kplan")
+    path.write_text(json.dumps({"format": 1, "profile": profile, "records": [record(legacy)], "complete": True}))
+    records = cache_preflight._read(tmp_path, profile)["records"]
+    report = estimate([job(spec(group=dict(full, slot=0)))], records, ["a"*64])
+    assert report["estimated_reusable_jobs"] == 1
 
 
 def test_ltx_chain_reuses_only_when_its_recorded_parent_key_is_still_available_and_matching():
@@ -277,3 +297,27 @@ def test_clearing_render_cache_also_clears_managed_preflight_metadata_only(tmp_p
     assert _read(tmp_path,history.profile)
     assert ClipCache(tmp_path,max_bytes=2**20).clear()==1
     assert not _read(tmp_path,history.profile) and unrelated.read_text()=='keep'
+
+
+def test_deleting_a_stretch_invalidates_only_nearby_clips_not_everything_after(tmp_path):
+    # Batches fill in job order: removing clips used to move every later clip
+    # to another batch slot, and slots named cached clips, so every clip to
+    # the end of the video looked new.
+    import numpy as np
+    from kukkiri import cache_preflight as cp, mask_review as masks, mask_objects as objects
+    source = tmp_path / "generated-long.mp4"; source.write_bytes(b"generated metadata only")
+    n = 1200
+    project = masks.new_project(source, 96, 64, 6., n)
+    for layer, (name, y) in enumerate((("upper", 4), ("lower", 36))):
+        region = objects.create(project, name, 0, n); region.update(object_layer=layer, start=0, end=n - 1)
+        for f in range(n):
+            m = np.zeros((64, 96), bool); x = 10 + (f // 7) % 40; m[y:y + 20, x:x + 20] = True
+            region.setdefault("samples", {})[str(f)] = {"box": [x/96, y/64, (x+20)/96, (y+20)/64], "mask": masks.pack_mask(m)}
+    cfg = RemasterConfig(); memo = {}
+    def plan(p):
+        return cp._plan(p, cp._ShapeFrames(n, (64, 96), 6., 1, lambda: False, None, memo), cfg, 8)
+    before = {cp._digest(job["spec"]) for job in plan(project)}
+    edited = dict(project, regions=[dict(r) for r in project["regions"]])
+    masks.remove_frames(edited, [edited["regions"][0]["id"]], [[400, 700]])
+    new = sorted({f for job in plan(edited) if cp._digest(job["spec"]) not in before for f in job["spec"]["frames"]})
+    assert new and 300 <= new[0] and new[-1] <= 800

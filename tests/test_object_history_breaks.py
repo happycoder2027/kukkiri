@@ -200,7 +200,8 @@ def test_ltx_reference_lead_stops_at_reset_but_continues_within_each_episode(tmp
     staged.ltx_pass(recorder.events,frames,Ltx(),0.,tmp_path/"generated-staged")
     own=[(start,epoch,lead) for oid,start,epoch,lead in calls if oid==a["object_id"]]
     other=[(start,epoch,lead) for oid,start,epoch,lead in calls if oid==b["object_id"]]
-    assert own==[(0,0,False),(84,0,True),(110,1,False),(194,1,True)]
+    # After the reset the episode's first clip runs to the shared clip grid (168).
+    assert own==[(0,0,False),(84,0,True),(110,1,False),(168,1,True)]
     assert other==[(0,0,False),(84,0,True),(168,0,True)]
 
 

@@ -86,10 +86,24 @@ def _policy(model):
     return values
 
 
-def clip_key(namespace,cc,route,model,*,lead=None,group_policy=None):
+def cache_group(policy):
+    """The part of a primary batch layout that names a cached clip: the engine batch only.
+
+    The slot and the neighbours in a batch are left out. Batches are filled
+    in job order, so an edit that adds or removes one clip moves every later
+    clip to another slot; naming clips by slot made every clip after an edit
+    a cache miss, to the end of the video. A clip restored in another slot
+    differs at most by rounding, which reuse accepts.
+    """
+    if not isinstance(policy,dict): return policy
+    return {'primary_batch':policy.get('primary_batch')}
+
+
+def clip_key(namespace,cc,route,model,*,lead=None,group_policy=None,exact_slot=False):
     from kukkiri.render_cache import make_key
     metadata={'route':route,'model':_policy(model),'frames':cc.frames,'rects':cc.rects,
-              'sizes':cc.sizes,'pads':cc.pads,'scale_hw':cc.scale_hw,'group':group_policy}
+              'sizes':cc.sizes,'pads':cc.pads,'scale_hw':cc.scale_hw,
+              'group':group_policy if exact_slot else cache_group(group_policy)}
     return make_key(namespace or {},[cc.crops,lead],metadata)
 
 
@@ -97,7 +111,15 @@ def lookup(cache,namespace,cc,route,model,*,lead=None,group_policy=None):
     if cache is None: return None,None
     try:
         key=clip_key(namespace,cc,route,model,lead=lead,group_policy=group_policy)
-        return key,cache.get(key,expected_shape=tuple(cc.crops.shape))
+        shape=tuple(cc.crops.shape)
+        clip=cache.get(key,expected_shape=shape)
+        if clip is None and cache_group(group_policy)!=group_policy:
+            # Clips cached before slots left the key: reuse them and file
+            # them under the new key, so later renders and estimates find them.
+            clip=cache.get(clip_key(namespace,cc,route,model,lead=lead,group_policy=group_policy,exact_slot=True),
+                           expected_shape=shape)
+            if clip is not None: cache.put(key,clip)
+        return key,clip
     except Exception as error:
         log.warning('Clip cache lookup unavailable; recomputing AI clip: %s',error)
         return None,None

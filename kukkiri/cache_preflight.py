@@ -32,8 +32,9 @@ def _digest(value):
 
 
 def describe(cc,route,group_policy=None):
+    from kukkiri.render_identity import cache_group
     return _plain({'route':route,'frames':cc.frames,'rects':cc.rects,'sizes':cc.sizes,
-                   'pads':cc.pads,'scale_hw':cc.scale_hw,'group_policy':group_policy})
+                   'pads':cc.pads,'scale_hw':cc.scale_hw,'group_policy':cache_group(group_policy)})
 
 
 def profile_for(source,weights_dir,cfg,sampling):
@@ -74,6 +75,10 @@ def _read(root,profile,*,locked=False):
         data['records']=[r for r in data.get('records',[]) if isinstance(r,dict) and isinstance(r.get('spec'),dict)
                          and isinstance(r.get('key'),str) and _KEY.fullmatch(r['key'])
                          and (r.get('parent_key') is None or isinstance(r['parent_key'],str) and _KEY.fullmatch(r['parent_key']))]
+        from kukkiri.render_identity import cache_group
+        for record in data['records']:  # Plans recorded when batch slots named clips.
+            if isinstance(record['spec'].get('group_policy'),dict):
+                record['spec']['group_policy']=cache_group(record['spec']['group_policy'])
         return data
     except (OSError,ValueError,TypeError,AttributeError): return {}
 
@@ -191,8 +196,9 @@ def estimate_plan(jobs,records,keys,processing_frames_total,*,history_complete=T
 
 
 class _ShapeFrames:
-    def __init__(self,n,hw,fps,stride,cancelled,progress):
+    def __init__(self,n,hw,fps,stride,cancelled,progress,bounds_memo=None):
         self.n=n; self.hw=hw; self.fps=fps; self.stride=stride; self._low=0
+        self.bounds_memo=bounds_memo
         self.cancelled=cancelled; self.progress=progress; self.stopped=False
     def iter_batches(self):
         from types import SimpleNamespace
@@ -268,7 +274,9 @@ def _plan(project,frames,cfg,batch):
     return jobs
 
 
-def analyze(project,source,weights_dir,cfg,cache_root=None,start_s=0.,duration_s=None,*,cancelled=lambda:False,progress=None):
+def analyze(project,source,weights_dir,cfg,cache_root=None,start_s=0.,duration_s=None,*,cancelled=lambda:False,progress=None,bounds_memo=None):
+    """``bounds_memo``: a dict kept between estimates of one project; it remembers
+    the boxes of unchanged detector samples so re-estimating after an edit is fast."""
     from dataclasses import replace
     from kukkiri.mask_review import frame_range,validate
     from kukkiri.remaster import _output_size
@@ -285,7 +293,7 @@ def analyze(project,source,weights_dir,cfg,cache_root=None,start_s=0.,duration_s
     history=_read(root,profile); records=history.get('records',[])
     batches=[r['spec'].get('group_policy',{}).get('primary_batch') for r in records if r['spec'].get('group_policy')]
     batch=batches[-1] if batches else cfg.batch
-    frames=_ShapeFrames(n,hw,fps,stride,cancelled,progress)
+    frames=_ShapeFrames(n,hw,fps,stride,cancelled,progress,bounds_memo)
     jobs=_plan(project,frames,replace(cfg,review_offset_s=start_s),batch)
     keys=available_keys(root,int(cfg.render_cache_gb*2**30)) if cfg.render_cache else set()
     report=estimate_plan(jobs,records,keys,n,history_complete=bool(history.get('complete')) and not history.get('limited'))

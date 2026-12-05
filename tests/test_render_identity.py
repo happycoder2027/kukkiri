@@ -69,3 +69,23 @@ def test_namespace_is_bound_to_source_weights_code_and_sampling(tmp_path,monkeyp
     checkpoint.write_bytes(b'model B changed')
     assert first!=render_identity.model_namespace(weights,cfg,tmp_path/'cache',source,{'fps':30.})
     assert first['sampling']!={'fps':24.} and first['weights'] and first['code']
+
+
+def test_batch_slot_does_not_name_a_clip_and_old_slot_keys_migrate(tmp_path):
+    import numpy as np
+    from kukkiri.geometry import ClipCanvas
+    from kukkiri.render_cache import ClipCache
+    from kukkiri.render_identity import clip_key, lookup
+    crops = np.zeros((4, 8, 8, 3), np.uint8)
+    cc = ClipCanvas(list(range(4)), [(0, 0, 8, 8)] * 4, (1., 1.), [(8, 8)] * 4, [(0, 0)] * 4, crops)
+    model = object()
+    first = {"group_size": 8, "slot": 3, "length_group_size": 8, "length_slot": 3, "primary_batch": 8}
+    moved = dict(first, group_size=5, slot=0, length_group_size=5, length_slot=0)
+    assert clip_key({}, cc, "primary", model, group_policy=first) == clip_key({}, cc, "primary", model, group_policy=moved)
+    assert clip_key({}, cc, "primary", model, group_policy=first) != clip_key({}, cc, "primary", model, group_policy=dict(first, primary_batch=4))
+    cache = ClipCache(tmp_path)
+    restored = np.full((4, 8, 8, 3), 7, np.uint8)
+    cache.put(clip_key({}, cc, "primary", model, group_policy=first, exact_slot=True), restored)  # Cached by an older version.
+    key, clip = lookup(cache, {}, cc, "primary", model, group_policy=first)
+    assert clip is not None and (clip == 7).all()
+    assert cache.get(key, expected_shape=crops.shape) is not None  # Filed under the slot-free key.

@@ -254,6 +254,114 @@ def frame_detections(project, frame, hw, regions=None):
     return result
 
 
+def _part(region, frame, hw, grid, memo):
+    """(present, grid bounds or None, grid mask or None, plain sample or None) of one region at ``frame``.
+
+    Plain detector samples (no animation, shape keys or brush at this frame)
+    are immutable, so their bounds are remembered in ``memo`` by identity and
+    later estimates skip unpacking them.
+    """
+    sample=None
+    if (memo is not None and region["start"]<=frame<=region["end"] and not region.get("motion_keys")
+            and not region.get("keyframes") and str(frame) not in region.get("brushes",{})):
+        sample=region.get("samples",{}).get(str(frame))
+        if sample is not None and sample.get("mask") is None: sample=None
+        hit=memo.get(id(sample)) if sample is not None else None
+        if hit is not None and hit[0] is sample and hit[1]==grid:
+            return True,hit[2],None,sample
+    d=masks.region_at(region,frame,hw)
+    if d is None: return False,None,None,None
+    mask=_mask(d,grid)
+    bounds=masks.mask_bounds(mask)
+    if sample is not None: memo[id(sample)]=(sample,grid,bounds)
+    return True,bounds,mask,sample
+
+
+def frame_boxes(project, frame, hw, regions=None, memo=None):
+    """``frame_detections`` boxes and owners without masks, for planning.
+
+    Pixels are compared only where an object's box meets pixels owned by an
+    object in front of it; elsewhere boxes alone decide. Owners, object poses
+    and unassigned boxes match ``frame_detections``; an object's detection
+    carries its pose (what planning uses) and no detection carries a mask.
+    """
+    from kukkiri.detector import Detection
+    from kukkiri.mask_motion import object_parts
+    regions=project["regions"] if regions is None else regions
+    enabled=[r for r in regions if r["enabled"]]
+    named={}
+    for r in enabled:
+        if r.get("object_track"):
+            named.setdefault(r["object_id"],[]).append(r)
+    if not named:
+        return [(r["id"],Detection(d.box,d.score,d.label,None),None) for r in enabled if (d:=masks.region_at(r,frame,hw)) is not None]
+    grid=masks.brush_shape(hw)
+    def box(bounds):
+        x0,y0,x1,y1=bounds
+        return (int(x0*hw[1]/grid[1]),int(y0*hw[0]/grid[0]),
+                min(hw[1],math.ceil(x1*hw[1]/grid[1])),min(hw[0],math.ceil(y1*hw[0]/grid[0])))
+    def merge(a,b):
+        return b if a is None else a if b is None else (min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3]))
+    def meets(a,b):
+        return b is not None and a[0]<b[2] and b[0]<a[2] and a[1]<b[3] and b[1]<a[3]
+    # Parts in front own pixels; they are rasterized only once a later box meets them.
+    pending=[]; owned_box=None; owned=None; front=[]
+    def mask_of(region,mask):
+        return mask if mask is not None else _mask(masks.region_at(region,frame,hw),grid)
+    def owned_pixels():
+        nonlocal owned
+        if owned is None: owned=np.zeros(grid,bool)
+        for r,mask,_ in pending: owned|=mask_of(r,mask)
+        pending.clear()
+        return owned
+    result=[]
+    for oid,parts in sorted(named.items(),key=lambda item:max(r["object_layer"] for r in item[1]),reverse=True):
+        parts=object_parts(parts,frame)
+        union_box=None; representative=None; contributing=[]
+        for r in parts:
+            if hidden(r,frame): continue
+            present,bounds,mask,sample=_part(r,frame,hw,grid,memo)
+            if not present: continue
+            if representative is None: representative=r
+            if bounds is not None:
+                union_box=merge(union_box,bounds); contributing.append((r,mask,sample))
+        if union_box is None: continue
+        samples=[sample for *_,sample in contributing]
+        if meets(union_box,owned_box):
+            # Overlap of the same stored samples gives the same answer: remember it.
+            key=hit=None
+            if memo is not None and None not in samples and None not in front:
+                key=("visible",grid,tuple(map(id,samples)),tuple(map(id,front)))
+                hit=memo.get(key)
+                if hit is not None and not all(a is b for a,b in zip(hit[0],samples+front)): hit=None
+            if hit is not None:
+                visible=hit[1]; pending.extend(contributing)
+            else:
+                union=np.zeros(grid,bool)
+                for r,mask,_ in contributing: union|=mask_of(r,mask)
+                visible=bool((union&~owned_pixels()).any())
+                owned|=union
+                if key is not None: memo[key]=(samples+front,visible)
+        else:
+            visible=True
+            pending.extend(contributing)
+        front.extend(samples)
+        if visible:
+            result.append(("object:"+oid,Detection(box(union_box),1.,0,None),dict(representative,object_pose=box(union_box))))
+        owned_box=merge(owned_box,union_box)
+    for r in enabled:
+        if r.get("object_track"):
+            continue
+        present,bounds,mask,_=_part(r,frame,hw,grid,memo)
+        if not present or bounds is None: continue
+        if meets(bounds,owned_box):
+            visible=mask_of(r,mask)&~owned_pixels()
+            bounds=masks.mask_bounds(visible)
+            if bounds is None: continue
+        result.append((r["id"],Detection(box(bounds),1.,0,None),None))
+    return result
+
+
 def link(project, object_id, source_ids, first, stop):
     """Absorb selected fragments into one editable identity in this interval."""
     targets=[r for r in project["regions"] if r.get("object_id")==object_id]

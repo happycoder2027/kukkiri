@@ -79,8 +79,9 @@ def settings(options,source,weights,model,padding):
 
 
 class CacheTimelineWorker(QThread):
-    def __init__(self,project,source,weights,cfg,first,stop,revision,parent):
+    def __init__(self,project,source,weights,cfg,first,stop,revision,parent,bounds_memo=None):
         super().__init__(parent)
+        self.bounds_memo=bounds_memo
         self.project,self.source,self.weights,self.cfg=project,source,weights,cfg
         self.first,self.stop,self.revision=first,stop,revision
         self.result=self.error=None
@@ -91,7 +92,7 @@ class CacheTimelineWorker(QThread):
             fps=self.project['fps']
             report=analyze(self.project,self.source,self.weights,self.cfg,
                            start_s=self.first/fps,duration_s=(self.stop-self.first)/fps,
-                           cancelled=self.isInterruptionRequested)
+                           cancelled=self.isInterruptionRequested,bounds_memo=self.bounds_memo)
             if not self.isInterruptionRequested():
                 self.result=report,frame_spans(report,self.first,fps)
         except Exception as error:

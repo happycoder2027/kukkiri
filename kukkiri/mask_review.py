@@ -1222,7 +1222,11 @@ def produce_jobs(project, frames, source, stats, *, offset_s=0., padding=0):
                     if track.object_id and any(prev_src_frame<b<=src_frame for b in object_breaks.get(track.object_id,[])):
                         close(key)
                 present = set()
-                if object_mode:
+                if object_mode and getattr(source,"geometry_only",False):
+                    # Planning needs boxes only; unchanged samples are remembered between estimates.
+                    from kukkiri.mask_objects import frame_boxes
+                    detections=frame_boxes(project,src_frame,tuple(frame.shape[:2]),enabled,memo=getattr(frames,"bounds_memo",None))
+                elif object_mode:
                     from kukkiri.mask_objects import frame_detections
                     detections=frame_detections(project,src_frame,tuple(frame.shape[:2]),enabled)
                 else:
