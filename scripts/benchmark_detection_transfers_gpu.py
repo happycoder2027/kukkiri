@@ -60,8 +60,8 @@ class DetectionScan:
         event.record()
         return event
 
-    def scan_preparer(self):
-        prepare = self.detector.scan_preparer()
+    def scan_preparer(self, *, fast_input=False):
+        prepare = self.detector.scan_preparer(fast_input=fast_input)
         if self.upload_stream is None:
             return prepare
 

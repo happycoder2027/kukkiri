@@ -71,19 +71,28 @@ def main():
     parser.add_argument('--include-async',action='store_true')
     parser.add_argument('--graph',action='store_true',help='Also try exact fixed-shape CUDA graph replay')
     parser.add_argument('--long-graph',action='store_true',help='Compare staged and cold graph runs on minute-long generated clips')
+    parser.add_argument('--fast-input',action='store_true',help='Compare Fast v4 input paths with CUDA Graph enabled on both')
+    parser.add_argument('--fast-workers',action='store_true',help='Compare 2, 3 and 4 prepare workers with the faster decoder')
     parser.add_argument('--compare-cuts',action='store_true',help='Include a staged run with GPU scene cuts')
     parser.add_argument('--trace',action='store_true',help='Capture short CPU/CUDA traces separately from timing')
     parser.add_argument('--confidence',type=float,default=.05)
     parser.add_argument('--model',choices=('lada-v4-fast','lada-v4-accurate'),default='lada-v4-fast')
     parser.add_argument('--fixture',choices=('dense','h264'),help='Measure only one generated fixture')
-    parser.add_argument('--prepare-workers',type=int,choices=range(9),default=2)
+    parser.add_argument('--prepare-workers',type=int,choices=range(9))
     opts=parser.parse_args()
+    if opts.fast_workers: opts.fast_input=True
+    if opts.fast_input:
+        if opts.model!='lada-v4-fast' or opts.graph or opts.trace:
+            parser.error('--fast-input requires Fast v4 and complete untraced scans')
+        opts.long_graph=True
+    if opts.fast_workers and opts.prepare_workers is not None:
+        parser.error('--fast-workers selects the worker counts to compare')
     if opts.long_graph and (opts.trace or opts.compare_cuts):
         parser.error('--long-graph compares the staged and graph modes only')
     bundled=Path(os.environ.get('LOCALAPPDATA',''))/'Programs/kukkiri/ffmpeg'
     if bundled.is_dir(): os.environ['PATH']=str(bundled)+os.pathsep+os.environ.get('PATH','')
     os.environ.update(KUKKIRI_DETECT_PIPELINE='1',KUKKIRI_DETECT_PREFETCH='1',
-                      KUKKIRI_DETECT_CPU_WORKERS=str(opts.prepare_workers),KUKKIRI_DETECT_NATIVE_DECODE='1')
+                      KUKKIRI_DETECT_NATIVE_DECODE='1')
     torch.set_num_threads(1)
     cv2.setNumThreads(1)
     threshold=opts.confidence
@@ -98,10 +107,12 @@ def main():
     results={}
     suffix='graph' if opts.graph else 'cuts' if opts.compare_cuts else 'async' if opts.include_async else 'post'
     if opts.long_graph: suffix='long-graph-production'
+    if opts.fast_input: suffix='fast-input-defaults' if opts.prepare_workers is None else 'fast-input'
+    if opts.fast_workers: suffix='fast-input-workers'
     if opts.model=='lada-v4-accurate': suffix+='-accurate'
     if threshold!=.05: suffix+=f'-{threshold:g}'
     if opts.fixture: suffix+=f'-{opts.fixture}'
-    if opts.prepare_workers!=2: suffix+=f'-workers{opts.prepare_workers}'
+    if opts.prepare_workers is not None: suffix+=f'-workers{opts.prepare_workers}'
     output=ROOT/'.devdeps'/f'detection-scheduling-{suffix}.json'
     output.parent.mkdir(exist_ok=True)
     report=dict(generated_only=True,batch=16,prepare_workers=opts.prepare_workers,threshold=threshold,
@@ -110,6 +121,8 @@ def main():
              ('legacy','postprocess','staged') if opts.include_async or opts.compare_cuts else ('legacy','postprocess'))
     if opts.compare_cuts: configs+=('staged_gpu_cuts',)
     if opts.long_graph: configs=('staged','graph')
+    if opts.fast_input: configs=('graph','graph_fast_input')
+    if opts.fast_workers: configs=tuple(f'graph_fast_input_{workers}' for workers in (2,3,4))
 
     fixtures=(opts.fixture,) if opts.fixture else ('dense',) if opts.trace else ('dense','h264')
     for fixture in fixtures:
@@ -131,10 +144,16 @@ def main():
         results[fixture]=rows
 
         def run(mode, telemetry, validate=False):
+            fast_input=mode.startswith('graph_fast_input')
+            use_graph=mode=='graph' or fast_input
+            workers=int(mode[-1]) if opts.fast_workers else opts.prepare_workers
             with patch.dict(os.environ,{'KUKKIRI_DETECT_BATCH_POSTPROCESS':str(int(mode!='legacy')),
-                                        'KUKKIRI_DETECT_ASYNC_DOWNLOAD':str(int(mode in ('staged','graph','staged_gpu_cuts'))),
+                                        'KUKKIRI_DETECT_ASYNC_DOWNLOAD':str(int(use_graph or mode in ('staged','staged_gpu_cuts'))),
                                         'KUKKIRI_DETECT_HOST_CUTS':str(int(mode!='staged_gpu_cuts')),
-                                        'KUKKIRI_DETECT_CUDA_GRAPH':str(int(opts.long_graph and mode=='graph'))}):
+                                        'KUKKIRI_DETECT_CUDA_GRAPH':str(int(opts.long_graph and use_graph)),
+                                        'KUKKIRI_DETECT_FAST_INPUT':str(int(fast_input))}):
+                if workers is None: os.environ.pop('KUKKIRI_DETECT_CPU_WORKERS',None)
+                else: os.environ['KUKKIRI_DETECT_CPU_WORKERS']=str(workers)
                 with tempfile.TemporaryDirectory(prefix='generated-detection-scheduling-',dir=output.parent) as folder:
                     folder=Path(folder)
                     adapter=DetectionScan(detector,16,'native',validate)
@@ -153,7 +172,7 @@ def main():
                     cpu_seconds=process_time()-cpu_started
                     assert project['scan_status']['complete'] and project['scan_status']['completed_stop']==frames
                     assert adapter.last_scan_timing['checkpoint_frames']==0
-                    if opts.long_graph and mode=='graph':
+                    if opts.long_graph and use_graph:
                         assert adapter.last_scan_timing.get('graph_replays',0)>0
             measured=dict(seconds=elapsed,fps=frames/elapsed,cpu_cores=cpu_seconds/elapsed,
                           timing=adapter.last_scan_timing,model_stages=dict(stages),

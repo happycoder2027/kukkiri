@@ -20,19 +20,17 @@ class NativeCapture:
     PyAV is already required by the muxer. Corrupt frames and decoder errors
     fail the scan rather than silently treating unread frames as empty masks.
     """
-    def __init__(self,source,project,first,stop):
+    def __init__(self,source,project,first,stop,*,decode_threads=2,color_threads=1):
         import av
         from fractions import Fraction
         self.av=av;self.source=source;self.project=project;self.first=first;self.stop=stop;self.frame=first
         self.container=None
+        self.decode_threads=decode_threads;self.color_threads=color_threads
+        self.codec_s=self.color_s=self.ndarray_s=0.
         self.reformatter=av.video.reformatter.VideoReformatter()
         self.color_thread_option=True
         try:
-            self.container=av.open(str(source),options={'err_detect':'explode'})
-            stream=self.container.streams.video[0]
-            stream.codec_context.options={'err_detect':'explode'}
-            stream.codec_context.thread_count=2
-            stream.codec_context.thread_type='FRAME'
+            stream=self._open_stream()
             self.base=(stream.start_time or 0)*stream.time_base
             self.target=Fraction(first,1)/Fraction(project['fps']).limit_denominator(1000000) if first else None
             self.skip=0
@@ -42,42 +40,50 @@ class NativeCapture:
                     self.container.seek(stamp,stream=stream,backward=True,any_frame=False)
                 except (av.error.FFmpegError,ValueError):
                     self.container.close()
-                    self.container=av.open(str(source),options={'err_detect':'explode'})
-                    stream=self.container.streams.video[0]
-                    stream.codec_context.options={'err_detect':'explode'}
-                    stream.codec_context.thread_count=2;stream.codec_context.thread_type='FRAME'
+                    stream=self._open_stream()
                     self.skip=first;self.target=None
             self.iterator=iter(self.container.decode(stream))
         except BaseException:
             self.release();raise
 
+    def _open_stream(self):
+        self.container=self.av.open(str(self.source),options={'err_detect':'explode'})
+        stream=self.container.streams.video[0]
+        stream.codec_context.options={'err_detect':'explode'}
+        stream.codec_context.thread_count=self.decode_threads
+        stream.codec_context.thread_type='FRAME'
+        return stream
+
     def read(self):
         if self.frame>=self.stop: return False,None
         try:
             while True:
+                started=time.perf_counter()
                 image=next(self.iterator)
+                self.codec_s+=time.perf_counter()-started
                 if image.is_corrupt: raise ValueError('Decoder returned a corrupt frame')
                 if self.skip: self.skip-=1;continue
                 if self.target is not None and image.pts is None:
                     # A timestamp-less seek cannot establish source-frame
                     # identity. Restart and count rather than guess an index.
                     self.container.close()
-                    self.container=self.av.open(str(self.source),options={'err_detect':'explode'})
-                    stream=self.container.streams.video[0]
-                    stream.codec_context.options={'err_detect':'explode'}
-                    stream.codec_context.thread_count=2;stream.codec_context.thread_type='FRAME'
+                    stream=self._open_stream()
                     self.iterator=iter(self.container.decode(stream));self.skip=self.first;self.target=None
                     continue
                 if self.target is not None and image.pts is not None:
                     if image.pts*image.time_base-self.base+self.av.time_base**-1<self.target: continue
                 self.target=None
+                started=time.perf_counter()
                 if self.color_thread_option:
-                    try: converted=self.reformatter.reformat(image,format='bgr24',threads=1)
+                    try: converted=self.reformatter.reformat(image,format='bgr24',threads=self.color_threads)
                     except TypeError:  # PyAV 14–17 do not expose scaling threads.
                         self.color_thread_option=False
                         converted=self.reformatter.reformat(image,format='bgr24')
                 else: converted=self.reformatter.reformat(image,format='bgr24')
+                self.color_s+=time.perf_counter()-started
+                started=time.perf_counter()
                 result=converted.to_ndarray()
+                self.ndarray_s+=time.perf_counter()-started
                 if result.shape!=(self.project['height'],self.project['width'],3):
                     raise ValueError('Decoded frame dimensions changed')
                 self.frame+=1
@@ -89,12 +95,18 @@ class NativeCapture:
     def release(self):
         if self.container is not None: self.container.close();self.container=None
 
+    def timing(self):
+        return dict(codec_read_s=self.codec_s,color_convert_s=self.color_s,ndarray_s=self.ndarray_s,
+                    decode_threads=self.decode_threads,color_threads=self.color_threads if self.color_thread_option else 1)
+
 
 class FFmpegCapture:
     """Strict software decoding with accurate seeking and captured diagnostics."""
-    def __init__(self,source,project,first,stop):
+    def __init__(self,source,project,first,stop,*,fast_input=False):
         self.source=source;self.project=project;self.first=first;self.stop=stop;self.frame=first
         self.process=None;self.errors=None;self.native=None
+        self.fast_input=fast_input
+        self.native_timing={}
 
     def set(self,prop,value):
         if self.process is not None or self.native is not None: raise RuntimeError('Cannot seek an active detection decoder')
@@ -106,7 +118,9 @@ class FFmpegCapture:
         from kukkiri.detection_pipeline import enabled
         if enabled() and os.environ.get('KUKKIRI_DETECT_NATIVE_DECODE','1')!='0':
             try:
-                self.native=NativeCapture(self.source,self.project,self.first,self.stop)
+                parallel=self.fast_input and (os.cpu_count() or 1)>=8
+                self.native=NativeCapture(self.source,self.project,self.first,self.stop,
+                                          decode_threads=4 if parallel else 2,color_threads=2 if parallel else 1)
                 return
             except ImportError: pass  # The external strict decoder remains a fallback.
             except Exception as error:
@@ -147,8 +161,15 @@ class FFmpegCapture:
         if enabled(): return True,image
         return True,np.frombuffer(raw,np.uint8).reshape(self.project['height'],self.project['width'],3).copy()
 
+    def timing(self):
+        native=self.native
+        return native.timing() if native is not None else self.native_timing
+
     def release(self):
-        if self.native is not None: self.native.release();self.native=None
+        if self.native is not None:
+            self.native.release()
+            self.native_timing=self.native.timing()
+            self.native=None
         if self.process is not None:
             if self.process.poll() is None: self.process.terminate()
             self.process.wait(timeout=15);self.process.stdout.close();self.process=None

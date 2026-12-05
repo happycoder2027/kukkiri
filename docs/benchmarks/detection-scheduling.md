@@ -64,3 +64,35 @@ CUDA 版 Lada v4 Fast 和 Accurate 的 batch 16 扫描在剩余至少 1,024 帧�
 .local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --long-graph --repeats 2 --model lada-v4-accurate
 .local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --long-graph --repeats 2 --fixture dense --prepare-workers 4
 ```
+
+## Fast v4 的解码与输入准备
+
+在 RTX 5090 上使用相同的两段 3,593 帧生成视频，Fast v4，batch 16、置信度 0.12、
+两个固定对象槽，两边都启用 CUDA Graph。在自带 PyAV 的严格解码路径上，8 个或更多逻辑核的
+机器默认用 4 个解码线程、2 个 BGR 转换线程和 3 个输入准备线程，按源帧顺序解码、
+跟踪和保存。
+
+| 生成样本 | 上一版默认 fps | 新版默认 fps | 提升 | 等待输入 |
+| --- | ---: | ---: | ---: | ---: |
+| 密集样本 | 672.4 | 754.9 | 12.3% | 1.89 → 0.37 秒 |
+| H.264 | 705.4 | 872.0 | 23.6% | 2.88 → 1.55 秒 |
+
+两次完整扫描取中位数。原始逐帧框、置信度、蒙版哈希和最终项目完全一致。H.264 的取帧耗时
+从约 0.94 秒降到 0.52 秒，BGR 转换从约 3.96 秒降到 3.08 秒，映射 NumPy 数组约 0.04 秒。
+上述阶段有重叠。进程平均逻辑核用量从约 3.22 到 4.95，GPU 利用率从约 22.2% 到 24.8%。
+
+| 新解码路径的输入准备线程数 | 密集样本 fps | H.264 fps |
+| ---: | ---: | ---: |
+| 2 | 720.5 | 792.6 |
+| 3（默认） | 757.3 | 875.1 |
+| 4 | 759.6 | 886.4 |
+
+测试机器上第四个准备线程为两个样本多带来约 0.3% 和 1.3%，扫描进程平均多用约 0.2 个逻辑核。
+日志分别记录 `codec_read_s`、`color_convert_s`、`ndarray_s`、`prepare_s` 和 `decode_wait_s`。
+诊断时可用 `KUKKIRI_DETECT_FAST_INPUT=0` 恢复原线程配置。`KUKKIRI_DETECT_CPU_WORKERS`
+可单独覆盖输入准备线程数。
+
+```powershell
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --fast-input --confidence 0.12 --repeats 2
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --fast-workers --confidence 0.12 --repeats 2
+```

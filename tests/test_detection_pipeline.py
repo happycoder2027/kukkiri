@@ -40,6 +40,17 @@ def test_roi_iou_is_exact_for_holes_empty_masks_noncontiguous_arrays_and_resize(
             assert compare(a,b)==mask_iou(a,b)
 
 
+def test_fast_input_uses_an_extra_prepare_worker_on_larger_cpus(monkeypatch):
+    monkeypatch.delenv('KUKKIRI_DETECT_CPU_WORKERS',raising=False)
+    monkeypatch.setattr('os.cpu_count',lambda:8)
+    assert pipeline.cpu_workers()==2
+    assert pipeline.cpu_workers(fast_input=True)==3
+    monkeypatch.setattr('os.cpu_count',lambda:4)
+    assert pipeline.cpu_workers(fast_input=True)==1
+    monkeypatch.setenv('KUKKIRI_DETECT_CPU_WORKERS','4')
+    assert pipeline.cpu_workers(fast_input=True)==4
+
+
 def test_binary_and_legacy_journal_roundtrip_identical_pixels_and_optional_masks():
     mask=np.zeros((37,65),bool);mask[3:19,7:33]=True;mask[6:11,9:13]=False
     detections=[[Detection((7,3,33,19),.8125,0,mask),Detection((1,2,3,4),.9,2,None)],[]]
@@ -295,17 +306,20 @@ def test_native_decoder_matches_external_strict_decoder_for_generated_h264_bfram
     from kukkiri.detection_scan import FFmpegCapture
     source=tmp_path/'generated-color-h264.mp4'
     subprocess.run([tool('ffmpeg'),'-nostdin','-hide_banner','-loglevel','error',
-        '-f','lavfi','-i','testsrc2=size=96x64:rate=6','-frames:v','18',
+        '-f','lavfi','-i','testsrc2=size=98x66:rate=6','-frames:v','18',
         '-c:v','libx264','-g','6','-bf','3','-pix_fmt','yuv420p',str(source)],check=True)
     project=masks.inspect_source(source)
+    monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','1')
+    monkeypatch.setattr('os.cpu_count',lambda:8)
     outputs=[]
-    for native in ('0','1'):
+    for native,fast in (('0',False),('1',False),('1',True)):
         monkeypatch.setenv('KUKKIRI_DETECT_NATIVE_DECODE',native)
-        cap=FFmpegCapture(source,project,first,stop)
+        cap=FFmpegCapture(source,project,first,stop,fast_input=fast)
         frames=[]
         try:
             for _ in range(stop-first):
                 ok,frame=cap.read();assert ok;frames.append(frame)
         finally: cap.release()
+        if fast: assert cap.timing()['decode_threads']==4
         outputs.append(frames)
-    assert all(np.array_equal(a,b) for a,b in zip(*outputs))
+    assert all(np.array_equal(a,b) and np.array_equal(a,c) for a,b,c in zip(*outputs))

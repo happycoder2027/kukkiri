@@ -138,9 +138,9 @@ class YoloMosaicDetector:
         if 0 not in self.class_map.values():
             raise ValueError("No mosaic/censor class names found. Use mosaic-trained segmentation weights; generic COCO models are not mosaic detectors.")
 
-    def scan_preparer(self):
+    def scan_preparer(self, *, fast_input=False):
         from kukkiri.detection_pipeline import enabled,ScanPreparer
-        return ScanPreparer(self) if enabled() and str(self.device).startswith('cuda') else None
+        return ScanPreparer(self,fast_input=fast_input) if enabled() and str(self.device).startswith('cuda') else None
 
     def scan_submitter(self, *, remaining_frames=0):
         from kukkiri.detection_pipeline import AsyncYoloScan,batched_postprocess_enabled

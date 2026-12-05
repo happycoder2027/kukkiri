@@ -23,14 +23,15 @@ def batched_postprocess_enabled():
     return enabled() and os.environ.get('KUKKIRI_DETECT_BATCH_POSTPROCESS', '1') != '0'
 
 
-def cpu_workers():
+def cpu_workers(*, fast_input=False):
     value = os.environ.get('KUKKIRI_DETECT_CPU_WORKERS')
     if value is not None:
         try:
             return max(0, min(8, int(value)))
         except ValueError:
             raise ValueError('KUKKIRI_DETECT_CPU_WORKERS must be an integer from 0 to 8') from None
-    return min(2, max(1, (os.cpu_count() or 2)//4))
+    logical_cores=os.cpu_count() or 2
+    return 3 if fast_input and logical_cores>=8 else min(2,max(1,logical_cores//4))
 
 
 class PreparedFrames(list):
@@ -100,9 +101,9 @@ def cut_flags_host(counts,previous,device,threshold=.3):
 
 class ScanPreparer:
     """One finite scan owns its workers; only CPU work runs in these threads."""
-    def __init__(self, detector):
+    def __init__(self, detector, *, fast_input=False):
         self.detector = detector
-        self.workers = cpu_workers()
+        self.workers = cpu_workers(fast_input=fast_input)
         self.pool = ThreadPoolExecutor(self.workers, thread_name_prefix='detection-prepare') if self.workers else None
 
     def prepare(self, frames):

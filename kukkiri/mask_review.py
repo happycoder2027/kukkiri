@@ -529,9 +529,14 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                            'separate_instances':bool(separate_instances or object_slots),'object_slots':object_slots}
     if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
     if decoder not in ('opencv','ffmpeg'): raise ValueError('Unknown detection decoder')
+    fast_input=False
     if decoder=='ffmpeg':
+        from kukkiri.detection_pipeline import enabled
         from kukkiri.detection_scan import FFmpegCapture
-        cap=FFmpegCapture(src,project,first,stop)
+        fast_input=(project['detector']['backend']=='lada-v4-fast' and enabled()
+                    and os.environ.get('KUKKIRI_DETECT_FAST_INPUT','1')!='0'
+                    and os.environ.get('KUKKIRI_DETECT_NATIVE_DECODE','1')!='0')
+        cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
     else: cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
@@ -545,7 +550,10 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     # Feed the engine's capacity; keep CPU/PyTorch review batches modest.
     batch_size = getattr(detector, "_trt_batch", 32) if getattr(detector, "trt", False) else getattr(detector,"review_batch_size",4)
     from kukkiri.detection_scan import DecodedBatches
-    try: preparer=detector.scan_preparer() if hasattr(detector,'scan_preparer') else None
+    try:
+        preparer=None
+        if hasattr(detector,'scan_preparer'):
+            preparer=detector.scan_preparer(fast_input=True) if fast_input else detector.scan_preparer()
     except BaseException:
         cap.release();raise
     reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0',
@@ -781,6 +789,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         frames_ready=ready-first,decode_s=reader.decode_s,prepare_s=reader.prepare_s,
                         decode_wait_s=reader.wait_s,backend=project['detector']['backend'],decoder=decoder,
                         object_slots=object_slots,threshold=threshold,
+                        **(cap.timing() if decoder=='ffmpeg' else {}),
                         **(tracker.timing if object_slots else {}))))
                     next_snapshot_s=elapsed_scan+10.
         if pending is not None: wait_for_results(pending);pending=None
@@ -807,6 +816,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         finally:
                             if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
+    if decoder=='ffmpeg': timings.update(cap.timing())
     timings['decode_wait_s']=reader.wait_s
     timings['prepare_s']=reader.prepare_s
     timings['cpu_workers']=preparer.workers if preparer is not None else 0
