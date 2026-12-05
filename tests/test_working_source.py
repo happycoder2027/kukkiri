@@ -129,6 +129,13 @@ def test_gui_checks_added_videos_and_reads_the_working_copy(clean, tmp_path, mon
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path/'config'))
     monkeypatch.setenv("KUKKIRI_SOURCE_CHECK", "1")
     monkeypatch.setattr(gui.MainWindow, "_check_update", lambda self: None)
+    from PySide6.QtCore import QSettings
+    from kukkiri import i18n
+    # Never read or write the person's own app settings (language, projects).
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("language", "en")
+    monkeypatch.setattr(gui, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(i18n, "_lang", i18n.language())  # Restored after the test.
     app = QApplication.instance() or QApplication([])
     window = gui.MainWindow()
     try:
