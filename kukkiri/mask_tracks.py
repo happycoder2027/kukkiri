@@ -583,7 +583,11 @@ class TrackView(QWidget):
         ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         if event.button() == Qt.MouseButton.RightButton:
-            if index is not None and pos.x() >= self.HEADER:
+            if index is not None and pos.x() < self.HEADER:  # The lane name: object actions only.
+                key = self.data[index]["key"]
+                self.select.emit(key, self.frame)
+                self.menu_requested.emit(event.globalPosition().toPoint(), key, self.frame)
+            elif index is not None:
                 key = self.data[index]["key"]
                 implicit = not any(a <= frame <= b for a, b in self.selection.get(key, []))
                 if implicit:

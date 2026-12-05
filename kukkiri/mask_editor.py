@@ -54,6 +54,7 @@ class MaskCanvas(QWidget):
     moved = Signal(object)
     context_requested = Signal(object)
     zoom_changed = Signal(float)
+    cleared = Signal()  # Clicked empty space with the select tool.
     brush_owner_changed = Signal(object)
     brush_size_requested = Signal(int)
 
@@ -342,9 +343,11 @@ class MaskCanvas(QWidget):
         only those and ignores any edit in progress.
         """
         live=project is None
+        # Pass the caller's arguments on: with None, overlay_layers also draws
+        # the move or brush stroke in progress.
+        enabled, excluded, overlap, outlines = self.overlay_layers(hw, project, fi, shape)
         project=self.project if live else project
         fi=self.fi if live else fi
-        enabled, excluded, overlap, outlines = self.overlay_layers(hw, project, fi, shape)
         mh, mw = enabled.shape
         rgba = np.zeros((mh, mw, 4), np.uint8)
         rgba[excluded & ~enabled] = (255, 106, 106, 75)
@@ -731,6 +734,8 @@ class MaskCanvas(QWidget):
                 self.selected.emit(r["id"])
                 self._begin_move(point)
                 break
+        else:
+            self.cleared.emit()
 
     def _selection_hit(self, point):
         """Prefer a box edge when several region bounds overlap."""
@@ -992,6 +997,7 @@ class MaskReviewDialog(QDialog):
         self.canvas.context_requested.connect(self._region_menu)
         self.canvas.selected.connect(self._select_id)
         self.canvas.toggled_selection.connect(self._toggle_region_selection)
+        self.canvas.cleared.connect(self._deselect)
         from kukkiri.cache_timeline import CacheSlider
         self.timeline = CacheSlider(Qt.Orientation.Horizontal)
         self.timeline.setRange(self.first_frame, self.stop_frame - 1)
@@ -2164,7 +2170,7 @@ class MaskReviewDialog(QDialog):
               (tr('Editing'),None),('K',tr('Add or update a motion key')),('F',tr('Carry forward')),('Shift+F',tr('Carry back')),
               ('Delete',tr("Delete the selected key, the selected timeline frames, or the selected object's masks in the run at the playhead")),
               ('Shift+Delete',tr('Delete the runs connected to the selected timeline frames, or the whole selected object')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
-              ('Esc',tr('Cancel the current drag, or clear the timeline selection')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
+              ('Esc',tr('Cancel the current drag, clear the timeline selection, or deselect the object')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
               (tr('Object tracks'),None),(tr('Click / drag'),tr('Move the playhead and select the object / select a range of frames')),
               (tr('Ctrl+click / Shift+click'),tr('Add or remove a frame / select a range from the last click')),
               (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
@@ -2892,7 +2898,7 @@ class MaskReviewDialog(QDialog):
         self.preview_project_digest=None
         self.anchor_recovery_preview=None
         self._queue_cache_timeline()
-        meta={"label":label,"frame":self.fi,"object":None}
+        meta={"label":label,"frame":self.fi,"object":None,"selected":self.current_id}
         self.edit_revision+=1
         self.undo_stack.append((self._snapshot(),meta))
         # Name the object once the edit has run: a new or renamed object only
@@ -2910,12 +2916,14 @@ class MaskReviewDialog(QDialog):
         self.edit_revision+=1
         self.preview_project_digest=None
         self.anchor_recovery_preview=None
+        previous=self._region()
         self.project, self.dirty = project, True
         self._queue_cache_timeline()
         self.last_edit = None
         self.navigation_source = None
         if not any(r["id"] == self.current_id for r in project["regions"]):
             self.current_id = None
+            self._keep_object_selected(previous)
         self.undo_button.setEnabled(bool(self.undo_stack))
         self.redo_button.setEnabled(bool(self.redo_stack))
         self._list()
@@ -2935,12 +2943,17 @@ class MaskReviewDialog(QDialog):
             return
         self.canvas.finish_stroke()
         current=self._snapshot()
+        selected=None
         while len(self.undo_stack)>target:
             state,meta=self.undo_stack.pop()
             self.redo_stack.append((current,meta)); current=state
+            selected=meta.get("selected")  # Undo brings back the selection the edit started with.
         while len(self.undo_stack)<target:
             state,meta=self.redo_stack.pop()
             self.undo_stack.append((current,meta)); current=state
+            selected=None
+        if selected is not None and any(r["id"]==selected for r in current["regions"]):
+            self.current_id=selected
         self._restore_snapshot(current)
         self._refresh_history()
 
@@ -3402,6 +3415,11 @@ class MaskReviewDialog(QDialog):
         if key==Qt.Key.Key_Escape and self.tracks.selection and modifiers==Qt.KeyboardModifier.NoModifier:
             self.tracks.clear_selection()
             return True
+        if (key==Qt.Key.Key_Escape and modifiers==Qt.KeyboardModifier.NoModifier and self._region() is not None
+                and not self.canvas.draft and self.canvas.anchor is None and self.canvas.stroke is None
+                and not isinstance(watched,(QLineEdit,QAbstractSpinBox))):
+            self._deselect()  # Last in the Esc chain: drag, timeline frames, then the object.
+            return True
         control = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         if control and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self._step_frame(-1 if key == Qt.Key.Key_Left else 1)
@@ -3814,6 +3832,27 @@ class MaskReviewDialog(QDialog):
             self._list()
             self._refresh()
 
+    def _deselect(self):
+        """Select nothing: Esc, a click on empty canvas, or the object was deleted."""
+        if self._region() is None and self.current_id is None: return
+        self.regions.setCurrentRow(-1)
+        self.regions.clearSelection()
+        self.current_id=None
+        if hasattr(self,'tracks'): self.tracks.set_selected(None)
+        self._details(); self._refresh()
+
+    def _keep_object_selected(self,previous):
+        """After an edit removed the selected piece, keep its object selected
+        through another of its pieces (the one at the playhead, else the nearest)."""
+        if self._region() is not None or previous is None: return
+        oid=previous.get("object_id") if previous.get("object_track") else None
+        parts=[r for r in self.project["regions"] if oid and r.get("object_id")==oid]
+        if not parts:
+            self.current_id=None
+            return
+        self.current_id=min(parts,key=lambda r:0 if r["start"]<=self.fi<=r["end"] else
+                            min(abs(self.fi-r["start"]),abs(self.fi-r["end"])))["id"]
+
     def _lane_parts(self,key):
         lane=next((l for l in self.tracks.data if l["key"]==key),None)
         return mask_tracks.lane_parts(self.project,key,lane["region_ids"] if lane else None)
@@ -3829,10 +3868,11 @@ class MaskReviewDialog(QDialog):
         self.timer.stop()
         self.canvas.cancel_move()
         self.canvas.finish_stroke()
+        previous=self._region()
         self._remember(label)
         for _,parts,ranges in targets:
             masks.remove_frames(self.project,[r["id"] for r in parts],ranges)
-        if self._region() is None: self.current_id=None
+        self._keep_object_selected(previous)
         self.dirty=True
         self._list()
         self._refresh()
@@ -3846,7 +3886,9 @@ class MaskReviewDialog(QDialog):
         consecutive frames around the playhead; the rest of it stays."""
         if self._busy(): return
         region=self._region()
-        if region is None: return
+        if region is None:
+            self.status.setText(tr("Nothing is selected. Click an object on the canvas or its lane, then press Delete."))
+            return
         parts=([r for r in self.project["regions"] if r.get("object_id")==region["object_id"]]
                if region.get("object_track") else [region])
         runs=mask_tracks.connected_runs(parts,[[self.fi,self.fi]],self.first_frame,self.stop_frame)
@@ -3896,7 +3938,16 @@ class MaskReviewDialog(QDialog):
     def _track_menu(self,position,key,frame):
         if self._busy(): return
         menu=QMenu(self)
+        region=self._region()
+        if key!=mask_tracks.UNASSIGNED and region is not None and region.get("object_id")==key:
+            action=menu.addAction(tr("Rename object"))
+            action.triggered.connect(self._rename_from_menu)
         count=self.tracks.selected_frames()
+        if not count:
+            if not menu.isEmpty(): menu.exec(position)
+            menu.deleteLater()
+            return
+        if not menu.isEmpty(): menu.addSeparator()
         title=menu.addAction(tr("{count} frames selected",count=count) if count!=1 else tr("Frame {frame} selected",frame=frame))
         title.setEnabled(False)
         menu.addSeparator()

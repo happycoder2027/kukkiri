@@ -2723,3 +2723,90 @@ def test_playback_follows_a_wall_clock_at_the_chosen_speed(dialog, monkeypatch):
         assert dialog.fi == dialog.stop_frame - 1 and not dialog.timer.isActive()
     finally:
         if dialog.timer.isActive(): dialog._toggle_play()
+
+
+@pytest.mark.parametrize("named",[False,True])
+def test_coverage_shows_moves_and_brush_strokes_while_the_mouse_is_held(dialog,named):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,_=add_segmented_region(dialog)
+    if named:
+        dialog.object_name.setText("A"); dialog.object_new.click()
+    hw=dialog.frame.shape[:2]
+    resting=dialog.canvas.coverage_layer(hw)[1].copy()
+    dialog.tool.setCurrentIndex(dialog.tool.findData("edit"))
+    start=move_point(dialog,(.25,.47)); end=move_point(dialog,(.5,.595))
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
+    QTest.mouseMove(dialog.canvas,end)
+    held=dialog.canvas.coverage_layer(hw)
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=end)
+    released=dialog.canvas.coverage_layer(hw)
+    assert not np.array_equal(held[1],resting)
+    assert (held[1]!=released[1]).mean()<.01  # The preview is the result.
+    np.testing.assert_array_equal(held[0][...,3]>0,released[0][...,3]>0)
+    dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
+    dialog.brush_size.setValue(10)
+    before=dialog.canvas.coverage_layer(hw)[1].sum()
+    QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.85,.15)))
+    QTest.mouseMove(dialog.canvas,move_point(dialog,(.9,.25)))
+    assert dialog.canvas.stroke is not None
+    assert dialog.canvas.coverage_layer(hw)[1].sum()>before  # Paint shows before release.
+    QTest.mouseRelease(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.9,.25)))
+
+
+def test_selection_follows_the_object_when_its_selected_piece_is_deleted(dialog):
+    from PySide6.QtCore import Qt
+    add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    oid=dialog._region()["object_id"]
+    masks.remove_frames(dialog.project,[dialog._region()["id"]],[[3,3]])  # Two pieces: 0–2 and 4–5.
+    dialog._list()
+    first=next(r for r in dialog.project["regions"] if r.get("object_id")==oid and r["start"]==0)
+    dialog.current_id=first["id"]; dialog._list()
+    dialog.timeline.setValue(1)
+    press(dialog,Qt.Key.Key_Delete)
+    region=dialog._region()
+    assert region is not None and region["object_id"]==oid and region["start"]==4
+    assert dialog.tracks.selected==oid
+    dialog.timeline.setValue(4)
+    press(dialog,Qt.Key.Key_Delete)  # Delete keeps working on the same object.
+    assert not any(r.get("object_id")==oid for r in dialog.project["regions"])
+    assert dialog._region() is None
+    dialog._undo()
+    assert dialog._region() is not None and dialog._region()["object_id"]==oid
+
+
+def test_esc_and_empty_canvas_clicks_deselect_and_delete_explains_it(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    region,_=add_segmented_region(dialog)
+    press(dialog,Qt.Key.Key_Escape)
+    assert dialog._region() is None and dialog.tracks.selected is None
+    press(dialog,Qt.Key.Key_Delete)
+    assert dialog.project["regions"]==[region]
+    assert dialog.status.text()==editor.tr("Nothing is selected. Click an object on the canvas or its lane, then press Delete.")
+    dialog._select_id(region["id"])
+    assert dialog._region() is region
+    dialog.tool.setCurrentIndex(dialog.tool.findData("edit"))
+    QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.9,.9)))
+    assert dialog._region() is None
+
+
+def test_object_track_menu_offers_rename_on_the_lane_name(dialog):
+    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    add_segmented_region(dialog)
+    dialog.object_name.setText("A"); dialog.object_new.click()
+    dialog._deselect()
+    tracks=dialog.tracks
+    seen=[]
+    def look():
+        menu=QApplication.activePopupWidget()
+        seen.extend(a.text() for a in menu.actions())
+        menu.close()
+    QTimer.singleShot(0,look)
+    y=round(tracks._lane_top(0)+tracks.LANE/2)
+    QTest.mouseClick(tracks,Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,QPoint(40,y))
+    assert seen==[editor.tr("Rename object")] and tracks.selection=={}
+    assert dialog._region()["object_name"]=="A"

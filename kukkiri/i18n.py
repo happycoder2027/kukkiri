@@ -1455,6 +1455,8 @@ _STRINGS = {
     'Playback speed': ('재생 속도', '播放速度', '播放速度'),
     'No masks on the selected timeline frames. Press Esc to clear the selection.': ('타임라인에서 선택한 프레임에 마스크가 없습니다. Esc로 선택을 해제하세요.', '时间轴所选帧上没有蒙版。按 Esc 清除选择。', '時間軸所選影格上沒有遮罩。按 Esc 清除選取。'),
     'Move the playhead and select the object / select a range of frames': ('재생 헤드 이동 및 객체 선택 / 프레임 범위 선택', '移动播放头并选中对象 / 选择一段帧', '移動播放頭並選取物件 / 選取一段影格'),
+    'Nothing is selected. Click an object on the canvas or its lane, then press Delete.': ('선택된 항목이 없습니다. 캔버스나 트랙에서 객체를 클릭한 뒤 Delete를 누르세요.', '未选中任何对象。请在画面或轨道上单击对象，再按 Delete。', '未選取任何物件。請在畫面或軌道上單擊物件，再按 Delete。'),
+    'Cancel the current drag, clear the timeline selection, or deselect the object': ('현재 드래그 취소, 타임라인 선택 해제, 또는 객체 선택 해제', '取消当前拖动、清除时间轴选择，或取消选中对象', '取消目前拖曳、清除時間軸選取，或取消選取物件'),
 }
 _COLUMN = {"ko": 0, "zh_CN": 1, "zh_TW": 2}
 _lang = "en"
