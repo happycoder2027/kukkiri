@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QRectF, QThread
+from PySide6.QtCore import QRectF, Qt, QThread
 from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider
 
@@ -29,36 +29,82 @@ def frame_spans(report,first,source_fps):
 
 
 class CacheSlider(QSlider):
+    """The seek bar: cache state along the groove, A / B marks above it, and a
+    click anywhere jumps straight to that frame (then drags from there)."""
+    FLAG = 11
+
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.cache_spans=[]
+        self.marks=(None,None); self.marks_locked=False
+        self.setMinimumHeight(self.FLAG+18)
 
     def set_cache_spans(self,spans):
         self.cache_spans=spans
         self.update()
 
-    def paintEvent(self,event):
-        super().paintEvent(event)
-        if not self.cache_spans: return
+    def set_marks(self,a,b,locked=False):
+        if ((a,b),locked)!=(self.marks,self.marks_locked):
+            self.marks=(a,b); self.marks_locked=locked
+            self.update()
+
+    def _geometry(self):
         opt=QStyleOptionSlider(); self.initStyleOption(opt)
         style=self.style()
         groove=style.subControlRect(QStyle.ComplexControl.CC_Slider,opt,QStyle.SubControl.SC_SliderGroove,self)
         handle=style.subControlRect(QStyle.ComplexControl.CC_Slider,opt,QStyle.SubControl.SC_SliderHandle,self)
+        return opt,groove,handle
+
+    def value_at(self,x):
+        """The frame whose handle position is nearest ``x``."""
+        opt,_groove,handle=self._geometry()
+        return QStyle.sliderValueFromPosition(self.minimum(),self.maximum(),round(x-handle.width()/2),
+                                              max(1,self.width()-handle.width()),opt.upsideDown)
+
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton and self.isEnabled():
+            _opt,_groove,handle=self._geometry()
+            if not handle.contains(event.position().toPoint()):
+                # Jump instead of a page step; the handle is then under the
+                # cursor, so the press below starts a drag from here.
+                self.setValue(self.value_at(event.position().x()))
+        super().mousePressEvent(event)
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        a,b=self.marks
+        if not self.cache_spans and a is None and b is None: return
+        opt,groove,handle=self._geometry()
         left=handle.width()/2; span=max(1,self.width()-handle.width())
         count=max(1,self.maximum()-self.minimum()+1)
         def x(frame):
             ratio=(frame-self.minimum())/count
             return left+span*(1-ratio if opt.upsideDown else ratio)
         painter=QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         # Some native/QSS styles repaint the groove even when asked to draw
         # only SC_SliderHandle. Keep the already painted native thumb intact.
         painter.setClipRegion(QRegion(self.rect()).subtracted(QRegion(handle)))
-        painter.fillRect(QRectF(left,groove.center().y()-3,span,6),QColor(COLORS['passthrough']))
-        for a,b,state in self.cache_spans:
-            a=max(a,self.minimum()); b=min(b,self.maximum())
-            if a>b: continue
-            x0,x1=sorted((x(a),x(b+1)))
-            painter.fillRect(QRectF(x0,groove.center().y()-3,max(1,x1-x0),6),QColor(COLORS[state]))
+        middle=groove.center().y()
+        if a is not None or b is not None:
+            # Under the cache colours: A..B shows as a frame around that stretch.
+            from kukkiri.ui_theme import color
+            band=QColor(color('text')); band.setAlphaF(.22)
+            lo,hi=(self.minimum() if a is None else a),(self.maximum() if b is None else b)
+            painter.fillRect(QRectF(x(lo),middle-5,max(2.,x(hi+1)-x(lo)),10),band)
+        if self.cache_spans:
+            painter.fillRect(QRectF(left,middle-3,span,6),QColor(COLORS['passthrough']))
+            for first,last,state in self.cache_spans:
+                first=max(first,self.minimum()); last=min(last,self.maximum())
+                if first>last: continue
+                x0,x1=sorted((x(first),x(last+1)))
+                painter.fillRect(QRectF(x0,middle-3,max(1,x1-x0),6),QColor(COLORS[state]))
+        if a is not None or b is not None:
+            from kukkiri.mask_tracks import paint_mark_flags
+            from kukkiri.ui_theme import color
+            lo=self.minimum() if a is None else a; hi=self.maximum() if b is None else b
+            style=Qt.PenStyle.DashLine if self.marks_locked else Qt.PenStyle.SolidLine
+            paint_mark_flags(painter,((a,x(lo)),(b,x(hi+1))),0.,self.FLAG,middle+6,style)
 
 
 def settings(options,source,weights,model,padding):

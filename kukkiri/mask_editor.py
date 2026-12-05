@@ -954,15 +954,14 @@ class MaskReviewDialog(QDialog):
         self.project_path = Path(project_path) if project_path else kproject.default_mask_path(self.src)
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
-        def load_project():
+        def load_project(report):
             # Mask payloads checked on load (by content); saving re-checks only new ones.
-            self.checked_masks={}; file_info={}
-            project=(masks.load(self.project_path,self.read_src,_checked_masks=self.checked_masks,_file=file_info) if self.project_path.exists()
+            self.checked_masks={}
+            project=(masks.load(self.project_path,self.read_src,_checked_masks=self.checked_masks,progress=report) if self.project_path.exists()
                      else masks.inspect_source(self.read_src))
             if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
-            self.legacy_file=masks.is_legacy_file(file_info)
             return project
-        self.project=run_project_io(parent,load_project,"Loading mask project…")
+        self.project=run_project_io(parent,load_project,"Loading mask project…",stages=True)
         self.start_s, self.duration_s = start_s, duration_s
         self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
         from kukkiri.frame_cache import FrameCache
@@ -1333,7 +1332,7 @@ class MaskReviewDialog(QDialog):
         self.detect_action.addItem(tr('Fill undetected frames — preserve edits'),'missing')
         self.detect_action.addItem(tr('Redetect — replace edits in range'),'redetect')
         self.detect_scope=QComboBox()
-        self.detect_scope.addItem(tr('Specified time period'),'custom')
+        self.detect_scope.addItem(tr('A–B on the timeline'),'marks')
         self.detect_scope.addItem(tr('Current frame'),'frame')
         clipped=self.first_frame!=0 or self.stop_frame!=self.project['frames']
         self.detect_scope.addItem(tr('Current review clip') if clipped else tr('Entire video'),'review')
@@ -1343,22 +1342,11 @@ class MaskReviewDialog(QDialog):
             field.setMinimumContentsLength(10)
         detect_form.addRow(tr('Operation'),self.detect_action)
         detect_form.addRow(tr('Scope'),self.detect_scope)
-        self.detect_start=QLineEdit(f"{self.first_frame/self.project['fps']:.9f}".rstrip('0').rstrip('.'))
-        self.detect_end=QLineEdit(f"{self.stop_frame/self.project['fps']:.9f}".rstrip('0').rstrip('.'))
-        self.detect_start_here=QPushButton(tr('Use current frame as start'))
-        self.detect_end_here=QPushButton(tr('Include current frame as end'))
-        self.detect_start_here.clicked.connect(lambda:self.detect_start.setText(f"{self.fi/self.project['fps']:.9f}".rstrip('0').rstrip('.')))
-        self.detect_end_here.clicked.connect(lambda:self.detect_end.setText(f"{(self.fi+1)/self.project['fps']:.9f}".rstrip('0').rstrip('.')))
-        for label,field,button in ((tr('Start time (included)'),self.detect_start,self.detect_start_here),
-                                   (tr('End time (excluded)'),self.detect_end,self.detect_end_here)):
-            row=QWidget();layout=QHBoxLayout(row);layout.setContentsMargins(0,0,0,0)
-            field.setPlaceholderText(tr('Seconds, mm:ss or hh:mm:ss'))
-            layout.addWidget(field,1);layout.addWidget(button);detect_form.addRow(label,row)
         self.detect_task_info=QLabel();self.detect_task_info.setWordWrap(True)
         self.detect_task_info.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         detect_form.addRow(self.detect_task_info);detect_form.addRow(self.detect)
-        _help_on(tr('Times refer to the source video. Start is included and end is excluded. Setting the end from the cursor includes that frame. Detection does not change the review or export cut.'),
-                 self.detect_scope,self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here)
+        _help_on(tr('A–B uses the same marks as the review render: press I / O at the playhead or drag them on the timeline. Both frames are included; without marks it is the review period. Detection does not change the review or export cut.'),
+                 self.detect_scope)
         self.detect_batch=QComboBox()
         for label,value in ((tr('Automatic'),0),('8',8),('16',16),('32',32),('64',64)):
             self.detect_batch.addItem(label,value)
@@ -1422,8 +1410,6 @@ class MaskReviewDialog(QDialog):
         self.detect_resume.setToolTip(tr('Completed batches are saved in the cache folder of this video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
         self.detect_action.currentIndexChanged.connect(self._detection_details)
         self.detect_scope.currentIndexChanged.connect(self._detection_details)
-        self.detect_start.textChanged.connect(self._detection_details)
-        self.detect_end.textChanged.connect(self._detection_details)
         _help_on(tr("Lower values find more uncertain regions and may produce false detections. Overrides sensitivity; rerun detection to update saved masks."),
                  self.confidence_group,self.custom_confidence,self.confidence,self.scan_sensitivity)
         self.propagation_group = QGroupBox(tr("Track manual corrections"))
@@ -1479,7 +1465,7 @@ class MaskReviewDialog(QDialog):
         for widget in (QLabel('A'),self.mark_a_box,QLabel('B'),self.mark_b_box,self.mark_clear):
             marks_layout.addWidget(widget)
         marks_layout.addStretch(1)
-        _help_on(tr('A and B bound the frames to render, inclusive. Press I / O to set them at the playhead, drag them on the timeline ruler, or right-click the ruler. Without marks the whole review period renders. They are locked while rendering.'),
+        _help_on(tr('A and B bound the frames to render or redetect, inclusive. Press I / O to set them at the playhead and again on the same frame to clear, drag them on the timeline ruler, or right-click the ruler. Without marks the whole review period is used. They are locked while rendering.'),
                  self.mark_a_box,self.mark_b_box,self.mark_clear)
         self.render_stop=QPushButton(tr('Stop review render')); self.render_stop.setEnabled(False)
         self.render_stop.clicked.connect(self._stop_review_render)
@@ -1516,7 +1502,6 @@ class MaskReviewDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.status.setMaximumHeight(self.fontMetrics().lineSpacing()*3+8)
-        if self.legacy_file: self.status.setText(tr('This mask file uses the older, larger format. Save writes the smaller format.'))
         mask_help = tr("Green: enabled; red: excluded. Color shows the mask, boxes show region bounds. "
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
@@ -2059,10 +2044,11 @@ class MaskReviewDialog(QDialog):
         if changed: self._queue_cache_timeline()
 
     def _mark_here(self,which):
-        """I / O: set A or B at the playhead; one past the other clears the other."""
+        """I / O: set A or B at the playhead; one past the other clears the other.
+        Pressing it again where that mark already is clears it."""
         a,b=self.mark_a,self.mark_b
-        if which=='a': a=self.fi; b=None if b is not None and b<a else b
-        else: b=self.fi; a=None if a is not None and a>b else a
+        if which=='a': a=None if a==self.fi else self.fi; b=None if None not in (a,b) and b<a else b
+        else: b=None if b==self.fi else self.fi; a=None if None not in (a,b) and a>b else a
         self._set_marks(a,b)
 
     def _mark_boxes_changed(self,*unused):
@@ -2073,6 +2059,7 @@ class MaskReviewDialog(QDialog):
         if not hasattr(self,'mark_a_box'): return
         locked=self.render_worker is not None
         self.tracks.set_marks(self.mark_a,self.mark_b,locked)
+        self.timeline.set_marks(self.mark_a,self.mark_b,locked)
         for box,value in ((self.mark_a_box,self.mark_a),(self.mark_b_box,self.mark_b)):
             box.blockSignals(True); box.setValue(box.minimum() if value is None else value); box.blockSignals(False)
             box.setEnabled(not locked)
@@ -2081,6 +2068,7 @@ class MaskReviewDialog(QDialog):
         a,b=self.render_range if locked and self.render_range else self._render_span()
         self.render_start.setText(tr('Render A–B (frames {a}–{b})',a=a,b=b) if marked
                                   else tr('Render review period (frames {a}–{b})',a=a,b=b))
+        self._detection_details()
 
     def _ruler_menu(self,position,frame):
         locked=self.render_worker is not None
@@ -2343,7 +2331,7 @@ class MaskReviewDialog(QDialog):
               (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
               ('Ctrl+wheel / Shift+wheel',tr('Zoom / scroll the timeline')),
               (tr('Middle-drag'),tr('Move a zoomed timeline; drag the divider above the playback bar to make it taller')),
-              ('I / O',tr('Set render mark A / B at the playhead')),
+              ('I / O',tr('Set mark A / B at the playhead; again on that frame clears it')),
               (tr('Right-click the ruler'),tr('Set, clear or zoom to A–B; render A–B')),
               (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
               ('Alt+'+tr('Right-drag'),tr('Erase temporarily')))
@@ -4237,13 +4225,13 @@ class MaskReviewDialog(QDialog):
             if self.dirty and QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
                 return
             self.timer.stop()
-            def load_project():
-                checked={}; file_info={}
-                project=masks.load(Path(path),self.read_src,_checked_masks=checked,_file=file_info)
-                self.checked_masks=checked; self.legacy_file=masks.is_legacy_file(file_info)
+            def load_project(report):
+                checked={}
+                project=masks.load(Path(path),self.read_src,_checked_masks=checked,progress=report)
+                self.checked_masks=checked
                 if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
                 return project
-            project=run_project_io(self,load_project,"Loading mask project…")
+            project=run_project_io(self,load_project,"Loading mask project…",stages=True)
             self.project, self.project_path, self.current_id = project, Path(path), None
             self.cache_bounds_memo={}  # Boxes of the previous project's samples.
             self.preview_project_digest=None
@@ -4265,38 +4253,30 @@ class MaskReviewDialog(QDialog):
             self._list()
             self._refresh()
             self._queue_cache_timeline()
-            if self.legacy_file: self.status.setText(tr('This mask file uses the older, larger format. Save writes the smaller format.'))
         except Exception as e:
             QMessageBox.warning(self, tr("Review and edit masks"), str(e))
 
     def _detect(self):
         scope=self.detect_scope.currentData()
-        self._start_detection(frame_only=scope=='frame',interval=scope=='custom',full_source=scope=='source',
+        self._start_detection(frame_only=scope=='frame',marks=scope=='marks',full_source=scope=='source',
                               preserve=self.detect_action.currentData()=='missing')
 
     def _detection_period(self):
-        from kukkiri.cli import _seconds
-        duration=self.project['frames']/self.project['fps']
-        start,end=_seconds(self.detect_start.text().strip()),_seconds(self.detect_end.text().strip())
-        if not (math.isfinite(start) and math.isfinite(end) and 0<=start<end<=duration+1e-8):
-            raise ValueError
-        return masks.frame_range(self.project,start,min(end,duration)-start)
+        """A..B as (first, stop): the frames a review render of A–B covers."""
+        a,b=self._render_span()
+        return a,b+1
 
     def _detection_details(self,*unused):
         if not hasattr(self,'detect_task_info'): return
         scope=self.detect_scope.currentData();missing=self.detect_action.currentData()=='missing'
-        custom=scope=='custom';busy=self._busy()
+        busy=self._busy()
         for widget in (self.detect_action,self.detect_scope): widget.setEnabled(not busy)
-        for widget in (self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here):
-            widget.setEnabled(custom and not busy)
         valid=True
-        try:
-            first,stop=(self._detection_period() if custom else (self.fi,self.fi+1) if scope=='frame' else
-                        (0,self.project['frames']) if scope=='source' else (self.first_frame,self.stop_frame))
-            text=tr('Source frames {first}–{last} · {count} frames',first=first,last=stop-1,count=stop-first)
-        except ValueError:
-            valid=False
-            text=tr('Enter a valid start and end time within the source video.')
+        first,stop=(self._detection_period() if scope=='marks' else (self.fi,self.fi+1) if scope=='frame' else
+                    (0,self.project['frames']) if scope=='source' else (self.first_frame,self.stop_frame))
+        text=tr('Source frames {first}–{last} · {count} frames',first=first,last=stop-1,count=stop-first)
+        if scope=='marks' and self.mark_a is None and self.mark_b is None:
+            text+=' · '+tr('no A–B marks: the review period')
         explanation=(tr('Only unscanned frames are added. Existing masks, edits and known empty frames are kept. New objects are not automatically linked to edited objects.') if missing else
                      tr('Run the selected detector again and replace mask edits in this scope. Other frames are kept. Undo is available.'))
         self.detect_task_info.setText(text)
@@ -4377,13 +4357,13 @@ class MaskReviewDialog(QDialog):
             process.kill(); process.waitForFinished(5000)
             self._warm_exit(process,1)
 
-    def _start_detection(self, frame_only=False, interval=False, *, preserve=None,full_source=False):
+    def _start_detection(self, frame_only=False, marks=False, *, preserve=None,full_source=False):
         if self._busy() or self.render_worker is not None:
             return
         self.timer.stop()
         self.canvas.finish_stroke()
         try:
-            self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else self._detection_period() if interval else
+            self.scan_first,self.scan_stop=((self.fi,self.fi+1) if frame_only else self._detection_period() if marks else
                 (0,self.project['frames']) if full_source else (self.first_frame,self.stop_frame))
         except ValueError:
             self.status.setText(tr('Detection times must satisfy 0 <= start < end <= {duration:.6f}s. Use seconds, mm:ss or hh:mm:ss.',
@@ -4463,7 +4443,7 @@ class MaskReviewDialog(QDialog):
         self.project_group.setEnabled(False)
         self.coverage_group.setEnabled(False)
         self.zoom_group.setEnabled(False)
-        for widget in (self.detect_action,self.detect_scope,self.detect_start,self.detect_end,self.detect_start_here,self.detect_end_here):
+        for widget in (self.detect_action,self.detect_scope):
             widget.setEnabled(False)
         self.model_memory.setEnabled(False)
         self.reset_masks.setEnabled(False)

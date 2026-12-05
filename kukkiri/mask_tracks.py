@@ -286,6 +286,34 @@ def _toggle_frame(runs, frame):
     return _add_range(runs, frame, frame)
 
 
+def paint_mark_flags(p, marks, top, flag_h, bottom, style=Qt.PenStyle.SolidLine):
+    """A / B marks as a coloured line from ``top`` to ``bottom`` and a pennant:
+    A (blue) opens to the right, B (violet) to the left, each with its frame."""
+    from kukkiri.ui_theme import color
+    font = p.font(); font.setBold(True); font.setPixelSize(max(9, int(flag_h) - 6)); p.setFont(font)
+    for name, (frame, x) in zip("AB", marks):
+        if frame is None:
+            continue
+        tint = color("mark_a" if name == "A" else "mark_b")
+        p.setPen(QPen(tint, 2., style))
+        p.drawLine(QPointF(x, top), QPointF(x, bottom))
+        text = f"{name} {frame}" if name == "A" else f"{frame} {name}"
+        width = p.fontMetrics().horizontalAdvance(text) + 10
+        flag = QPainterPath()
+        if name == "A":
+            flag.moveTo(x, top); flag.lineTo(x + width, top); flag.lineTo(x + width - 4, top + flag_h / 2)
+            flag.lineTo(x + width, top + flag_h); flag.lineTo(x, top + flag_h)
+            rect = QRectF(x + 2, top, width - 6, flag_h)
+        else:
+            flag.moveTo(x, top); flag.lineTo(x - width, top); flag.lineTo(x - width + 4, top + flag_h / 2)
+            flag.lineTo(x - width, top + flag_h); flag.lineTo(x, top + flag_h)
+            rect = QRectF(x - width + 4, top, width - 6, flag_h)
+        flag.closeSubpath()
+        p.fillPath(flag, tint)
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+
 class TrackView(QWidget):
     """Lanes of object presence and keys under a time ruler, with a playhead.
 
@@ -386,7 +414,6 @@ class TrackView(QWidget):
         if a is None and b is None:
             return
         lo, hi = self.mark_range()
-        tint = color("warning" if self.marks_locked else "accent")
         p.save()
         p.setClipRect(QRectF(self.HEADER, 0, self.width() - self.HEADER, self.height()))
         # Dim the lanes outside A..B and band the ruler between them.
@@ -396,18 +423,10 @@ class TrackView(QWidget):
             p.fillRect(QRectF(self.HEADER, self.RULER, x0 - self.HEADER, self.height() - self.RULER), shade)
         if x1 < self.width():
             p.fillRect(QRectF(x1, self.RULER, self.width() - x1, self.height() - self.RULER), shade)
-        band = QColor(tint); band.setAlphaF(.35)
+        band = QColor(color("text")); band.setAlphaF(.14)
         p.fillRect(QRectF(x0, 0, max(2., x1 - x0), self.RULER), band)
-        pen = QPen(tint, 1.5, Qt.PenStyle.DashLine if self.marks_locked else Qt.PenStyle.SolidLine)
-        for name, frame, x in (("A", a, x0), ("B", b, x1)):
-            if frame is None:
-                continue
-            p.setPen(pen)
-            p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
-            flag = QRectF(x - (13 if name == "B" else 0), 0, 13, 12)
-            p.fillRect(flag, tint)
-            p.setPen(color("on_accent"))
-            p.drawText(flag, Qt.AlignmentFlag.AlignCenter, name)
+        style = Qt.PenStyle.DashLine if self.marks_locked else Qt.PenStyle.SolidLine
+        paint_mark_flags(p, ((a, x0), (b, x1)), 0., self.RULER, self.height(), style)
         p.restore()
 
     # selection

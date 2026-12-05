@@ -757,24 +757,18 @@ def test_saved_file_stores_each_distinct_mask_once_and_loads_the_same_project(pr
     assert len(data["mask_payloads"]) == len(set(data["mask_payloads"]))
     assert inline.count('"data"') > len(data["mask_payloads"])  # Duplicates were folded.
     assert path.stat().st_size < len(inline)
-    info = {}
-    loaded = masks.load(path, _file=info)
-    assert loaded == project and info["version"] == masks.FILE_VERSION
-    assert not masks.is_legacy_file(info)
+    loaded = masks.load(path)
+    assert loaded == project
     assert masks.fingerprint(loaded) == masks.fingerprint(project)
 
 
-def test_version_1_file_loads_and_the_next_save_converts_it(project, tmp_path):
+def test_version_1_file_is_no_longer_read(project, tmp_path):
     import json
     path = tmp_path / "generated.json"
     _brushed(project)
     path.write_text(json.dumps(project), encoding="utf-8")  # The older inline layout.
-    info = {}
-    loaded = masks.load(path, _file=info)
-    assert loaded == project and masks.is_legacy_file(info)
-    masks.save(loaded, path)
-    info = {}
-    assert masks.load(path, _file=info) == project and info["version"] == masks.FILE_VERSION
+    with pytest.raises(ValueError, match="Unsupported mask file version"):
+        masks.load(path)
 
 
 @pytest.mark.parametrize("bad", [5, -1, "0", None])
@@ -795,3 +789,13 @@ def test_bad_payload_reference_is_rejected(project, tmp_path, bad):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError):
         masks.load(path)
+
+
+def test_load_reports_its_stages(project, tmp_path):
+    path = tmp_path / "generated.json"
+    _brushed(project)
+    masks.save(project, path)
+    stages = []
+    masks.load(path, progress=lambda text, done=-1, total=-1: stages.append(text))
+    assert stages[0].startswith("Reading the mask file") and stages[-1].startswith("Checking regions")
+    assert any("1 mask regions" in text for text in stages)

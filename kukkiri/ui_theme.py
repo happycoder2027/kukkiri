@@ -22,7 +22,7 @@ THEMES = {
         selection="#1F2630", success="#3FB97A", success_text="#7FD6A4", success_bg="#163324",
         warning="#E8A23A", warning_text="#F2B865", warning_bg="#3A2A12", danger="#E5534B",
         danger_text="#FF8C82", danger_border="#5A2E2E", viewer="#0B0C0E", code="#0E1013",
-        mask="#FF8A3D", chevron="dark"),
+        mask="#FF8A3D", mark_a="#38B6FF", mark_b="#D76BFF", chevron="dark"),
     "light": dict(
         bg="#F4F5F7", panel="#FFFFFF", surface="#FFFFFF", raised="#F0F2F5", hover="#E9ECF0",
         border="#D5D9DF", divider="#E4E7EB", text="#1B1F24", text2="#3A414B", muted="#5F6773",
@@ -30,7 +30,7 @@ THEMES = {
         selection="#E3ECFD", success="#1F8A50", success_text="#1F7A47", success_bg="#E0F3E8",
         warning="#B26B00", warning_text="#8A5300", warning_bg="#FBEFD9", danger="#C93A32",
         danger_text="#B3302A", danger_border="#EBC2BF", viewer="#1A1C20", code="#F7F8FA",
-        mask="#E86A1A", chevron="light"),
+        mask="#E86A1A", mark_a="#0A84D6", mark_b="#A13BD1", chevron="light"),
 }
 
 _ICONS = Path(__file__).resolve().parent / "ui_icons"

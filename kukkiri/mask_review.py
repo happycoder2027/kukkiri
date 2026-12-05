@@ -12,6 +12,7 @@ import os
 import shutil
 import time
 from pathlib import Path
+from kukkiri.i18n import tr
 import uuid
 import threading
 import zlib
@@ -277,7 +278,7 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
         validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])),_checked_masks=checked)
 
 
-def _precheck_masks(project, checked):
+def _precheck_masks(project, checked, report=None):
     """Decompress every distinct stored mask once, on several threads (zlib
     releases the GIL), and record the good ones in ``checked``.
 
@@ -302,6 +303,8 @@ def _precheck_masks(project, checked):
     workers = min(8, os.cpu_count() or 1)
     if len(todo) < 256 or workers < 2:
         return
+    text = tr("Checking {count} distinct masks…", count=f"{len(todo):,}")
+    if report: report(text, 0, len(todo))
 
     def check(part):
         good = {}
@@ -316,9 +319,12 @@ def _precheck_masks(project, checked):
 
     from concurrent.futures import ThreadPoolExecutor
     parts = [todo[i::workers * 4] for i in range(workers * 4)]
+    done = 0
     with ThreadPoolExecutor(workers, thread_name_prefix="mask-check") as pool:
-        for good in pool.map(check, parts):
+        for part, good in zip(parts, pool.map(check, parts)):
             checked.update(good)
+            done += len(part)
+            if report: report(text, done, len(todo))
 
 
 def _pack_payloads(project):
@@ -362,22 +368,8 @@ def _unpack_payloads(data, refs):
     return data
 
 
-def _legacy_version_1(data):
-    """Compatibility layer: version 1 files stored every payload inline.
-
-    They load unchanged and the next save writes version 2. Remove once the
-    existing version 1 projects have been opened and saved again.
-    """
-    return data
-
-
-def is_legacy_file(file_info) -> bool:
-    """Part of the version 1 compatibility layer (see ``_legacy_version_1``)."""
-    return file_info.get("version") == 1
-
-
-def read_project_file(path: Path):
-    """(project, file version) without validation."""
+def read_project_file(path: Path) -> dict:
+    """The in-memory project stored at ``path``, not yet validated."""
     refs = []
     def collect(entry):  # Collected while parsing: a second walk costs more.
         if len(entry) == 2 and "payload" in entry and "shape" in entry:
@@ -386,22 +378,24 @@ def read_project_file(path: Path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f, object_hook=collect)
     version = data.get("version") if isinstance(data, dict) else None
-    if version == FILE_VERSION:
-        return _unpack_payloads(data, refs), version
-    if version == 1:
-        return _legacy_version_1(data), version
-    return data, version  # ``validate`` names the unsupported version.
+    if version != FILE_VERSION:
+        raise ValueError(f"Unsupported mask file version: {version}")
+    return _unpack_payloads(data, refs)
 
 
-def load(path: Path, src: Path | None = None, *, _checked_masks=None, _file=None) -> dict:
+def load(path: Path, src: Path | None = None, *, _checked_masks=None, progress=None) -> dict:
     """``_checked_masks`` lets a following merge skip re-checking these payloads.
-    ``_file`` (a dict) receives the file's format ``version``."""
+    ``progress(text, done, total)`` hears each stage (``done``/``total`` -1 when uncounted)."""
     checked = {} if _checked_masks is None else _checked_masks
-    project, version = read_project_file(path)
-    if _file is not None:
-        _file["version"] = version
+    report = progress or (lambda text, done=-1, total=-1: None)
+    size = Path(path).stat().st_size
+    report(tr("Reading the mask file ({size:.1f} MB)…", size=size / 1e6))
+    project = read_project_file(path)
     if isinstance(project, dict) and isinstance(project.get("regions"), list):
-        _precheck_masks(project, checked)
+        frames = sum(len(r.get("samples", {})) for r in project["regions"] if isinstance(r, dict))
+        report(tr("Read {objects} mask regions with {frames} masked frames", objects=f"{len(project['regions']):,}", frames=f"{frames:,}"))
+        _precheck_masks(project, checked, report)
+    report(tr("Checking regions, keys and frame ranges…"))
     validate(project, src, _checked_masks=checked)
     return project
 

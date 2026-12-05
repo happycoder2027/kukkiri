@@ -1730,16 +1730,15 @@ def test_scoped_detection_command_contains_the_selected_period(section_dialog, m
     section_dialog._scan_done(1)
 
 
-def test_redetect_explicit_frames_preserves_review_bounds_and_rejects_reversed_range(dialog,monkeypatch):
+def test_redetect_between_a_and_b_marks_preserves_review_bounds(dialog,monkeypatch):
     d=dialog; calls=[]; releases=[]
     monkeypatch.setattr(d,'_release_restoration_worker',lambda:releases.append(True))
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
-    d.detect_start.setText(str(4/6)); d.detect_end.setText(str(2/6))
-    d._start_detection(interval=True)
-    assert not calls and d.worker is None and not releases
-    d.timeline.setValue(1); d.detect_start_here.click()
-    d.timeline.setValue(3); d.detect_end_here.click()
-    d._start_detection(interval=True)
+    assert d.detect_scope.currentData()=='marks'
+    d.timeline.setValue(1); d._mark_here('a')
+    d.timeline.setValue(3); d._mark_here('b')
+    assert editor.tr('Source frames {first}–{last} · {count} frames',first=1,last=3,count=3)==d.detect_task_info.text()
+    d._start_detection(marks=True)
     assert (d.scan_first,d.scan_stop)==(1,4)
     assert releases==[True]
     args=calls[0]
@@ -1781,7 +1780,7 @@ def test_fixed_slot_and_separation_controls_reach_detection_and_layers_are_undoa
     from kukkiri import mask_objects
     d=dialog; starts=[]
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
-    d.detect_slots.setValue(2); d._start_detection(interval=True)
+    d.detect_slots.setValue(2); d._start_detection(marks=True)
     args=starts[0]
     assert '--separate-instances' in args and args[args.index('--object-slots')+1]=='2'
     d._scan_done(1)
@@ -1821,8 +1820,8 @@ def test_warm_progress_and_success_import_only_the_requested_range(dialog,monkey
     monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
     monkeypatch.setattr(editor.QProcess,'write',lambda *a:None)
     d.keep_detector_warm.setChecked(True)
-    d.detect_start.setText(str(1/6)); d.detect_end.setText(str(3/6))
-    d._start_detection(interval=True)
+    d._set_marks(1,2)
+    d._start_detection(marks=True)
     fresh=masks.inspect_source(d.src)
     fresh['scanned_ranges']=[[1,3]]
     masks.add_region(fresh,1,[[.2,.2],[.6,.2],[.6,.7],[.2,.7]],1,2)
@@ -1880,7 +1879,7 @@ def test_detection_task_explicit_redetect_time_range_bypasses_fill_and_keeps_res
     d=dialog;d.can_detect=True;d.project['scanned_ranges']=[[0,6]]
     starts=[];monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:starts.append(args))
     d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
-    d.detect_start.setText('00:00.166666667');d.detect_end.setText('00:00.666666667')
+    d._set_marks(1,3)
     reset=(d.reset_start.text(),d.reset_end.text())
     assert d.detect.text()==editor.tr('Redetect and replace edits') and d.detect.isEnabled()
     d.detect.click()
@@ -1891,16 +1890,15 @@ def test_detection_task_explicit_redetect_time_range_bypasses_fill_and_keeps_res
 
 
 @pytest.mark.parametrize('scope,expected',[('frame',(3,4)),('review',(2,5)),('source',(0,6))])
-def test_detection_scope_selection_does_not_change_custom_time_or_review_cut(section_dialog,monkeypatch,scope,expected):
-    d=section_dialog;d.can_detect=True;d.timeline.setValue(3)
-    before=(d.detect_start.text(),d.detect_end.text(),d.first_frame,d.stop_frame)
+def test_detection_scope_selection_does_not_change_marks_or_review_cut(section_dialog,monkeypatch,scope,expected):
+    d=section_dialog;d.can_detect=True;d.timeline.setValue(3);d._set_marks(3,3)
+    before=(d.mark_a,d.mark_b,d.first_frame,d.stop_frame)
     monkeypatch.setattr(editor.QProcess,'start',lambda *a:None)
     d.detect_action.setCurrentIndex(d.detect_action.findData('redetect'))
     d.detect_scope.setCurrentIndex(d.detect_scope.findData(scope))
-    assert not d.detect_start.isEnabled()
     d.detect.click();assert (d.scan_first,d.scan_stop)==expected
     d._scan_done(1)
-    assert (d.detect_start.text(),d.detect_end.text(),d.first_frame,d.stop_frame)==before
+    assert (d.mark_a,d.mark_b,d.first_frame,d.stop_frame)==before
 
 
 def test_detection_progress_shows_fps_elapsed_remaining_and_reused_frames(dialog):
@@ -2852,16 +2850,50 @@ def test_a_b_marks_from_keys_ruler_and_boxes_lock_while_rendering(dialog,monkeyp
     d.mark_clear.click(); assert (d.mark_a,d.mark_b)==(None,None) and d.tracks.marks==(None,None)
 
 
-def test_ruler_draws_a_b_and_dims_outside(dialog):
-    d=dialog
-    d.tracks.resize(600,d.tracks.height()); d._set_marks(2,3)
-    image=d.tracks.grab().toImage()
+def test_ruler_and_seek_bar_draw_a_and_b_in_their_own_colours(dialog):
     from kukkiri.ui_theme import color
-    accent=color('accent').name()
-    assert any(image.pixelColor(x,4).name()==accent for x in range(image.width()))
+    d=dialog
+    d.tracks.resize(600,d.tracks.height()); d.timeline.resize(600,d.timeline.height()); d._set_marks(2,3)
+    assert d.timeline.marks==(2,3)
+    def colours(widget,rows):
+        image=widget.grab().toImage()
+        return {image.pixelColor(x,y).name() for x in range(image.width()) for y in rows}
+    for widget in (d.tracks,d.timeline):
+        seen=colours(widget,range(2,8))
+        assert color('mark_a').name() in seen and color('mark_b').name() in seen
+    d._set_marks(2,None)
+    seen=colours(d.timeline,range(2,8))
+    assert color('mark_a').name() in seen and color('mark_b').name() not in seen
     d.tracks.set_marks(2,3,True)
-    image=d.tracks.grab().toImage()
-    assert any(image.pixelColor(x,4).name()==color('warning').name() for x in range(image.width()))
+    assert color('mark_b').name() in colours(d.tracks,range(2,8))
+
+
+def test_pressing_i_or_o_again_on_the_same_frame_clears_that_mark(dialog):
+    d=dialog
+    d.timeline.setValue(1); d._mark_here('a'); d.timeline.setValue(4); d._mark_here('b')
+    assert (d.mark_a,d.mark_b)==(1,4)
+    d._mark_here('b'); assert (d.mark_a,d.mark_b)==(1,None)
+    d.timeline.setValue(1); d._mark_here('a'); assert (d.mark_a,d.mark_b)==(None,None)
+    d._mark_here('a'); assert d.mark_a==1  # A third press sets it again.
+
+
+def test_clicking_the_seek_bar_jumps_to_that_frame_and_drags_from_there(dialog):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    d=dialog; bar=d.timeline
+    bar.resize(600,bar.height()); d.timeline.setValue(0)
+    handle=bar._geometry()[2]
+    def x_of(frame):
+        return round(handle.width()/2+(bar.width()-handle.width())*frame/(bar.maximum()-bar.minimum()))
+    y=bar._geometry()[1].center().y()
+    QTest.mouseClick(bar,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,QPoint(x_of(4),y))
+    assert d.fi==4
+    QTest.mouseClick(bar,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,QPoint(x_of(1),y))
+    assert d.fi==1
+    QTest.mousePress(bar,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,QPoint(x_of(5),y))
+    assert d.fi==5 and bar.isSliderDown()
+    QTest.mouseMove(bar,QPoint(x_of(2),y)); assert d.fi==2
+    QTest.mouseRelease(bar,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,QPoint(x_of(2),y))
 
 
 def test_closing_during_a_render_stops_it_then_closes(dialog,monkeypatch):
@@ -2909,27 +2941,3 @@ def test_canvas_label_shows_the_objects_key_state(dialog):
     d.timeline.setValue(2)
     assert mask_tracks.key_state(d.project,region,2)=='keyed' and green_pixels()==0
 
-
-def test_older_mask_file_shows_a_note_and_save_writes_the_smaller_format(dialog):
-    import json
-    from kukkiri.i18n import tr
-    masks.add_region(dialog.project, 0, [[.2,.2],[.4,.2],[.4,.5],[.2,.5]], 0, 5)
-    dialog.project["original_masks"] = masks.original_snapshot(dialog.project)
-    dialog.project_path.write_text(json.dumps(dialog.project), encoding="utf-8")  # Version 1 layout.
-    note = tr("This mask file uses the older, larger format. Save writes the smaller format.")
-    reopened = editor.MaskReviewDialog(None, dialog.src, can_detect=False)
-    try:
-        assert reopened.legacy_file and reopened.status.text() == note
-        reopened._save()  # No edits needed: Save converts the file.
-        info = {}
-        assert masks.load(dialog.project_path, _file=info) == dialog.project
-        assert info["version"] == masks.FILE_VERSION
-    finally:
-        reopened.dirty = False; reopened.reject(); reopened.deleteLater()
-    reopened = editor.MaskReviewDialog(None, dialog.src, can_detect=False)
-    try:
-        assert not reopened.legacy_file and reopened.status.text() != note
-        reopened._open_project_path(str(dialog.project_path))
-        assert not reopened.legacy_file
-    finally:
-        reopened.reject(); reopened.deleteLater()
