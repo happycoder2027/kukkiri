@@ -142,12 +142,14 @@ class YoloMosaicDetector:
         from kukkiri.detection_pipeline import enabled,ScanPreparer
         return ScanPreparer(self) if enabled() and str(self.device).startswith('cuda') else None
 
-    def scan_submitter(self):
+    def scan_submitter(self, *, remaining_frames=0):
         from kukkiri.detection_pipeline import AsyncYoloScan,batched_postprocess_enabled
         if (batched_postprocess_enabled() and self.device.startswith('cuda')
                 and self.backend in ('lada-v4-fast','lada-v4-accurate')
                 and os.environ.get('KUKKIRI_DETECT_ASYNC_DOWNLOAD','1')=='1'):
-            return AsyncYoloScan(self)
+            graph_enabled=(remaining_frames>=1024 and self.review_batch_size==16
+                           and os.environ.get('KUKKIRI_DETECT_CUDA_GRAPH','1')=='1')
+            return AsyncYoloScan(self,graph_enabled=graph_enabled)
         return None
 
     def detect_frames(self,frames_bgr,batch_size=16):

@@ -73,10 +73,10 @@ class DetectionScan:
 
         return SimpleNamespace(prepare=prepare_and_upload, close=prepare.close, workers=prepare.workers)
 
-    def scan_submitter(self):
+    def scan_submitter(self, *, remaining_frames):
         if self.mode!='native':
             return None
-        submitter=self.detector.scan_submitter()
+        submitter=self.detector.scan_submitter(remaining_frames=remaining_frames)
         if submitter is None:
             return None
 
@@ -90,7 +90,13 @@ class DetectionScan:
 
             return record
 
-        return SimpleNamespace(submit=submit,close=submitter.close)
+        def close():
+            submitter.close()
+            wrapper.graph_capture_s=submitter.graph_capture_s
+            wrapper.graph_replays=submitter.graph_replays
+
+        wrapper=SimpleNamespace(submit=submit,close=close)
+        return wrapper
 
     def upload(self, images):
         started = perf_counter()

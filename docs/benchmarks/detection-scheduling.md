@@ -21,8 +21,7 @@ Fast 密集样本中，进程平均使用的逻辑核心从 2.67 升至 3.34，�
 用于定位空档。剩余空档与主机提交许多短内核及逐帧 NMS 的同步有关，其中各自的生产耗时仍待拆分。
 
 在另一个 CUDA 流上并行运行后处理导致 Fast 密集样本从约 537 降到 497 fps，已撤回。固定形状
-CUDA Graph 只回放模型前向，密集样本热跑从约 541 升至 588 fps，约需额外 72 毫秒冷启动捕获。
-该实验保留在基准脚本，默认调度不启用 CUDA Graph。
+CUDA Graph 只回放模型前向，早期独立实验中密集样本热跑从约 541 升至 588 fps。
 
 ```powershell
 .local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --include-async --compare-cuts
@@ -32,3 +31,36 @@ CUDA Graph 只回放模型前向，密集样本热跑从约 541 升至 588 fps�
 
 命令使用 GPU，并将数据保存到 `.devdeps/`。诊断时可用 `KUKKIRI_DETECT_ASYNC_DOWNLOAD=0`
 关闭异步回传，或用 `KUKKIRI_DETECT_BATCH_POSTPROCESS=0` 单独关闭批量候选框筛选。
+
+## 长片的 CUDA Graph
+
+使用相同的两段生成视频各循环至约一分钟，在第 3,593 帧结束，覆盖最后一批 9 帧。正式路径分别
+用默认的异步调度和 CUDA Graph 调度测量两次，取中位数。耗时计入本次扫描内的首次捕获、解码、
+跟踪、续扫记录和最终项目保存。另跑逐帧检测哈希校验，每个计时结果也和基准项目逐字段比较。
+
+| 模型及生成输入 | 异步调度 fps | 加上 CUDA Graph fps | 提升 |
+| --- | ---: | ---: | ---: |
+| v4 Fast，密集样本 | 573.5 | 621.0 | 8.3% |
+| v4 Fast，H.264 | 677.9 | 695.8 | 2.6% |
+| v4 Accurate，密集样本 | 535.9 | 626.9 | 17.0% |
+| v4 Accurate，H.264 | 622.2 | 687.4 | 10.5% |
+
+完整 batch 回放 223 次。捕获的中位耗时约 45–80 毫秒。以密集样本为例，Fast 的平均 GPU
+利用率从 29.5% 升至 30.7%，等待输入从 0.05 秒升至 1.11 秒。Accurate 的 GPU 利用率从
+61.8% 升至 66.5%，扫描进程平均 CPU 用量从 3.26 升至 3.73 个逻辑核，等待输入约 0.04 秒。
+在 Accurate 上整卡采样峰值增加约 0.6–0.7 GiB。
+
+Fast 密集样本用 4 个 CPU 准备线程复测后，等待输入从 1.11 秒降到 0.66 秒，准备阶段从
+约 4.70 秒降到 3.65 秒，解码仍约 5.7 秒。端到端从 621.0 到 615.1 fps，默认保留 2 个线程。
+这些阶段彼此重叠，阶段时间不能直接相加或等额计入总耗时。
+
+CUDA 版 Lada v4 Fast 和 Accurate 的 batch 16 扫描在剩余至少 1,024 帧时自动尝试捕获一次。
+形状、步幅、精度或设备变化时使用普通前向，尾批也走普通前向。捕获失败时在同一批继续普通前向，
+后续显存不足仍可按原先策略缩小批次重试。捕获对象在扫描结束时释放。应用日志末尾记录
+`graph_capture_s` 和 `graph_replays`，可用 `KUKKIRI_DETECT_CUDA_GRAPH=0` 对照普通前向。
+
+```powershell
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --long-graph --repeats 2
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --long-graph --repeats 2 --model lada-v4-accurate
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --long-graph --repeats 2 --fixture dense --prepare-workers 4
+```

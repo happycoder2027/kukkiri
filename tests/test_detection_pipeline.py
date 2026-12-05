@@ -123,7 +123,8 @@ def test_deferred_detector_can_submit_next_batch_before_cpu_materializes_current
     second_submitted=threading.Event()
 
     class Deferred(Detector):
-        def scan_submitter(self):
+        def scan_submitter(self, *, remaining_frames):
+            self.remaining_frames=remaining_frames
             return SimpleNamespace(submit=self.submit,close=lambda:setattr(self,'closed_submission',True))
 
         def submit(self,batch,batch_size):
@@ -142,7 +143,28 @@ def test_deferred_detector_can_submit_next_batch_before_cpu_materializes_current
     detector=Deferred(background=True)
     actual=masks.scan(video,detector,checkpoint_dir=tmp_path/'progress')
     assert actual==masks.scan(video,Detector())
-    assert detector.closed and detector.closed_submission
+    assert detector.closed and detector.closed_submission and detector.remaining_frames==12
+
+
+def test_lada_graph_is_scoped_to_long_standard_cuda_scans(monkeypatch):
+    from kukkiri.detector_backends import YoloMosaicDetector
+
+    monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','1')
+    monkeypatch.setenv('KUKKIRI_DETECT_BATCH_POSTPROCESS','1')
+    monkeypatch.setenv('KUKKIRI_DETECT_ASYNC_DOWNLOAD','1')
+    monkeypatch.setenv('KUKKIRI_DETECT_CUDA_GRAPH','1')
+    monkeypatch.setattr(pipeline,'AsyncYoloScan',lambda detector,graph_enabled: graph_enabled)
+    detector=YoloMosaicDetector.__new__(YoloMosaicDetector)
+    detector.device='cuda'
+    detector.backend='lada-v4-fast'
+    detector.review_batch_size=16
+    assert detector.scan_submitter(remaining_frames=1023) is False
+    assert detector.scan_submitter(remaining_frames=1024) is True
+    detector.review_batch_size=8
+    assert detector.scan_submitter(remaining_frames=2000) is False
+    detector.review_batch_size=16
+    monkeypatch.setenv('KUKKIRI_DETECT_CUDA_GRAPH','0')
+    assert detector.scan_submitter(remaining_frames=2000) is False
 
 
 def test_checkpoint_write_and_tracking_overlap_before_progress(tmp_path,monkeypatch):

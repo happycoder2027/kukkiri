@@ -151,3 +151,42 @@ def test_staged_cuda_oom_falls_back_on_the_same_prepared_frames():
         assert predictor.batch is original_batch
     finally:
         buffered.close()
+
+
+def test_scan_graph_replays_new_pixels_and_uses_eager_for_partial_batch():
+    from kukkiri.detection_pipeline import AsyncYoloScan
+
+    inputs = [torch.arange(16,device='cuda').reshape(16,1),torch.full((16,1),4,device='cuda'),
+              torch.full((9,1),8,device='cuda')]
+    predictor = SimpleNamespace(inference=lambda image: image*3+1)
+    scan = AsyncYoloScan(SimpleNamespace(device='cuda'),graph_enabled=True)
+    try:
+        with torch.inference_mode():
+            for image in inputs:
+                assert torch.equal(scan._forward(predictor,image,16),predictor.inference(image))
+        assert scan.graph_replays==2 and scan.graph_capture_s>0
+    finally:
+        scan.close()
+    assert scan.graph is None
+
+
+def test_scan_graph_capture_failure_retries_same_image_eagerly_and_only_once(monkeypatch):
+    from kukkiri import detection_pipeline
+
+    attempts=[]
+
+    def cannot_capture(forward,image):
+        attempts.append(image)
+        raise torch.OutOfMemoryError('generated graph memory pressure')
+
+    monkeypatch.setattr(detection_pipeline,'CudaGraphForward',cannot_capture)
+    scan = detection_pipeline.AsyncYoloScan(SimpleNamespace(device='cuda'),graph_enabled=True)
+    predictor = SimpleNamespace(inference=lambda image: image+1)
+    image = torch.ones((16,1),device='cuda')
+    try:
+        for _ in range(2):
+            assert torch.equal(scan._forward(predictor,image,16),image+1)
+        assert len(attempts)==1 and attempts[0] is image
+        assert scan.graph is None and scan.graph_replays==0
+    finally:
+        scan.close()

@@ -6,8 +6,10 @@ Imports of the optional YOLO runtime stay lazy.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import logging
 import os
 import sys
+from time import perf_counter
 
 import cv2
 import numpy as np
@@ -273,18 +275,74 @@ def download(predictions):
     return result
 
 
+class CudaGraphForward:
+    """Replay one fixed input shape on the scan's submitting stream."""
+
+    def __init__(self, forward, image):
+        import torch
+        self.stream = torch.cuda.current_stream(image.device)
+        capture_stream = torch.cuda.Stream(device=image.device)
+        self.input = image.clone()
+        capture_stream.wait_stream(self.stream)
+        with torch.cuda.stream(capture_stream):
+            for _ in range(3):
+                forward(self.input)
+        capture_stream.synchronize()
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph, stream=capture_stream):
+            self.output = forward(self.input)
+
+    def matches(self, image):
+        return (image.shape == self.input.shape and image.dtype == self.input.dtype
+                and image.device == self.input.device and image.stride() == self.input.stride())
+
+    def replay(self, image):
+        self.input.copy_(image)
+        self.graph.replay()
+        return self.output
+
+    def close(self):
+        self.stream.synchronize()
+
+
 class AsyncYoloScan:
     """Keep one completed GPU batch available to the ordered CPU consumer."""
 
-    def __init__(self, detector):
+    def __init__(self, detector, *, graph_enabled=False):
         import torch
         self.detector = detector
         self.stream = torch.cuda.Stream(device=detector.device)
         self.warmed = False
         self.fallback = False
+        self.graph_enabled = graph_enabled
+        self.graph = None
+        self.graph_replays = 0
+        self.graph_capture_s = 0.
 
     def close(self):
         self.stream.synchronize()
+        self._close_graph()
+
+    def _close_graph(self):
+        if self.graph is not None:
+            self.graph.close()
+            self.graph = None
+
+    def _forward(self, predictor, image, batch_size):
+        if self.graph_enabled and len(image) == batch_size:
+            self.graph_enabled = False  # Attempt capture once per scan.
+            started = perf_counter()
+            try:
+                self.graph = CudaGraphForward(predictor.inference, image)
+            except RuntimeError as error:
+                logging.getLogger(__name__).info('Using eager detection after CUDA Graph capture failed: %s', error)
+            finally:
+                self.graph_capture_s = perf_counter()-started
+        if self.graph is not None and self.graph.matches(image):
+            output = self.graph.replay(image)
+            self.graph_replays += 1
+            return output
+        return predictor.inference(image)
 
     def submit(self, frames, batch_size):
         import torch
@@ -307,7 +365,9 @@ class AsyncYoloScan:
             with torch.inference_mode(), torch.cuda.device(detector.device):
                 image = torch.from_numpy(images).to(detector.device)
                 image = (image.half() if predictor.model.fp16 else image.float())/255
-                predictions = predictor.postprocess(predictor.inference(image),image,originals)
+                # The fixed graph is used only for the model forward. Masks
+                # and boxes are built on this same stream before any replay.
+                predictions = predictor.postprocess(self._forward(predictor,image,batch_size),image,originals)
                 ticket = self._queue_download(predictions)
         except torch.OutOfMemoryError:
             # Finish earlier in-flight copies, then retry this same source
@@ -318,6 +378,7 @@ class AsyncYoloScan:
             predictor.batch = previous_batch
         if self.fallback:
             self.stream.synchronize()
+            self._close_graph()
             output = detector.detect_frames(frames,batch_size=batch_size)
             return lambda:output
 

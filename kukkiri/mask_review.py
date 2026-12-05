@@ -716,7 +716,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             timings['replay_s']=time.perf_counter()-started
         if fi<stop:
             if coordinator is not None and hasattr(detector,'scan_submitter'):
-                submitter=detector.scan_submitter()
+                submitter=detector.scan_submitter(remaining_frames=stop-fi)
                 if submitter is not None: timings['download_finish_s']=0.
             if fi!=first: cap.set(cv2.CAP_PROP_POS_FRAMES,fi)
             reader.frame=fi;reader.start()
@@ -811,6 +811,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     timings['prepare_s']=reader.prepare_s
     timings['cpu_workers']=preparer.workers if preparer is not None else 0
     timings['background_results']=coordinator is not None
+    if submitter is not None and getattr(submitter,'graph_capture_s',0.):
+        timings.update(graph_capture_s=submitter.graph_capture_s,graph_replays=submitter.graph_replays)
     if object_slots: timings.update(tracker.timing)
     timings['frames']=fi-first
     finalize_started=time.perf_counter()
