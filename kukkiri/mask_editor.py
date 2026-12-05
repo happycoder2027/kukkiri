@@ -853,7 +853,7 @@ class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
                  detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None,
-                 render_options=None):
+                 render_options=None,read_src=None):
         super().__init__(parent)
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
@@ -861,17 +861,20 @@ class MaskReviewDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint,True)
         self.resize(1150, 730)
         self.src = Path(src)
+        # Frames are read from ``read_src`` (a repaired working copy of a
+        # damaged video, else the video itself); names stay on the original.
+        self.read_src = Path(read_src) if read_src else self.src
         self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
         def load_project():
-            project=masks.load(self.project_path,self.src) if self.project_path.exists() else masks.inspect_source(self.src)
+            project=masks.load(self.project_path,self.read_src) if self.project_path.exists() else masks.inspect_source(self.read_src)
             if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
             return project
         self.project=run_project_io(parent,load_project,"Loading mask project…")
         self.start_s, self.duration_s = start_s, duration_s
         self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
-        self.cap = cv2.VideoCapture(str(self.src))
+        self.cap = cv2.VideoCapture(str(self.read_src))
         self.weights, self.model, self.sensitivity, self.gap, self.gpu = weights, model, sensitivity, gap, gpu
         self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
         self.undo_stack, self.redo_stack = [], []
@@ -1521,7 +1524,7 @@ class MaskReviewDialog(QDialog):
     def _load_preview_runs(self, preferred=None):
         from kukkiri import render_preview
         selected=preferred or self.preview_run.currentData()
-        self.preview_runs=render_preview.runs(self.src)
+        self.preview_runs=render_preview.runs(self.read_src)
         self.preview_run.blockSignals(True); self.preview_run.clear()
         for run in self.preview_runs:
             label=tr('Frame {frame} · {state}',frame=int(math.floor(run['offset']+run['latest']*run['step']+1e-6)),
@@ -1548,7 +1551,7 @@ class MaskReviewDialog(QDialog):
         run=self._selected_preview()
         key=(run['run'],self.fi,run['latest']) if run else None
         if key!=self.preview_loaded_key:
-            result=render_preview.read_frame(self.src,run,self.fi) if run else None
+            result=render_preview.read_frame(self.read_src,run,self.fi) if run else None
             self.preview_pixels,self.preview_source_frame=result if result is not None else (None,None)
             self.preview_loaded_key=key
         rendered=self.preview_view.currentData()=='rendered'
@@ -1603,7 +1606,7 @@ class MaskReviewDialog(QDialog):
         region=self._object_region(); run=self._selected_preview()
         if region is None or run is None or self.preview_pixels is None or self.preview_source_frame!=self.fi: return
         from kukkiri import appearance_anchor,render_preview
-        ownership=render_preview.read_ownership(self.src,run,self.fi,region['object_id'])
+        ownership=render_preview.read_ownership(self.read_src,run,self.fi,region['object_id'])
         if ownership is None:
             self.status.setText(tr('This render has no saved visible mask for the selected object. Render it as a named object first.')); return
         try:
@@ -1745,7 +1748,7 @@ class MaskReviewDialog(QDialog):
             self.render_log_path=health.log_dir()/f'review-render-{self.render_run_id}.log'
             self.render_log_path.parent.mkdir(parents=True,exist_ok=True)
             self.render_log=self.render_log_path.open('w',encoding='utf-8')
-            args=['-m','kukkiri','restore',str(self.src),'-o',str(directory/'review.mp4'),
+            args=['-m','kukkiri','restore',str(self.read_src),'-o',str(directory/'review.mp4'),
                   '--mask-project',str(self.project_path),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
                   '--no-checkpoints',
                   '--start',str(self.first_frame/self.project['fps']),
@@ -1842,7 +1845,7 @@ class MaskReviewDialog(QDialog):
         if code==0 and not self.render_stopping:
             target=getattr(self,'render_target',self.fi)
             from kukkiri.render_preview import read_frame
-            if run is None or run['run']!=getattr(self,'render_run_id',None) or read_frame(self.src,run,target) is None:
+            if run is None or run['run']!=getattr(self,'render_run_id',None) or read_frame(self.read_src,run,target) is None:
                 self.render_warnings.append(tr('The requested end frame is missing from the rendered preview. See the render log.'))
             elif self.render_follow.isChecked():
                 self.timeline.setValue(target)
@@ -2283,10 +2286,10 @@ class MaskReviewDialog(QDialog):
             return
         from kukkiri.cache_timeline import CacheTimelineWorker,settings
         try:
-            cfg,weights=settings(self.render_options,self.src,self.weights,self.model,self.mask_padding.value())
+            cfg,weights=settings(self.render_options,self.read_src,self.weights,self.model,self.mask_padding.value())
             snapshot=masks.project_without_original(self._snapshot())
             snapshot['cuts']=list(snapshot.get('cuts',[]))
-            worker=CacheTimelineWorker(snapshot,self.src,weights,cfg,self.first_frame,self.fi+1,
+            worker=CacheTimelineWorker(snapshot,self.read_src,weights,cfg,self.first_frame,self.fi+1,
                                        self.cache_timeline_revision,self)
             self.cache_timeline_worker=worker
             worker.finished.connect(self._cache_timeline_done)
@@ -3155,7 +3158,7 @@ class MaskReviewDialog(QDialog):
         self.propagation_progress.setWindowModality(Qt.WindowModality.WindowModal)
         self.propagation_progress.setAutoClose(False)
         self.propagation_progress.setAutoReset(False)
-        self.propagation_worker = PropagationWorker(self.src, self._snapshot(), region["id"], first, stop, anchor, self)
+        self.propagation_worker = PropagationWorker(self.read_src, self._snapshot(), region["id"], first, stop, anchor, self)
         self.propagation_cancelled = False
         self.propagation_worker.progress.connect(self._propagation_update)
         self.propagation_worker.finished.connect(self._propagation_done)
@@ -3288,7 +3291,7 @@ class MaskReviewDialog(QDialog):
                 return
             self.timer.stop()
             def load_project():
-                project=masks.load(Path(path),self.src)
+                project=masks.load(Path(path),self.read_src)
                 if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
                 return project
             project=run_project_io(self,load_project,"Loading mask project…")
@@ -3460,7 +3463,7 @@ class MaskReviewDialog(QDialog):
             self.worker.readyReadStandardOutput.connect(self._scan_read)
             self.worker.finished.connect(self._scan_done)
             self.worker.errorOccurred.connect(self._scan_error)
-        args = ["-m", "kukkiri", "detect", str(self.src), "-o", str(self.scan_output), "--model", self.model,
+        args = ["-m", "kukkiri", "detect", str(self.read_src), "-o", str(self.scan_output), "--model", self.model,
                 "--sensitivity", self.scan_sensitivity.currentData(), "--gap", str(self.gap), "--gpu", str(self.gpu)]
         args += self.detector_controls.arguments()
         if not self.detect_resume.isChecked(): args.append('--no-resume')
@@ -3490,7 +3493,7 @@ class MaskReviewDialog(QDialog):
         from datetime import datetime
         from kukkiri import health
 
-        health.hide_names([str(self.src), self.src.name])
+        health.hide_names([str(self.src), self.src.name, str(self.read_src), self.read_src.name])
         try:
             folder = health.log_dir()
             folder.mkdir(parents=True, exist_ok=True)
@@ -3577,7 +3580,7 @@ class MaskReviewDialog(QDialog):
         failed = code != 0
         if code == 0:
             try:
-                project = masks.load(self.scan_output, self.src)
+                project = masks.load(self.scan_output, self.read_src)
                 detected_project=project
                 if getattr(self,'scan_missing',False):
                     from kukkiri.detection_scan import merge_missing

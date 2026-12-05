@@ -1088,6 +1088,24 @@ _STRINGS = {
         "時間格式為秒數、mm:ss 或 hh:mm:ss。",
     ),
     "Waiting": ("대기 중", "等待中", "等待中"),
+    "Checking video": ("영상 확인 중", "正在检查视频", "正在檢查影片"),
+    "Repairing video": ("영상 복구 중", "正在修复视频", "正在修復影片"),
+    "This video is being checked for damage. Review it when the check finishes.": (
+        "영상 손상 여부를 확인하는 중입니다. 확인이 끝난 뒤 검토하세요.",
+        "正在检查视频是否损坏。检查完成后再审阅。",
+        "正在檢查影片是否損壞。檢查完成後再審閱。"),
+    "Damaged video ({reason}); using a repaired working copy so masks stay on the right frames.": (
+        "손상된 영상({reason}): 마스크가 올바른 프레임에 놓이도록 복구된 작업 사본을 사용합니다.",
+        "视频已损坏（{reason}）：使用修复后的工作副本，使蒙版对准正确的帧。",
+        "影片已損壞（{reason}）：使用修復後的工作副本，使遮罩對準正確的影格。"),
+    "Its existing masks were made on the damaged file and stay on it; detect again to use the repaired copy.": (
+        "기존 마스크는 손상된 파일에서 만들어져 그 파일을 계속 사용합니다. 복구된 사본을 쓰려면 다시 감지하세요.",
+        "现有蒙版是在损坏的文件上制作的，仍沿用该文件；重新检测即可改用修复副本。",
+        "現有遮罩是在損壞的檔案上製作的，仍沿用該檔案；重新偵測即可改用修復副本。"),
+    "The video could not be read for a damage check.": (
+        "손상 검사를 위해 영상을 읽을 수 없습니다.", "无法读取视频以检查损坏。", "無法讀取影片以檢查損壞。"),
+    "Could not repair the video: {error}": (
+        "영상을 복구할 수 없습니다: {error}", "无法修复视频：{error}", "無法修復影片：{error}"),
     "Starting": ("시작 중", "正在启动", "正在啟動"),
     "Restoring": ("복원 중", "正在修复", "正在修復"),
     "Finishing": ("마무리 중", "正在完成", "正在完成"),

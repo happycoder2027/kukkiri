@@ -158,6 +158,10 @@ class Job:
     status_args: dict | None = None
     output: Path | None = None
     mask_project: Path | None = None
+    read_src: Path | None = None  # repaired working copy of a damaged video
+
+
+PREPARING = ("Checking video", "Repairing video")
 
 
 def _clock(seconds: float) -> str:
@@ -430,6 +434,8 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("kukkiri", "kukkiri")
         set_language(self.settings.value("language", "") or system_language(QLocale.system().name()))
         self.jobs: list[Job] = []
+        self._prepare_pool = None
+        self._closing = False
         self.proc: QProcess | None = None
         self.current: int | None = None
         self.cancelled = False
@@ -1168,15 +1174,16 @@ class MainWindow(QMainWindow):
     def _cache_clear_sources(self):
         if not hasattr(self,"table"): return []
         rows=sorted({item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)})
-        return [self.jobs[row].src for row in rows]
+        return [self._decode_src(self.jobs[row]) for row in rows]
 
     def _cache_inventory_targets(self):
         selected = sorted({item.row() for item in self.table.selectedIndexes() if item.row()<len(self.jobs)})
         jobs = (self.jobs[row] for row in selected) if selected else iter(self.jobs)
         targets = {}
         for job in jobs:
-            if job.src not in targets or targets[job.src] is None:
-                targets[job.src] = job.mask_project
+            source = self._decode_src(job)
+            if source not in targets or targets[source] is None:
+                targets[source] = job.mask_project
         return bool(selected), tuple(targets.items())
 
     def _refresh_cache_overview(self, *_):
@@ -1327,7 +1334,7 @@ class MainWindow(QMainWindow):
         from kukkiri.remaster import RemasterConfig
         job=self.jobs[row]
         # Capture the settings and paths before the modal worker starts.
-        source,project_path,weights=Path(job.src),Path(job.mask_project),Path(self.weights.text())
+        source,project_path,weights=self._decode_src(job),Path(job.mask_project),Path(self.weights.text())
         try:
             start=_seconds(job.start or "0")
             duration=_seconds(job.duration) if job.duration else None
@@ -1421,8 +1428,76 @@ class MainWindow(QMainWindow):
             bar.setRange(0, 1000)
             bar.setTextVisible(False)
             self.table.setCellWidget(r, _PROGRESS, bar)
+            self._prepare_source(job)
         self._restore_cache_controls()
         self._refresh_cache_overview()
+
+    def _decode_src(self, job):
+        """The file this job's editor, detection and restoration read."""
+        if job.read_src is None:
+            return job.src
+        from kukkiri.working_source import decode_source
+        return decode_source(job.src, job.mask_project)
+
+    def _prepare_source(self, job):
+        """Check a newly added video for damage; repair it into a working copy if needed.
+
+        Damaged videos (missing or overlapping frames) are numbered differently
+        by the editor, detection and restoration decoders, which displaces masks.
+        One constant-frame-rate copy gives all three the same frames.
+        """
+        from kukkiri import working_source
+        if os.environ.get("KUKKIRI_SOURCE_CHECK", "1") == "0":
+            return
+        if working_source.existing(job.src) is not None:
+            job.read_src = working_source.copy_path(job.src)
+            return
+        if self._prepare_pool is None:
+            self._prepare_pool = ThreadPoolExecutor(1, thread_name_prefix="source-check")
+        state = {"progress": None, "result": None}
+        self._set(self.jobs.index(job), "Checking video", 0, "", "")
+
+        def progress(fraction):
+            state["progress"] = fraction
+
+        def work():
+            try:
+                state["result"] = ("ok", *working_source.ensure(
+                    job.src, progress=progress, cancel=lambda: job not in self.jobs or self._closing))
+            except Exception as error:
+                state["result"] = ("error", type(error).__name__, str(error).splitlines()[0][:200] if str(error) else "")
+
+        self._prepare_pool.submit(work)
+        timer = QTimer(self)
+
+        def poll():
+            if job not in self.jobs:
+                if state["result"] is not None: timer.stop()
+                return
+            row = self.jobs.index(job)
+            if state["result"] is None:
+                if state["progress"] is not None:
+                    if job.status != "Repairing video": self._set(row, "Repairing video")
+                    self._set(row, pct=100*state["progress"])
+                return
+            timer.stop()
+            kind, *rest = state["result"]
+            if kind == "ok":
+                path, health = rest
+                if path != job.src:
+                    job.read_src = path
+                    reason = health.summary() if health is not None else ""
+                    self.log.appendPlainText(f"{job.src.name}: {tr('Damaged video ({reason}); using a repaired working copy so masks stay on the right frames.', reason=reason)}")
+                    if job.mask_project and self._decode_src(job) == job.src:
+                        self.log.appendPlainText(f"{job.src.name}: {tr('Its existing masks were made on the damaged file and stay on it; detect again to use the repaired copy.')}")
+                elif health is not None and health.unreadable:
+                    self.log.appendPlainText(f"{job.src.name}: {tr('The video could not be read for a damage check.')}")
+            else:
+                self.log.appendPlainText(f"{job.src.name}: {tr('Could not repair the video: {error}', error=' '.join(rest).strip())}")
+            self._set(row, "Waiting", 0, "", "")
+
+        timer.timeout.connect(poll)
+        timer.start(250)
 
     def _remember_mask_project(self,job):
         if not job.mask_project: return
@@ -1501,6 +1576,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "kukkiri", tr("Select one video to review its masks"))
             return
         row, job = rows[0], self.jobs[rows[0]]
+        if job.status in PREPARING:
+            QMessageBox.information(self, "kukkiri", tr("This video is being checked for damage. Review it when the check finishes."))
+            return
         if row == self.current and self.proc is not None:
             QMessageBox.information(self, "kukkiri", tr("The current restoration keeps running. Review this video after it finishes."))
             return
@@ -1511,6 +1589,7 @@ class MainWindow(QMainWindow):
             from kukkiri.mask_editor import MaskReviewDialog
 
             dialog = MaskReviewDialog(self, job.src, project_path=job.mask_project, weights=self.weights.text(),
+                                      read_src=self._decode_src(job),
                                       model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
                                       threshold=self.confidence.value() if self.custom_confidence.isChecked() else None,
                                       temporal_smoothing=self.temporal_smoothing.value()/100,
@@ -1699,7 +1778,7 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "kukkiri", msg) != QMessageBox.StandardButton.Yes:
                 return
         for i, j in enumerate(self.jobs):
-            if j.status not in ("Waiting", "Stopped", "Done"):
+            if j.status not in ("Waiting", "Stopped", "Done", *PREPARING):
                 self._set(i, "Waiting", 0, "", "")
         self.run_btn.setEnabled(False)
         self.cancelled = False
@@ -1724,7 +1803,7 @@ class MainWindow(QMainWindow):
         while job.output.exists():
             job.output = outdir / _output_name(job, model).replace(".mp4", f" ({n}).mp4")
             n += 1
-        args = ["-m", "kukkiri", "restore", str(job.src), "-o", str(job.output), "--weights", self.weights.text(),
+        args = ["-m", "kukkiri", "restore", str(self._decode_src(job)), "-o", str(job.output), "--weights", self.weights.text(),
                 "--model", model]
         if job.mask_project:
             args += ["--mask-project", str(job.mask_project)]
@@ -1995,6 +2074,9 @@ class MainWindow(QMainWindow):
         self._cache_poll.stop()
         if self._cache_pool is not None:
             self._cache_pool.shutdown(wait=False, cancel_futures=True)
+        self._closing = True  # Stops a working-copy build; its partial file is removed.
+        if self._prepare_pool is not None:
+            self._prepare_pool.shutdown(wait=False, cancel_futures=True)
         self._timer.stop(); self.meters.close()
         e.accept()
 
