@@ -1463,9 +1463,16 @@ _STRINGS = {
     '{fps:.1f} fps': ('{fps:.1f} fps', '{fps:.1f} fps', '{fps:.1f} fps'),
     'AI cache estimate resumes after rendering': ('렌더가 끝나면 AI 캐시 추정을 다시 합니다', '渲染结束后继续预估 AI 缓存', '算繪結束後繼續預估 AI 快取'),
     '{eta} left': ('{eta} 남음', '剩余 {eta}', '剩餘 {eta}'),
-    'Click or drag to move the playhead. Double-click to show the whole timeline. Right-click to set A or B for rendering.': ('클릭하거나 드래그해 재생 헤드를 이동합니다. 더블클릭하면 전체 타임라인을 봅니다. 오른쪽 클릭으로 렌더할 A 또는 B를 지정합니다.', '单击或拖动以移动播放头。双击显示整个时间轴。右键单击可设置渲染的 A 或 B。', '單擊或拖曳以移動播放頭。雙擊顯示整個時間軸。右鍵按一下可設定算繪的 A 或 B。'),
     'A–B is locked while rendering.': ('렌더 중에는 A–B가 잠깁니다.', '渲染期间 A–B 已锁定。', '算繪期間 A–B 已鎖定。'),
     'Drag to move {mark}.': ('드래그해 {mark} 이동', '拖动以移动 {mark}。', '拖曳以移動 {mark}。'),
+    'Click or drag to move the playhead. Double-click to show the whole timeline. Right-click to set A or B for rendering. Middle-drag moves a zoomed timeline.': ('클릭하거나 드래그해 재생 헤드를 이동합니다. 더블클릭하면 전체 타임라인을 봅니다. 오른쪽 클릭으로 렌더할 A 또는 B를 지정합니다. 확대된 타임라인은 가운데 버튼 드래그로 이동합니다.', '单击或拖动以移动播放头。双击显示整个时间轴。右键单击可设置渲染的 A 或 B。放大后可用中键拖动时间轴。', '單擊或拖曳以移動播放頭。雙擊顯示整個時間軸。右鍵按一下可設定算繪的 A 或 B。放大後可用中鍵拖曳時間軸。'),
+    'Drag to resize the video and the timeline.': ('드래그해 영상과 타임라인 크기를 조절합니다.', '拖动以调整视频与时间轴的大小。', '拖曳以調整影片與時間軸的大小。'),
+    'Drag to move along the zoomed timeline.': ('드래그해 확대된 타임라인을 이동합니다.', '拖动以在放大的时间轴上移动。', '拖曳以在放大的時間軸上移動。'),
+    'Key': ('키', '关键帧', '關鍵影格'),
+    'Keyed': ('키 보간', '关键帧插值', '關鍵影格插值'),
+    'Edited': ('편집됨', '已编辑', '已編輯'),
+    'Middle-drag': ('가운데 버튼 드래그', '中键拖动', '中鍵拖曳'),
+    'Move a zoomed timeline; drag the divider above the playback bar to make it taller': ('확대된 타임라인 이동. 재생 막대 위 구분선을 드래그하면 타임라인이 커집니다', '移动放大的时间轴；拖动播放栏上方的分隔线可加高时间轴', '移動放大的時間軸；拖曳播放列上方的分隔線可加高時間軸'),
 }
 _COLUMN = {"ko": 0, "zh_CN": 1, "zh_TW": 2}
 _lang = "en"

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
                                QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog, QFrame,
                                 QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget, QButtonGroup,
-                                QGridLayout, QProgressBar)
+                                QGridLayout, QProgressBar, QScrollBar)
 
 from kukkiri import mask_review as masks
 from kukkiri import project as kproject
@@ -238,9 +238,13 @@ class MaskCanvas(QWidget):
                 if (selected or region.get('object_track')) and screen_box.intersects(QRectF(self.rect())):
                     tag=self.region_annotation(region)
                     metrics=painter.fontMetrics()
-                    tag=metrics.elidedText(tag,Qt.TextElideMode.ElideRight,max(80,self.width()-16))
+                    # A marker after the label: start key, key, keyed (between keys) or edited.
+                    state=mask_tracks.key_state(self.project,region,self.fi)
+                    marker=tr(mask_tracks.KEY_STATES[state][0]) if state else ''
+                    extra=metrics.horizontalAdvance(marker)+22 if marker else 0
+                    tag=metrics.elidedText(tag,Qt.TextElideMode.ElideRight,max(80,self.width()-16-extra))
                     anchor=self._screen((x0/w,y0/h))+QPointF(4,-4)
-                    bounds=metrics.boundingRect(tag).adjusted(-3,-2,3,2)
+                    bounds=metrics.boundingRect(tag).adjusted(-3,-2,3+extra,2)
                     bounds.moveTopLeft(QPointF(min(max(3,anchor.x()),max(3,self.width()-bounds.width()-3)),
                         min(max(3,anchor.y()-bounds.height()),max(3,self.height()-bounds.height()-3))).toPoint())
                     for _ in range(len(annotation_boxes)+1):
@@ -249,7 +253,20 @@ class MaskCanvas(QWidget):
                         bounds.translate(0,bounds.height()+2)
                     annotation_boxes.append(bounds)
                     painter.fillRect(bounds,QColor(0,0,0,210))
-                    painter.drawText(bounds,Qt.AlignmentFlag.AlignCenter,tag)
+                    text_box=QRectF(bounds).adjusted(0,0,-extra,0)
+                    painter.drawText(text_box,Qt.AlignmentFlag.AlignCenter,tag)
+                    if marker:
+                        _, fill, hollow=mask_tracks.KEY_STATES[state]
+                        cx,cy,r=text_box.right()+9,bounds.center().y()+.5,5.
+                        diamond=QPolygonF([QPointF(cx,cy-r),QPointF(cx+r,cy),QPointF(cx,cy+r),QPointF(cx-r,cy)])
+                        painter.save()
+                        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                        painter.setPen(QPen(QColor(fill),1.5))
+                        painter.setBrush(Qt.BrushStyle.NoBrush if hollow else QColor(fill))
+                        painter.drawPolygon(diamond)
+                        painter.restore()
+                        painter.drawText(QRectF(cx+r+4,bounds.top(),extra-r-13,bounds.height()),
+                                         Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignLeft,marker)
             if overlap:
                 painter.setPen(QColor("white"))
                 painter.fillRect(QRectF(self.image_rect.x(), self.image_rect.y(), self.image_rect.width(), 25), QColor(0, 0, 0, 180))
@@ -1602,8 +1619,18 @@ class MaskReviewDialog(QDialog):
         view.addWidget(divider())
         viewer=bar('viewer'); viewer_box=QVBoxLayout(viewer); viewer_box.setContentsMargins(0,0,0,0)
         viewer_box.addWidget(self.canvas)
-        view.addWidget(viewer,1)
-        view.addWidget(divider())
+        # Drag the divider between the video and the controls under it to
+        # give the timeline more room.
+        self.view_splitter=QSplitter(Qt.Orientation.Vertical)
+        self.view_splitter.setChildrenCollapsible(False); self.view_splitter.setHandleWidth(5)
+        lower=QWidget(); view_lower=QVBoxLayout(lower)
+        view_lower.setContentsMargins(0,0,0,0); view_lower.setSpacing(0)
+        self.view_splitter.addWidget(viewer); self.view_splitter.addWidget(lower)
+        self.view_splitter.setStretchFactor(0,1); self.view_splitter.setStretchFactor(1,0)
+        self.view_splitter.handle(1).setToolTip(tr("Drag to resize the video and the timeline."))
+        self.view_splitter.handle(1).setCursor(Qt.CursorShape.SplitVCursor)
+        view.addWidget(self.view_splitter,1)
+        view_lower.addWidget(divider())
         self.review_period_help=tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
                                    start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"])
         _help_on(self.review_period_help,self.timeline,self.frame_box,self.position)
@@ -1623,7 +1650,7 @@ class MaskReviewDialog(QDialog):
         transport.addWidget(self.carry_mode)
         transport.addWidget(self.backward_button)
         transport.addWidget(self.forward_button)
-        view.addWidget(transport_bar)
+        view_lower.addWidget(transport_bar)
         timeline_bar=bar('panel'); timeline_box=QVBoxLayout(timeline_bar)
         timeline_box.setContentsMargins(12,6,12,8); timeline_box.setSpacing(3)
         self.continuity_label=QLabel()
@@ -1646,6 +1673,11 @@ class MaskReviewDialog(QDialog):
         self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.track_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.track_scroll.setWidget(self.tracks)
+        # A zoomed timeline scrolls sideways with this bar (or middle-drag).
+        self.track_bar=QScrollBar(Qt.Orientation.Horizontal); self.track_bar.setVisible(False)
+        self.track_bar.setToolTip(tr("Drag to move along the zoomed timeline."))
+        self.track_bar.valueChanged.connect(lambda value:self.tracks.set_view_start(self.first_frame+value/self.TRACK_BAR_SCALE))
+        self.tracks.view_changed.connect(self._sync_track_bar)
         self.track_maximum=mask_tracks.TrackView.RULER+5*(mask_tracks.TrackView.LANE+mask_tracks.TrackView.GAP)+4
         self.track_scroll.setToolTip(tr('Object tracks: bars show where each object has a mask, hatching where it is hidden, diamonds its keys. Click a lane to select the object and jump there.')
                                      +'\n\n'+tr('Select frames: click, drag, Ctrl+click to add, Shift+click for a range, double-click for a whole run. Right-click for actions. Ctrl+wheel zooms, Shift+wheel scrolls, double-click the ruler to show everything.'))
@@ -1656,7 +1688,8 @@ class MaskReviewDialog(QDialog):
             return row
         timeline_box.addWidget(self.position)
         timeline_box.addLayout(indented(self.timeline))
-        timeline_box.addWidget(self.track_scroll)
+        timeline_box.addWidget(self.track_scroll,1)
+        timeline_box.addLayout(indented(self.track_bar))
         timeline_box.addLayout(indented(self.continuity_bar))
         timeline_box.addWidget(self.continuity_label)
         self.cache_timeline_label=QLabel()
@@ -1680,7 +1713,8 @@ class MaskReviewDialog(QDialog):
         render_row.addWidget(self.render_bar_stop)
         self.render_bar.setVisible(False)
         timeline_box.addWidget(self.render_bar)
-        view.addWidget(timeline_bar)
+        timeline_box.addStretch(1)
+        view_lower.addWidget(timeline_bar)
 
         # Tool rail: one button per tool, mirroring the tool combo (which stays the single source of truth).
         rail=bar('bar'); rail_box=QVBoxLayout(rail)
@@ -2303,6 +2337,7 @@ class MaskReviewDialog(QDialog):
               (tr('Ctrl+click / Shift+click'),tr('Add or remove a frame / select a range from the last click')),
               (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
               ('Ctrl+wheel / Shift+wheel',tr('Zoom / scroll the timeline')),
+              (tr('Middle-drag'),tr('Move a zoomed timeline; drag the divider above the playback bar to make it taller')),
               ('I / O',tr('Set render mark A / B at the playhead')),
               (tr('Right-click the ruler'),tr('Set, clear or zoom to A–B; render A–B')),
               (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
@@ -3210,7 +3245,25 @@ class MaskReviewDialog(QDialog):
                               self.first_frame,self.stop_frame,self.project["fps"])
         self.tracks.set_frame(self.fi)
         self.tracks.set_selected(self._lane_key(self._region()))
-        self.track_scroll.setFixedHeight(min(self.tracks.minimumHeight()+2,self.track_maximum))
+        # At least a few lanes; the rest when the timeline is dragged taller.
+        self.track_scroll.setMinimumHeight(min(self.tracks.minimumHeight()+2,self.track_maximum))
+        self.track_scroll.setMaximumHeight(self.tracks.minimumHeight()+2)
+
+    TRACK_BAR_SCALE=10  # Scroll steps per frame, so short zoomed views still scroll smoothly.
+
+    def _sync_track_bar(self,view0,view1):
+        if not hasattr(self,'track_bar'): return
+        bar=self.track_bar
+        zoomed=self.tracks.zoomed()
+        if bar.isVisibleTo(self)!=zoomed: bar.setVisible(zoomed)
+        if not zoomed: return
+        scale=self.TRACK_BAR_SCALE
+        span=view1-view0
+        bar.blockSignals(True)
+        bar.setRange(0,max(0,round((self.stop_frame-1-self.first_frame-span)*scale)))
+        bar.setPageStep(max(1,round(span*scale))); bar.setSingleStep(max(1,round(span*scale/20)))
+        bar.setValue(round((view0-self.first_frame)*scale))
+        bar.blockSignals(False)
 
     def _track_selected(self,key,frame):
         """A click on a lane selects that object (or the unassigned region under the click)."""

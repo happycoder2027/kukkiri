@@ -146,3 +146,35 @@ def test_track_view_redraws_lanes_only_when_they_change():
     assert view._static is cached
     view.set_selection({"a": [[3, 4]]})
     assert view._static is None
+
+
+def test_key_state_names_start_keys_keys_keyed_frames_and_edits():
+    a = {"id": "a", "start": 0, "end": 40, "object_track": True, "object_id": "x",
+         "motion_keys": {"10": {}, "20": {}}, "brushes": {"30": {}, "35": {"propagated": True}}}
+    b = {"id": "b", "start": 0, "end": 40, "object_track": True, "object_id": "x", "frame_shapes": {"25": {}}}
+    loose = {"id": "c", "start": 0, "end": 40, "keyframes": [{"frame": 5}]}
+    project = {"regions": [a, b, loose]}
+    assert [mt.key_state(project, b, f) for f in (9, 10, 15, 20, 25, 30, 35)] == [None, "start", "keyed", "key", "key", "edit", None]
+    assert mt.key_state(project, loose, 5) == "key"  # A single shape key starts no animation.
+
+
+def test_middle_drag_moves_a_zoomed_timeline_and_reports_the_view():
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    view = mt.TrackView()
+    view.resize(132 + 12 + 1000, 60)
+    view.set_lanes([], 0, 1001, 25)
+    seen = []
+    view.view_changed.connect(lambda a, b: seen.append((a, b)))
+    view.show_range(400, 499)
+    start = view.view0
+    def mouse(kind, x, buttons):
+        return QMouseEvent(kind, QPointF(x, 40), QPointF(x, 40), Qt.MouseButton.MiddleButton, buttons, Qt.KeyboardModifier.NoModifier)
+    view.mousePressEvent(mouse(QMouseEvent.Type.MouseButtonPress, 600, Qt.MouseButton.MiddleButton))
+    view.mouseMoveEvent(mouse(QMouseEvent.Type.MouseMove, 400, Qt.MouseButton.MiddleButton))
+    view.mouseReleaseEvent(mouse(QMouseEvent.Type.MouseButtonRelease, 400, Qt.MouseButton.NoButton))
+    assert view.view0 > start and seen[-1] == (view.view0, view.view1)  # Dragged left: later frames.
+    view.set_view_start(10)
+    assert abs(view.view0 - 10) < 1e-6

@@ -146,6 +146,43 @@ def key_frames(region, first, stop) -> list[tuple[int, str]]:
     return sorted((f, kind) for f, kind in found.items() if first <= f < stop)
 
 
+KEY_STATES = {
+    # state: (label, diamond fill, hollow)
+    "start": ("Start key", "#3FB97A", False),
+    "key": ("Key", "#FFFFFF", False),
+    "keyed": ("Keyed", "#FFFFFF", True),
+    "edit": ("Edited", "#C4C9D0", False),
+}
+
+
+def key_state(project, region, frame) -> str | None:
+    """What a person set for this object (or independent region) at ``frame``.
+
+    "start": the first motion or shape key of an animation; "key": another
+    key, or a single-frame shape; "keyed": between keys, so the keys drive
+    the mask; "edit": a painted frame; None: the detector's mask.
+    """
+    parts = ([r for r in project["regions"] if r.get("object_id") == region["object_id"]]
+             if region.get("object_track") else [region])
+    keyed = False
+    edited = False
+    for r in parts:
+        for keys in (sorted(int(k) for k in r.get("motion_keys", {})),
+                     sorted({int(k["frame"]) for k in r.get("keyframes", [])})):
+            if not keys:
+                continue
+            if frame == keys[0]:
+                return "start" if len(keys) > 1 else "key"
+            if frame in keys:
+                return "key"
+            keyed = keyed or keys[0] < frame < keys[-1]
+        if str(frame) in r.get("frame_shapes", {}):
+            return "key"
+        edit = r.get("brushes", {}).get(str(frame))
+        edited = edited or (edit is not None and not edit.get("propagated"))
+    return "edit" if edited else "keyed" if keyed else None
+
+
 def short_limit(fps) -> int:
     """Runs or gaps up to about a quarter second are suspicious on noisy video."""
     return max(3, round(float(fps) / 4))
@@ -257,7 +294,8 @@ class TrackView(QWidget):
     add or remove frames, Shift+click to select a range from the last click,
     and double-click to select the connected run. Right-click opens actions for the
     selection. Ctrl+wheel zooms around the cursor, Shift+wheel scrolls, and
-    double-clicking the ruler shows the whole timeline. Click a key diamond to
+    double-clicking the ruler shows the whole timeline; middle-drag (or the
+    scroll bar under it) moves a zoomed timeline. Click a key diamond to
     jump to it exactly; click or drag the ruler to move only the playhead.
     A and B marks bound the period to render: drag them on the ruler, or
     right-click the ruler to set or clear them. They are locked while rendering.
@@ -269,11 +307,12 @@ class TrackView(QWidget):
     menu_requested = Signal(object, str, int)  # global position, lane key, frame
     marks_changed = Signal(object, object)  # A, B frames (None: not set)
     ruler_menu = Signal(object, int)  # global position, frame
+    view_changed = Signal(float, float)  # first and last visible frame
 
     # INSET matches half the seek slider's handle, so a frame sits at the same
     # x here as on the slider placed HEADER pixels in from the same left edge
     # (when the whole timeline is shown).
-    HEADER, RULER, LANE, GAP, INSET = 132, 18, 20, 3, 6
+    HEADER, RULER, LANE, GAP, INSET = 132, 18, 24, 3, 6
     MIN_SPAN = 20  # Zooming stops when this many frames fill the lanes.
 
     def __init__(self, parent=None):
@@ -314,10 +353,10 @@ class TrackView(QWidget):
             span = self.view1 - self.view0
             if frame > self.view1:
                 self.view0 = frame - .1 * span; self.view1 = self.view0 + span; self._clamp_view()
-                self._static = None
+                self._static = None; self.view_changed.emit(self.view0, self.view1)
             elif frame < self.view0:
                 self.view1 = frame + .1 * span; self.view0 = self.view1 - span; self._clamp_view()
-                self._static = None
+                self._static = None; self.view_changed.emit(self.view0, self.view1)
             self.update()
 
     def set_selected(self, key):
@@ -423,6 +462,11 @@ class TrackView(QWidget):
         self._clamp_view()
         self._invalidate()
 
+    def set_view_start(self, frame):
+        """Scroll a zoomed timeline so ``frame`` is at its left edge."""
+        if abs(frame - self.view0) > 1e-6:
+            self.pan(frame - self.view0)
+
     def _height(self):
         rows = max(1, len(self.data))
         self.setFixedHeight(self.RULER + rows * (self.LANE + self.GAP) + 2)
@@ -461,9 +505,10 @@ class TrackView(QWidget):
         return 3600
 
     def _invalidate(self):
-        """Lanes changed: draw them again on the next paint."""
+        """Lanes or the view changed: draw them again on the next paint."""
         self._static = None
         self.update()
+        self.view_changed.emit(self.view0, self.view1)
 
     def resizeEvent(self, event):
         self._static = None
@@ -495,6 +540,16 @@ class TrackView(QWidget):
         if self.HEADER <= x <= self.width():
             p.setPen(QPen(color("text"), 2))
             p.drawLine(QPointF(x, 2), QPointF(x, self.height()))
+            # The playhead's frame number on the ruler, kept inside the lanes area.
+            small = QFont(self.font()); small.setPointSizeF(max(7., small.pointSizeF() - 1.5)); small.setBold(True)
+            p.setFont(small)
+            label = str(self.frame)
+            width = p.fontMetrics().horizontalAdvance(label) + 8
+            left = min(max(self.HEADER, x - width / 2), self.width() - width)
+            tag = QRectF(left, 1, width, self.RULER - 3)
+            p.fillRect(tag, color("text"))
+            p.setPen(color("bg"))
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
 
     def _paint_lanes(self, p):
         from kukkiri.ui_theme import color
@@ -507,6 +562,7 @@ class TrackView(QWidget):
         lanes_area = QRectF(self.HEADER, 0, self.width() - self.HEADER, self.height())
         # Ruler
         step = self._step()
+        grid = []
         p.save(); p.setClipRect(lanes_area)
         p.setPen(faint)
         tick = math.ceil(self.view0 / self.fps / step - 1e-9) * step
@@ -515,6 +571,7 @@ class TrackView(QWidget):
             p.drawLine(QPointF(x, self.RULER - 4), QPointF(x, self.RULER))
             label = self._clock(tick * self.fps) if step >= .1 else f"{round(tick * self.fps)}"
             p.drawText(QRectF(x + 3, 0, 80, self.RULER - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
+            grid.append(x)
             tick += step
         p.restore()
         if self.zoomed():
@@ -534,6 +591,13 @@ class TrackView(QWidget):
                        Qt.AlignmentFlag.AlignVCenter, tr("No masks yet. Detect mosaics or add a region."))
         half = self._scale() / 2
         mark = QColor("#ffdc57")
+        # Faint time gridlines under the lanes make positions easier to read.
+        line = QColor(color("divider"))
+        p.save(); p.setClipRect(QRectF(self.HEADER, self.RULER, self.width() - self.HEADER, self.height()))
+        p.setPen(QPen(line, 1))
+        for x in grid:
+            p.drawLine(QPointF(x, self.RULER), QPointF(x, self.height()))
+        p.restore()
         for index, lane in enumerate(self.data):
             top = self._lane_top(index)
             selected = lane["key"] == self.selected
@@ -551,6 +615,9 @@ class TrackView(QWidget):
             p.save(); p.setClipRect(lanes_area)
             track = QRectF(self.HEADER, top + 2, self.width() - self.HEADER, self.LANE - 4)
             p.fillRect(track, color("surface"))
+            p.setPen(QPen(line, 1))
+            for x in grid:
+                p.drawLine(QPointF(x, top + 2), QPointF(x, top + self.LANE - 2))
             fill = QColor(swatch)
             fill.setAlphaF(.85 if lane["enabled"] else .3)
             for x0, x1 in self._spans(lane["runs"], half):
@@ -576,11 +643,11 @@ class TrackView(QWidget):
                 marker = QPainterPath()
                 marker.moveTo(mid - 3.5, top); marker.lineTo(mid + 3.5, top); marker.lineTo(mid, top + 5); marker.closeSubpath()
                 p.fillPath(marker, warn)
-            p.setPen(QPen(color("bg"), 1))
+            p.setPen(QPen(color("bg"), 1.5))
             shown = set()
             for frame, kind in lane["keys"]:
                 if not self.view0 - 1 <= frame <= self.view1 + 1: continue
-                x, y, r = self._x(frame), top + self.LANE / 2, 4.5 if kind != "brush" else 3.
+                x, y, r = self._x(frame), top + self.LANE / 2, 6. if kind != "brush" else 4.
                 if (round(x), kind) in shown: continue
                 shown.add((round(x), kind))
                 path = QPainterPath()
@@ -654,6 +721,10 @@ class TrackView(QWidget):
                 if implicit and self.selection == {key: [[frame, frame]]}:
                     self.clear_selection()
             return
+        if event.button() == Qt.MouseButton.MiddleButton and self.zoomed():
+            self._dragging = ("pan", pos.x(), self.view0)  # Grab the timeline and move it.
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         self._dragging = None
@@ -707,7 +778,11 @@ class TrackView(QWidget):
 
     def mouseMoveEvent(self, event):
         pos = event.position()
-        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
+        if isinstance(self._dragging, tuple) and event.buttons() & Qt.MouseButton.MiddleButton:
+            _, x, start = self._dragging
+            self.set_view_start(start - (pos.x() - x) / self._scale())
+            return
+        if isinstance(self._dragging, str) and event.buttons() & Qt.MouseButton.LeftButton:
             frame = self._frame_at(pos.x())
             if self._dragging.startswith("mark-"):
                 a, b = self.marks
@@ -734,7 +809,7 @@ class TrackView(QWidget):
                                 else tr("Drag to move {mark}.", mark=name.upper()))
                 return
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.setToolTip(tr("Click or drag to move the playhead. Double-click to show the whole timeline. Right-click to set A or B for rendering.")
+            self.setToolTip(tr("Click or drag to move the playhead. Double-click to show the whole timeline. Right-click to set A or B for rendering. Middle-drag moves a zoomed timeline.")
                             if pos.x() >= self.HEADER else "")
             return
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -757,6 +832,8 @@ class TrackView(QWidget):
         self.setToolTip(tip)
 
     def mouseReleaseEvent(self, _event):
+        if isinstance(self._dragging, tuple):
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._dragging = None
 
     def wheelEvent(self, event):

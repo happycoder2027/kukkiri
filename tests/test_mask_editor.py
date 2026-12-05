@@ -2877,3 +2877,34 @@ def test_closing_during_a_render_stops_it_then_closes(dialog,monkeypatch):
     from PySide6.QtWidgets import QApplication
     for _ in range(5): QApplication.instance().processEvents()
     assert closed
+
+
+def test_zoomed_timeline_scrolls_with_its_bar_and_resizes_with_the_divider(dialog):
+    d=dialog
+    assert not d.track_bar.isVisibleTo(d)
+    d.tracks.MIN_SPAN=1  # The generated clip has only 6 frames.
+    d.tracks.show_range(1,1)
+    assert d.track_bar.isVisibleTo(d)
+    d.track_bar.setValue(d.track_bar.maximum())
+    assert abs(d.tracks.view1-(d.stop_frame-1))<1e-6
+    d.tracks.show_all()
+    assert not d.track_bar.isVisibleTo(d)
+    assert d.view_splitter.count()==2 and d.view_splitter.widget(1).isAncestorOf(d.tracks)
+
+
+def test_canvas_label_shows_the_objects_key_state(dialog):
+    from kukkiri import mask_objects as objects, mask_motion as motion, mask_tracks
+    d=dialog
+    region=objects.create(d.project,'Generated cup',0,6)
+    for f in (1,4): masks.set_brush(region,f,np.pad(np.ones((20,30),bool),((20,24),(30,36))),np.zeros((64,96),bool))
+    region['start'],region['end']=0,5
+    motion.add(region,1,(64,96)); motion.add(region,4,(64,96))
+    d._list(); d._select_id(region['id'])
+    def green_pixels():
+        d.canvas.repaint()
+        image=d.canvas.grab().toImage()
+        return sum(image.pixelColor(x,y).name()=='#3fb97a' for x in range(0,image.width(),1) for y in range(0,min(image.height(),400)))
+    d.timeline.setValue(1)
+    assert mask_tracks.key_state(d.project,region,1)=='start' and green_pixels()>0
+    d.timeline.setValue(2)
+    assert mask_tracks.key_state(d.project,region,2)=='keyed' and green_pixels()==0
