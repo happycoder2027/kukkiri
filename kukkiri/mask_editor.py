@@ -955,7 +955,10 @@ class MaskReviewDialog(QDialog):
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
         def load_project():
-            project=masks.load(self.project_path,self.read_src) if self.project_path.exists() else masks.inspect_source(self.read_src)
+            # Mask payloads checked on load (by content); saving re-checks only new ones.
+            self.checked_masks={}
+            project=(masks.load(self.project_path,self.read_src,_checked_masks=self.checked_masks) if self.project_path.exists()
+                     else masks.inspect_source(self.read_src))
             if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
             return project
         self.project=run_project_io(parent,load_project,"Loading mask project…")
@@ -2111,7 +2114,7 @@ class MaskReviewDialog(QDialog):
             directory=Path(self.render_temp.name)
             snapshot=directory/(self.src.stem+kproject.MASK_SUFFIX)
             def save():
-                masks.save(self.project,snapshot)
+                masks.save(self.project,snapshot,_checked_masks=self._checked_masks())
                 return render_preview.mask_digest(self.project)
             self.preview_project_digest=run_project_io(self,save,'Preparing masks for rendering…')
             self._preview_digest_initialized=True
@@ -2389,7 +2392,7 @@ class MaskReviewDialog(QDialog):
         path,_=QFileDialog.getSaveFileName(self,tr("Save mask project as…"),str(suggested),"Mask projects (*.json)")
         if not path: return
         try:
-            run_project_io(self,lambda:masks.save(self.project,Path(path)),"Saving mask project…")
+            run_project_io(self,lambda:masks.save(self.project,Path(path),_checked_masks=self._checked_masks()),"Saving mask project…")
             self.project_path=Path(path)
             self.dirty=False
             self._sync_project_choices()
@@ -3054,6 +3057,12 @@ class MaskReviewDialog(QDialog):
         summary=(tr("Linked frames: {start}–{end}",start=run[0],end=run[1]) if region['enabled'] and data is not None
                  and data['id']==region['id'] and run is not None else text)
         self._set_continuity_hint(region.get('object_name',name)+" · "+summary,tag+"\n"+text)
+
+    def _checked_masks(self):
+        """Mask payloads known to be valid (keyed by content), bounded in size."""
+        checked=self.__dict__.setdefault('checked_masks',{})
+        if len(checked)>2_000_000: checked.clear()
+        return checked
 
     def _busy(self):
         # A review render runs from its own mask snapshot and does not block editing.
@@ -4227,7 +4236,9 @@ class MaskReviewDialog(QDialog):
                 return
             self.timer.stop()
             def load_project():
-                project=masks.load(Path(path),self.read_src)
+                checked={}
+                project=masks.load(Path(path),self.read_src,_checked_masks=checked)
+                self.checked_masks=checked
                 if "original_masks" not in project: project["original_masks"]=masks.original_snapshot(project)
                 return project
             project=run_project_io(self,load_project,"Loading mask project…")
@@ -4528,7 +4539,7 @@ class MaskReviewDialog(QDialog):
     def _import_detection(self):
         # Large scans (hundreds of thousands of frames) take seconds to parse,
         # validate and merge; one validation cache serves all of it.
-        checked = {}
+        checked = self._checked_masks()  # The merged result then saves without re-checking.
         project = masks.load(self.scan_output, self.read_src, _checked_masks=checked)
         detected_project = project
         if getattr(self,'scan_missing',False):
@@ -4687,7 +4698,7 @@ class MaskReviewDialog(QDialog):
             self.canvas.finish_stroke()
             self.timer.stop()
             def write_project():
-                masks.save(self.project,self.project_path)
+                masks.save(self.project,self.project_path,_checked_masks=self._checked_masks())
                 return masks.fingerprint(self.project)
             self.saved_fingerprint=run_project_io(self,write_project,"Saving mask project…")
             self.dirty = False

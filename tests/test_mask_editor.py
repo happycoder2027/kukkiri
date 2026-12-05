@@ -736,7 +736,7 @@ def test_save_failure_keeps_edits_and_previous_file_intact(dialog,monkeypatch):
     dialog.dirty=True
     warnings=[]
     monkeypatch.setattr(editor.QMessageBox,"warning",lambda *args:warnings.append(args[-1]))
-    def fail(*args): raise OSError("generated write failure")
+    def fail(*args,**kwargs): raise OSError("generated write failure")
     monkeypatch.setattr(masks,"save",fail)
     dialog._save()
     assert dialog.dirty and dialog.isVisible()

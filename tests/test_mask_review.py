@@ -709,3 +709,29 @@ def test_original_masks_survive_save_reload_without_becoming_restore_inputs(proj
     assert loaded["original_masks"]["regions"][0]["enabled"] is True
     assert loaded["regions"][0]["enabled"] is False
     assert "original_masks" not in masks.project_without_original(loaded)
+
+
+def test_save_rechecks_only_masks_not_checked_before_and_backups_survive_more_saves(project, tmp_path, monkeypatch):
+    path = tmp_path / "generated.json"
+    masks.add_region(project, 1, [[.1, .1], [.5, .1], [.5, .5], [.1, .5]], 1, 3)
+    masks.set_brush(project["regions"][0], 2, np.ones((80, 100), bool), np.zeros((80, 100), bool))
+    masks.save(project, path)
+    checked = {}
+    loaded = masks.load(path, _checked_masks=checked)
+    assert checked
+    decoded = []
+    original = masks._mask_payload
+    monkeypatch.setattr(masks, "_mask_payload", lambda value: decoded.append(1) or original(value))
+    masks.save(loaded, path, _checked_masks=checked)
+    assert not decoded  # Nothing new to check.
+    stroke = np.zeros((80, 100), bool); stroke[10:30, 20:60] = True
+    masks.set_brush(loaded["regions"][0], 3, stroke, np.zeros((80, 100), bool))
+    masks.save(loaded, path, _checked_masks=checked)
+    assert decoded  # The new brush payload is checked.
+    second = path.read_bytes()
+    masks.set_brush(loaded["regions"][0], 1, np.ones((80, 100), bool), np.zeros((80, 100), bool))
+    masks.save(loaded, path, _checked_masks=checked)
+    # The backup keeps the previous save even though it is linked, not copied.
+    assert path.with_name(path.name + ".bak").read_bytes() == second != path.read_bytes()
+    masks.save(loaded, path, _checked_masks=checked)
+    assert path.with_name(path.name + ".bak").read_bytes() != second

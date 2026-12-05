@@ -368,9 +368,11 @@ def original_project(project):
                 scanned_ranges=original.get("scanned_ranges", []))
 
 
-def save(project: dict, path: Path, *, validated=False) -> None:
-    """``validated``: the caller just validated this exact, unchanged object."""
-    if not validated: validate(project)
+def save(project: dict, path: Path, *, validated=False, _checked_masks=None) -> None:
+    """``validated``: the caller just validated this exact, unchanged object.
+    ``_checked_masks``: payloads already checked (by content, e.g. on load), so
+    only new or edited masks are decompressed again."""
+    if not validated: validate(project, _checked_masks=_checked_masks)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
@@ -379,7 +381,11 @@ def save(project: dict, path: Path, *, validated=False) -> None:
     if path.exists():
         backup = path.with_name(path.name + ".bak")
         backup_temp = backup.with_name(backup.name + ".tmp")
-        shutil.copyfile(path, backup_temp)
+        backup_temp.unlink(missing_ok=True)
+        try:
+            os.link(path, backup_temp)  # The old file's bytes, without copying them.
+        except OSError:
+            shutil.copyfile(path, backup_temp)  # File systems without hard links.
         os.replace(backup_temp, backup)
     os.replace(temp, path)
 
