@@ -161,7 +161,7 @@ The command line keeps the old behaviour unless given a project:
 ### Tuning restoration coverage
 
 To test this checkout on Windows using an existing kukkiri installation, run
-`powershell -ExecutionPolicy Bypass -File E:\kukkiri\run-local.ps1` (adjust the checkout path if needed).
+`powershell -ExecutionPolicy Bypass -File .\run-local.ps1` from the checkout folder.
 The launcher creates an ignored `.local-runtime` folder, loads this checkout in both the GUI and its workers,
 and reuses the installed dependencies and model locations. It does not replace installed application files.
 Use `-RuntimeDir "C:\path\to\kukkiri"` for an installation in a different location, or `-Cli restore --help`
