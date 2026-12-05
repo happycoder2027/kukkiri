@@ -2,6 +2,8 @@
 from types import SimpleNamespace
 import threading
 import zlib
+import struct
+import json
 
 import cv2
 import numpy as np
@@ -66,6 +68,30 @@ def test_binary_and_legacy_journal_roundtrip_identical_pixels_and_optional_masks
         if binary:
             with pytest.raises(ValueError): checkpoint.decode_batch(raw[:-1])
             with pytest.raises(ValueError): checkpoint.decode_batch(raw+b'extra')
+
+
+def test_box_local_journal_stores_only_crops_and_reads_older_full_frame_batches(monkeypatch):
+    from kukkiri.box_mask import BoxMask
+    mask=np.zeros((720,1280),bool);mask[300:340,500:560]=True;mask[310:320,510:520]=False
+    empty=np.zeros((720,1280),bool)
+    detections=[[Detection((500,300,560,340),.75,0,BoxMask.from_dense(mask)),Detection((0,0,1,1),.5,0,empty)]]
+    histogram=torch.zeros(512)
+    raw=zlib.decompress(checkpoint.encode_batch([False],detections,histogram))
+    assert raw.startswith(checkpoint.BOX_MAGIC) and len(raw)<4096  # a full frame alone is 115,200 bytes
+    _,actual=checkpoint.decode_batch(raw)
+    assert isinstance(actual[0][0].mask,BoxMask) and np.array_equal(actual[0][0].mask.dense(),mask)
+    assert not actual[0][1].mask.any() and actual[0][1].mask.shape==(720,1280)
+    monkeypatch.setenv('KUKKIRI_DETECT_BOX_MASKS','0')
+    _,dense=checkpoint.decode_batch(raw)
+    assert type(dense[0][0].mask) is np.ndarray and np.array_equal(dense[0][0].mask,mask)
+    # Journals written before box-local storage still replay.
+    header=json.dumps(dict(cuts=[False],histogram=[0.]*512,detections=[[dict(box=[500,300,560,340],score=.75,label=0,
+                      mask={'shape':[720,1280],'bytes':115200})]]),separators=(',',':')).encode()
+    old=checkpoint.MAGIC+struct.pack('<I',len(header))+header+np.packbits(mask).tobytes()
+    _,legacy=checkpoint.decode_batch(old)
+    assert np.array_equal(np.asarray(legacy[0][0].mask),mask)
+    for broken in (raw[:-1],raw+b'x'):
+        with pytest.raises(ValueError): checkpoint.decode_batch(broken)
 
 
 def generated_video(tmp_path):
