@@ -34,7 +34,7 @@ or keep them until no longer needed. CLI equivalents:
 
 ```powershell
 kukkiri restore input.mp4 --mask-project masks.json --render-cache-gb 10
-kukkiri restore input.mp4 --mask-project masks.json --render-cache-dir E:\kukkiri-cache
+kukkiri restore input.mp4 --mask-project masks.json --render-cache-dir D:\kukkiri-cache
 kukkiri restore input.mp4 --mask-project masks.json --no-render-cache
 ```
 
