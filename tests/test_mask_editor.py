@@ -1,3 +1,4 @@
+from pathlib import Path
 import cv2
 import numpy as np
 import pytest
@@ -2168,18 +2169,21 @@ def test_rendered_preview_anchor_selection_undo_and_save_use_snapshot_ownership(
     assert d.canvas.display_frame is None and not d.anchor_set.isEnabled()
 
 
-def test_review_render_saves_starts_follows_and_stops_without_closing_editor(dialog,monkeypatch):
+def test_review_render_uses_a_snapshot_follows_and_stops_without_saving(dialog,monkeypatch):
     from kukkiri import render_preview
     d=dialog; calls=[]
+    before=d.project_path.read_bytes() if d.project_path.exists() else None
     masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
     d._list(); d._refresh(); d.dirty=True
     d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
     d.render_through.setValue(2)
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append((program,args)))
     d._render_review()
-    assert d.render_worker is not None and d.canvas.read_only and not d.dirty
-    assert masks.load(d.project_path)['regions']
+    assert d.render_worker is not None and d.canvas.read_only and d.dirty
+    assert (d.project_path.read_bytes() if d.project_path.exists() else None)==before
     args=calls[0][1]
+    snapshot=Path(args[args.index('--mask-project')+1])
+    assert snapshot!=d.project_path and masks.load(snapshot)['regions']
     assert float(args[args.index('--duration')+1])==.5
     assert float(args[args.index('--start')+1])==0.
     assert '--mask-project' in args and not d.object_group.isEnabled()
@@ -2434,3 +2438,28 @@ def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, mon
     np.testing.assert_array_equal(masks.region_at(dialog.project["regions"][0], 3, (64, 96)).mask,
                                   masks.unpack_mask(region["samples"]["3"]["mask"]))
     assert masks.region_at(dialog.project["regions"][0], 0, (64, 96)).box[0] >= 57
+
+
+def test_video_settings_stay_with_the_video_not_the_shared_defaults(tmp_path, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "generated-settings.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 6, (96, 64))
+    for fi in range(3): writer.write(np.full((64, 96, 3), 50 + fi, np.uint8))
+    writer.release()
+    parent = QWidget()
+    parent.settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    d = editor.MaskReviewDialog(parent, path, can_detect=False, sensitivity="high", gap=9, threshold=.3,
+                                mask_padding=4, video_settings=True)
+    try:
+        d.detector_controls.backend.setCurrentIndex(d.detector_controls.backend.count() - 1)
+        d.gap_box.setValue(11)
+        assert not parent.settings.contains("detector_backend")
+        chosen = d.chosen_settings()
+        assert (chosen["sensitivity"], chosen["gap"], chosen["custom_confidence"], chosen["mask_padding"]) == ("high", 11, "true", 4)
+        assert chosen["confidence"] == pytest.approx(.3) and d.gap == 11
+    finally:
+        d.dirty = False
+        d.reject(); d.deleteLater(); parent.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

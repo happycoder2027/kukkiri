@@ -17,6 +17,8 @@ from kukkiri.cli import LTX_MIN_VRAM_GB, VIDEO_EXTS, _seconds, collect_videos
 from kukkiri.constants import DISCORD_INVITES, HF_REPO, PUBLIC_REPO
 from kukkiri.i18n import LANGUAGES, set_language, system_language, tr
 from kukkiri.mux import partial_path
+from kukkiri.detector_controls import detector_arguments
+from kukkiri import project as kproject
 from kukkiri.split import BUSY_EXIT, job_dir
 from kukkiri.weights import MODELS as ALL_MODELS
 from kukkiri.weights import default_dir, download_size, is_ltx, missing, version_of
@@ -371,12 +373,23 @@ def _cache_report_text(report):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, project: kproject.Project | None = None) -> None:
         super().__init__()
         from kukkiri import __version__
 
         self.setWindowTitle(f"kukkiri {__version__}")
-        self.settings = QSettings("kukkiri", "kukkiri")
+        self.settings = self.app_settings = QSettings("kukkiri", "kukkiri")
+        # With a project, cuts, mask choices, per-video detection settings and
+        # export settings live in its project.json; app-wide preferences stay
+        # in QSettings. Without one (tests, scripts) everything is QSettings.
+        self.project = project
+        if project is not None:
+            from kukkiri.gui_project import ProjectSettings, remember
+
+            kproject.activate(project)
+            self.settings = ProjectSettings(self.app_settings, project)
+            remember(self.app_settings, project)
+            self.setWindowTitle(f"{project.name} — kukkiri {__version__}")
         if not QApplication.instance().property("kukkiri_theme"):
             apply_theme(QApplication.instance(), self.settings.value("theme", "dark") or "dark")
         self.resize(1280, 780)
@@ -480,7 +493,7 @@ class MainWindow(QMainWindow):
         self.render_cache=QCheckBox()
         self._t(self.render_cache.setText,"Reuse restored AI clips")
         self.render_cache.setChecked(self.settings.value("render_cache","true")=="true")
-        self._t(self.render_cache.setToolTip,"Reuse unchanged AI results after editing masks. Blending is replayed in order. Each source video uses a sibling <filename>.kukkiri-cache folder with its own disk budget.")
+        self._t(self.render_cache.setToolTip,"Reuse unchanged AI results after editing masks. Blending is replayed in order. Each video has its own cache folder with its own disk budget.")
         self.render_cache_gb=QDoubleSpinBox()
         self.render_cache_gb.setRange(.1,10000.)
         self.render_cache_gb.setDecimals(1)
@@ -687,7 +700,8 @@ class MainWindow(QMainWindow):
                             (self.pause_btn.setToolTip, "Pause the restore to use the PC for something else. Resume carries on where it stopped."),
                             (self.watch_btn.setText, "Watch"),
                             (self.watch_btn.setToolTip, "Play the video being restored while it is restored, in VLC"),
-                            (self.log_btn.setText, "Log"), (self.outdir.setPlaceholderText, "next to each input"),
+                            (self.log_btn.setText, "Log"),
+                            (self.outdir.setPlaceholderText, "project output folder" if self.project else "next to each input"),
                             (self.save_log_action.setText, "Save log…"),
                             (self.support_action.setText, "Support…"),
                             (self.previews.setToolTip, "Also write up to 3 short side-by-side clips (with a kukkiri "
@@ -708,6 +722,16 @@ class MainWindow(QMainWindow):
         logo.setPixmap(QIcon(str(Path(__file__).with_name("icon.png"))).pixmap(22, 22))
         top_row.addWidget(logo)
         top_row.addWidget(ui_label("kukkiri", role="brand"))
+        top_row.addSpacing(10)
+        self.project_btn = QToolButton()
+        self.project_btn.setObjectName("outlined")
+        self.project_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.project_menu = QMenu(self.project_btn)
+        self.project_menu.aboutToShow.connect(self._fill_project_menu)
+        self.project_btn.setMenu(self.project_menu)
+        self.project_btn.setText(self.project.name if self.project else tr("No project"))
+        self._t(self.project_btn.setToolTip, "Projects keep each set of videos' masks, caches, cut ranges and settings in one folder, away from the videos.")
+        top_row.addWidget(self.project_btn)
         top_row.addStretch(1)
         self.meters = Meters(max(0, self._gpu()))
         self.meter_label = ui_label(role="mono")
@@ -778,6 +802,7 @@ class MainWindow(QMainWindow):
         side.addSpacing(10)
         side.addWidget(text("Detection", "heading"))
         field("Detection sensitivity", self.sensitivity)
+        side.addWidget(text("Default for videos without reviewed masks. Review masks sets a video's own detection.", "hint", True))
         side.addSpacing(6)
         side.addWidget(text("Output", "heading"))
         field("Video format", self.codec)
@@ -835,6 +860,8 @@ class MainWindow(QMainWindow):
         self._timer.start(2000)
         self.meter_label.setText(self.meters.text())
         self._retranslate()
+        if self.project is not None:
+            self._load_project_videos()
         self._update_requeue()
         QTimer.singleShot(2000, self._check_update)
 
@@ -872,8 +899,8 @@ class MainWindow(QMainWindow):
         ui_set_role(self.mode_note, "warning")
         restoration.add_row(self.compile_ltx)
 
-        detection = page("detection", "Detection", "Detection",
-                         "How mosaics are found and tracked. Changes apply to the next detection run, not to saved masks.")
+        detection = page("detection", "Detection", "Detection defaults",
+                         "How mosaics are found and tracked in videos whose masks you have not reviewed. To change one video, open Review masks; its choices are saved with that video.")
         detection.add_section(text("Mosaic detector"))
         detection.add_widget(self.detector_controls)
         detection.add_row(self.custom_confidence, self.confidence, hint_from=self.confidence)
@@ -958,7 +985,7 @@ class MainWindow(QMainWindow):
     def _update_queue_count(self) -> None:
         if not hasattr(self, "queue_count"):
             return
-        running = sum(1 for job in self.jobs if job.status not in ("Waiting", "Done", "Stopped")
+        running = sum(1 for job in self.jobs if job.status not in ("Waiting", "Done", "Stopped", "Missing")
                       and not job.status.startswith(("Skipped", "Failed")))
         count = tr("1 video") if len(self.jobs) == 1 else tr("{n} videos", n=len(self.jobs))
         self.queue_count.setText(count + (" · " + tr("{n} running", n=running) if running else ""))
@@ -969,10 +996,18 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         status = self.jobs[row].status
-        name = ("success_text" if status == "Done" else "danger_text" if status.startswith("Failed")
+        name = ("success_text" if status == "Done" else "danger_text" if status.startswith(("Failed", "Missing"))
                 else "warning_text" if status.startswith(("Skipped", "Stopped", "Paused")) else
                 "muted" if status == "Waiting" else "text")
         item.setForeground(ui_color(name))
+
+    def _status_text(self, job: Job) -> str:
+        if job.status == "Waiting" and job.mask_project:
+            entry = self._entry(job.src)
+            if entry and entry.get("output_masks") and entry["output_masks"] != self._mask_stamp(job.mask_project):
+                return tr("Waiting · masks changed")
+            return tr("Waiting · masks reviewed")
+        return tr(job.status, **(job.status_args or {}))
 
     def _row_menu(self, pos) -> None:
         row = self.table.rowAt(pos.y())
@@ -989,6 +1024,9 @@ class MainWindow(QMainWindow):
         section.setEnabled(single and job.status == "Waiting")
         watch = menu.addAction(tr("Watch"), lambda: self._open_output(row, 0))
         watch.setEnabled(self._watchable(row) is not None or job.status == "Done")
+        if self.project is not None:
+            locate = menu.addAction(tr("Locate moved video…"), lambda: self._relink(row))
+            locate.setEnabled(single and self.proc is None and job.status == "Missing")
         menu.addSeparator()
         for button in (self.requeue_btn, self.clear_cut_btn, self.cache_report_btn):
             action = menu.addAction(button.text(), button.click)
@@ -1590,35 +1628,72 @@ class MainWindow(QMainWindow):
 
 
     def add_files(self, paths: list[str]) -> None:
+        known = {kproject._key(j.src) for j in self.jobs}
+        added = False
         for path in collect_videos(paths):
             if path.suffix.lower() not in VIDEO_EXTS:
                 continue
-            start,duration=self._load_section(path)
-            job = Job(path, start, duration)
-            saved_masks = self._load_mask_project(path) or path.with_suffix(".kukkiri-masks.json")
-            if saved_masks.exists():
-                job.mask_project = saved_masks
-                self.full_frame.setChecked(False)
-            self.jobs.append(job)
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            for c, text in enumerate([path.name, "", _section_text(job), tr(job.status), "", "", ""]):
-                self.table.setItem(r, c, QTableWidgetItem(text))
-            self._paint_status(r)
-            if job.mask_project:
-                self.table.item(r, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
-                self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
-            self._trim_button(r, job)
-            bar = QProgressBar()
-            bar.setRange(0, 1000)
-            bar.setTextVisible(False)
-            self.table.setCellWidget(r, _PROGRESS, bar)
+            if self.project is not None:
+                path = path.absolute()
+                if kproject._key(path) in known:
+                    continue
+                known.add(kproject._key(path))
+                self.project.add(path, save=False)
+                added = True
+            self._add_row(path)
+        if added:
+            self.project.save()
         self._update_queue_count()
         self._restore_cache_controls()
         self._refresh_cache_overview()
 
+    def _add_row(self, path: Path) -> None:
+        start,duration=self._load_section(path)
+        job = Job(path, start, duration)
+        saved_masks = self._load_mask_project(path) or kproject.default_mask_path(path)
+        if saved_masks.exists():
+            job.mask_project = saved_masks
+            self.full_frame.setChecked(False)
+        if self.project is not None:
+            entry = self.project.find(path)
+            if not path.is_file():
+                job.status = "Missing"
+            elif entry and entry.get("output") and Path(entry["output"]).is_file() and \
+                    entry.get("output_masks") == self._mask_stamp(job.mask_project):
+                job.status, job.output = "Done", Path(entry["output"])
+        self.jobs.append(job)
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        for c, text in enumerate([path.name, "", _section_text(job), self._status_text(job), "", "", ""]):
+            self.table.setItem(r, c, QTableWidgetItem(text))
+        self._paint_status(r)
+        if job.status == "Done":
+            self.table.item(r, 0).setToolTip(str(job.output))
+        if job.mask_project:
+            self.table.item(r, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
+            self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
+        self._trim_button(r, job)
+        bar = QProgressBar()
+        bar.setRange(0, 1000)
+        bar.setTextVisible(False)
+        if job.status == "Done":
+            bar.setValue(1000)
+        self.table.setCellWidget(r, _PROGRESS, bar)
+
+    def _entry(self, source):
+        return self.project.find(source) if self.project is not None else None
+
+    @staticmethod
+    def _mask_stamp(path):
+        stamp = kproject.fingerprint(path) if path else None
+        return dict(stamp, path=str(Path(path).absolute())) if stamp else None
+
     def _remember_mask_project(self,job):
         if not job.mask_project: return
+        entry=self._entry(job.src)
+        if entry is not None:
+            self.project.set_mask_path(entry,job.mask_project)
+            return
         try:
             stamp=job.src.stat()
             key=_section_key(job.src).replace("sections/","mask_projects/",1)
@@ -1627,6 +1702,10 @@ class MainWindow(QMainWindow):
         except OSError: pass
 
     def _load_mask_project(self,source):
+        if self.project is not None:
+            entry=self._entry(source)
+            path=self.project.mask_path(entry) if entry else None
+            return path if path is not None and path.is_file() else None
         try:
             key=_section_key(source).replace("sections/","mask_projects/",1)
             saved=json.loads(self.settings.value(key,"") or "{}")
@@ -1640,7 +1719,10 @@ class MainWindow(QMainWindow):
         job = self.jobs[row]
         job.start, job.duration = _section_times(start,duration)
         key=_section_key(job.src)
-        if not (job.start or job.duration):
+        entry=self._entry(job.src)
+        if entry is not None:
+            self.project.update(entry,start=job.start,duration=job.duration)
+        elif not (job.start or job.duration):
             self.settings.remove(key)
         else:
             try:
@@ -1654,6 +1736,12 @@ class MainWindow(QMainWindow):
         self._update_requeue()
 
     def _load_section(self, source):
+        entry=self._entry(source)
+        if entry is not None:
+            try:
+                return _section_times(entry.get("start") or "",entry.get("duration") or "")
+            except (ValueError,TypeError):
+                return "",""
         try:
             saved=json.loads(self.settings.value(_section_key(source),"") or "{}")
             stat=source.stat()
@@ -1703,32 +1791,36 @@ class MainWindow(QMainWindow):
         try:
             from kukkiri.mask_editor import MaskReviewDialog
 
+            detection = self._detection(job)
+            entry = self._entry(job.src)
             dialog = MaskReviewDialog(self, job.src, project_path=job.mask_project, weights=self.weights.text(),
-                                      model=self.model.currentData(), sensitivity=self.sensitivity.currentData(),
-                                      threshold=self.confidence.value() if self.custom_confidence.isChecked() else None,
+                                      model=self.model.currentData(), sensitivity=detection["sensitivity"],
+                                      threshold=float(detection["confidence"]) if detection["custom_confidence"] == "true" else None,
                                       temporal_smoothing=self.temporal_smoothing.value()/100,
-                                      detector_backend=self.detector_controls.backend.currentData(),
-                                      detector_weights=self.detector_controls.weights.text(),
-                                      mask_padding=self.mask_padding.value(),
+                                      detector_backend=detection["detector_backend"],
+                                      detector_weights=detection["detector_weights"],
+                                      mask_padding=int(detection["mask_padding"]),
+                                      video_settings=entry is not None,
                                       processing_max_pixels=1920*1088 if self.max_1080p.isChecked() else None,
                                       render_options=self._review_render_options() if self.proc is None else None,
-                                      gap=self.gap.value(), gpu=max(0, self._gpu()), can_detect=self.proc is None,
+                                      gap=int(detection["gap"]), gpu=max(0, self._gpu()), can_detect=self.proc is None,
                                       start_s=_seconds(job.start or "0"),
                                       duration_s=_seconds(job.duration) if job.duration else None)
             result=dialog.exec()
-            if hasattr(dialog,"detector_controls"):
+            if entry is None and hasattr(dialog,"detector_controls"):
                 selected=dialog.detector_controls.backend.currentData()
                 self.detector_controls.backend.setCurrentIndex(self.detector_controls.backend.findData(selected))
                 self.detector_controls.weights.setText(dialog.detector_controls.weights.text())
             if result == QDialog.DialogCode.Accepted:
-                if hasattr(dialog,"mask_padding"): self.mask_padding.setValue(dialog.mask_padding.value())
+                if entry is not None and hasattr(dialog,"chosen_settings"):
+                    self.project.set_video_settings(entry,dialog.chosen_settings())
+                elif hasattr(dialog,"mask_padding"): self.mask_padding.setValue(dialog.mask_padding.value())
                 job.mask_project = dialog.project_path
                 self._remember_mask_project(job)
                 self._update_cache_report()
                 self.full_frame.setChecked(False)
                 self.table.item(row, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
-                if job.status != "Waiting":
-                    self._set(row, "Waiting", 0, "", "")
+                self._set(row, "Waiting", 0, "", "")
                 self.log.appendPlainText(f"{tr('Reviewed masks')}: {job.mask_project}")
                 if hasattr(dialog, "project"):
                     from kukkiri.mask_review import fingerprint
@@ -1740,6 +1832,130 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, tr("Review masks"), str(e))
         finally:
             self._refresh_cache_overview()
+
+    def _detection(self, job: Job) -> dict:
+        """Detection settings for one video: the defaults, then its own choices from the reviewer."""
+        values = {"detector_backend": self.detector_controls.backend.currentData(),
+                  "detector_weights": self.detector_controls.weights.text(),
+                  "sensitivity": self.sensitivity.currentData(),
+                  "custom_confidence": "true" if self.custom_confidence.isChecked() else "false",
+                  "confidence": self.confidence.value(), "gap": self.gap.value(),
+                  "min_track_length": self.min_track_length.value(), "mask_padding": self.mask_padding.value()}
+        entry = self._entry(job.src)
+        if entry is not None:
+            values.update({k: v for k, v in (entry.get("settings") or {}).items() if k in values})
+        return values
+
+    # ---- projects ------------------------------------------------------------
+    def _load_project_videos(self) -> None:
+        for entry in self.project.videos:
+            self._add_row(Path(entry["path"]))
+        self._update_queue_count()
+        missing = sum(job.status == "Missing" for job in self.jobs)
+        if missing:
+            self._status("Some videos in this project were moved or deleted. Right-click one and choose Locate moved video.")
+
+    def _fill_project_menu(self) -> None:
+        from kukkiri.gui_project import recent
+
+        menu = self.project_menu
+        menu.clear()
+        menu.addAction(tr("New project…"), self._new_project)
+        menu.addAction(tr("Open project…"), self._open_project)
+        recent_menu = menu.addMenu(tr("Recent projects"))
+        current = kproject._key(self.project.root) if self.project else None
+        for path in recent(self.app_settings):
+            if kproject._key(path) != current:
+                recent_menu.addAction(path.name, lambda p=path: self._switch_project(p))
+        recent_menu.setEnabled(not recent_menu.isEmpty())
+        menu.addSeparator()
+        importer = menu.addAction(tr("Move old files beside videos into this project…"), self._import_legacy)
+        importer.setEnabled(self.project is not None and self.proc is None and bool(self.jobs))
+        folder = menu.addAction(tr("Show project folder"),
+                                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.project.root))))
+        folder.setEnabled(self.project is not None)
+
+    def _new_project(self) -> None:
+        from kukkiri.gui_project import default_root
+
+        start = str(self.project.root.parent if self.project else default_root().parent)
+        path, _ = QFileDialog.getSaveFileName(self, tr("New project"), str(Path(start) / ("New project" + kproject.SUFFIX)),
+                                              tr("kukkiri project folder") + f" (*{kproject.SUFFIX})")
+        if not path:
+            return
+        root = Path(path)
+        if not root.name.endswith(kproject.SUFFIX):
+            root = root.with_name(root.name + kproject.SUFFIX)
+        try:
+            self._switch_project(kproject.Project.create(root))
+        except (kproject.ProjectError, OSError) as error:
+            QMessageBox.warning(self, tr("New project"), str(error))
+
+    def _open_project(self) -> None:
+        start = str(self.project.root.parent if self.project else Path.home())
+        path = QFileDialog.getExistingDirectory(self, tr("Open project"), start)
+        if path:
+            self._switch_project(Path(path))
+
+    def _switch_project(self, target) -> None:
+        if self.proc is not None:
+            QMessageBox.information(self, "kukkiri", tr("Stop the current restoration before switching projects."))
+            return
+        try:
+            project = target if isinstance(target, kproject.Project) else kproject.Project.open(target)
+        except kproject.ProjectError as error:
+            QMessageBox.warning(self, tr("Open project"), str(error))
+            return
+        window = MainWindow(project)
+        _WINDOWS.append(window)
+        window.setGeometry(self.geometry())
+        window.show()
+        self.close()
+
+    def _relink(self, row: int) -> None:
+        job = self.jobs[row]
+        entry = self._entry(job.src)
+        if entry is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, tr("Locate moved video"), str(job.src.parent if job.src.parent.is_dir() else Path.home()),
+                                              tr("Videos") + " (" + " ".join(f"*{e}" for e in sorted(VIDEO_EXTS)) + ")")
+        if not path:
+            return
+        if entry.get("fingerprint") and kproject.fingerprint(path) != entry["fingerprint"] and QMessageBox.question(
+                self, tr("Locate moved video"),
+                tr("This file's size or date differs from the video that was added. Its masks may not match. Use it anyway?")
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.project.relink(entry["id"], path)
+        job.src = Path(path).absolute()
+        job.mask_project = self._load_mask_project(job.src)
+        self.table.item(row, 0).setText(job.src.name)
+        self._set(row, "Waiting", 0, "", "")
+
+    def _import_legacy(self) -> None:
+        found = {job.src: kproject.legacy_files(job.src) for job in self.jobs if job.status != "Missing"}
+        count = sum(len(paths) for files in found.values() for paths in files.values())
+        if not count:
+            QMessageBox.information(self, tr("Move old files"), tr("No old mask, cache or checkpoint files were found beside these videos."))
+            return
+        if QMessageBox.question(self, tr("Move old files"),
+                                tr("Move {n} old mask, cache and checkpoint items from beside these videos into this project? The videos themselves are not touched.", n=count)
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        moved = 0
+        for row, job in enumerate(self.jobs):
+            if job.src in found and any(found[job.src].values()):
+                try:
+                    moved += sum(kproject.import_legacy(self.project, job.src).values())
+                except OSError as error:
+                    self.log.appendPlainText(f"{tr('Move old files')}: {error}")
+                job.mask_project = self._load_mask_project(job.src)
+                if job.mask_project:
+                    self.table.item(row, 0).setToolTip(f"{tr('Reviewed masks')}: {job.mask_project}")
+                if job.status == "Waiting":
+                    self._set(row, "Waiting")
+        self.statusBar().showMessage(tr("Moved {n} items into the project.", n=moved), 8000)
+        self._refresh_cache_overview()
 
     def _review_render_options(self):
         """Freeze the active export controls for an editor review subprocess."""
@@ -1817,6 +2033,8 @@ class MainWindow(QMainWindow):
         self._trim_button(b, self.jobs[b])
         if self.current in (a, b):
             self.current = b if self.current == a else a
+        if self.project is not None:
+            self.project.reorder([e["id"] for e in map(self._entry, (j.src for j in self.jobs)) if e])
 
     def _remove_selected(self) -> None:
         import shutil
@@ -1838,6 +2056,9 @@ class MainWindow(QMainWindow):
                         _remove_partial(job.output)
                     finally:
                         _unlock(job_dir(job.output), held)
+            entry = self._entry(job.src)
+            if entry is not None:
+                self.project.remove(entry["id"])
             self.table.removeRow(r)
             del self.jobs[r]
             if self.current is not None and r < self.current:
@@ -1874,7 +2095,7 @@ class MainWindow(QMainWindow):
         if status is not None:
             job = self.jobs[row]
             job.status, job.status_args = status, status_args or None
-            self.table.item(row, _STATUS).setText(tr(status, **status_args))
+            self.table.item(row, _STATUS).setText(self._status_text(job))
             self._paint_status(row)
             self.table.cellWidget(row, _TRIM).setEnabled(status == "Waiting")
         if pct is not None:
@@ -1915,7 +2136,14 @@ class MainWindow(QMainWindow):
             self._update_requeue()
             return
         job = self.jobs[self.current]
-        outdir = Path(self.outdir.text()) if self.outdir.text() else job.src.parent
+        if self.outdir.text():
+            outdir = Path(self.outdir.text())
+        elif self.project is not None:
+            outdir = self.project.output_dir
+            outdir.mkdir(parents=True, exist_ok=True)
+        else:
+            outdir = job.src.parent
+        detection = self._detection(job)
         model = self.model.currentData()
         job.output = outdir / _output_name(job, model)
         n = 2
@@ -1944,15 +2172,16 @@ class MainWindow(QMainWindow):
                 if self.checkpoint_seconds.value()!=120:
                     args += ["--checkpoint-seconds",str(self.checkpoint_seconds.value())]
         if not self.full_frame.isChecked():
-            if not job.mask_project and not self.vr.currentData(): args += self.detector_controls.arguments()
-            if self.custom_confidence.isChecked():
-                args += ["--threshold", str(self.confidence.value())]
-            elif self.sensitivity.currentData() != "normal":
-                args += ["--sensitivity", self.sensitivity.currentData()]
-            for flag, box, default in (("--gap", self.gap, 6), ("--min-track-length", self.min_track_length, 2),
-                                        ("--mask-padding", self.mask_padding, 0)):
-                if box.value() != default:
-                    args += [flag, str(box.value())]
+            if not job.mask_project and not self.vr.currentData():
+                args += detector_arguments(detection["detector_backend"], detection["detector_weights"])
+            if detection["custom_confidence"] == "true":
+                args += ["--threshold", str(detection["confidence"])]
+            elif detection["sensitivity"] != "normal":
+                args += ["--sensitivity", detection["sensitivity"]]
+            for flag, key, default in (("--gap", "gap", 6), ("--min-track-length", "min_track_length", 2),
+                                        ("--mask-padding", "mask_padding", 0)):
+                if int(detection[key]) != default:
+                    args += [flag, str(int(detection[key]))]
         if self.max_1080p.isChecked():
             args.append("--max-1080p")
         if self.skip_check.isChecked() and not self.full_frame.isChecked():
@@ -2051,6 +2280,9 @@ class MainWindow(QMainWindow):
                 job.output.unlink()
             _remove_partial(job.output)
         elif code == 0 or self._done:
+            entry = self._entry(job.src)
+            if entry is not None and job.output:
+                self.project.update(entry, output=str(job.output), output_masks=self._mask_stamp(job.mask_project))
             self._set(row, "Done", 100, "", "")
         elif code == 2:
             reason = self._skip_reason.split("(")[0].strip() or "nothing to restore"
@@ -2198,6 +2430,9 @@ class MainWindow(QMainWindow):
         e.accept()
 
 
+_WINDOWS: list = []
+
+
 def main() -> None:
     if sys.platform == "win32":
         import ctypes
@@ -2208,7 +2443,14 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("kukkiri")
     app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
-    win = MainWindow()
+    from kukkiri.gui_project import startup_project
+
+    try:
+        project = startup_project(QSettings("kukkiri", "kukkiri"))
+    except (kproject.ProjectError, OSError):
+        project = None
+    win = MainWindow(project)
+    _WINDOWS.append(win)
     win.add_files(sys.argv[1:])
     win.show()
     sys.exit(app.exec())

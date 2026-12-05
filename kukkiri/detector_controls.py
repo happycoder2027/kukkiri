@@ -48,8 +48,11 @@ class DetectorControls(QWidget):
         if path: self.weights.setText(path)
 
     def arguments(self):
-        backend=self.backend.currentData()
-        if backend=="rfdetr": return []
-        args=["--detector",backend]
-        if backend=="yolo-custom": args += ["--detector-weights",self.weights.text().strip()]
-        return args
+        return detector_arguments(self.backend.currentData(),self.weights.text())
+
+
+def detector_arguments(backend,weights=""):
+    if not backend or backend=="rfdetr": return []
+    args=["--detector",backend]
+    if backend=="yolo-custom": args += ["--detector-weights",str(weights or "").strip()]
+    return args

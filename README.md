@@ -128,6 +128,36 @@ twice the output's size on the output's disk.
 | `--skip-check` | restore even if the input looks uncensored |
 | `kukkiri check` | test the GPU, driver, disk, model files and ffmpeg |
 
+### Projects
+
+The app works in a **project**: one folder that keeps everything kukkiri makes for a set of videos, so
+nothing is written next to the videos. The project button in the top bar creates, opens and switches
+projects; the app reopens the last one (the first is `Documents\kukkiri\My project.kukkiri`).
+
+```
+Holiday clips.kukkiri/
+  project.json         the queue: each video's path and size/date, cut range, chosen mask file,
+                       its own detection settings, and the project's export settings
+  masks/<video>/       mask files and variants
+  cache/<video>/       reused AI clips, detection progress and review previews
+  checkpoints/<video>/ recovery checkpoints
+  work/                split-job folders while a restore runs
+  output/              restored videos, unless an output folder is set
+```
+
+- **Export settings** (model, format, quality, output folder, cache and recovery) belong to the project.
+  Language, theme, GPU and memory limits and model folders are app-wide.
+- **Detection settings** in the main window and Settings are defaults for videos you have not reviewed.
+  **Review masks** saves the detector, sensitivity, confidence, gap and mask expansion with that video.
+- Reopening a project shows finished videos as done until their masks change.
+- A moved video shows as missing; right-click it and choose **Locate moved video**. Its masks and caches
+  keep working because they are stored by the project, not by file location.
+- **Move old files beside videos into this project** takes over `.kukkiri-masks.json`,
+  `.kukkiri-cache` and `.kukkiri-checkpoints` files from earlier versions, after asking.
+
+The command line keeps the old behaviour unless given a project:
+`kukkiri --project "Holiday clips.kukkiri" restore clip.mp4`.
+
 ### Tuning restoration coverage
 
 To test this checkout on Windows using an existing kukkiri installation, run
@@ -158,7 +188,8 @@ pixels. Erased areas remain protected; named objects and animated masks retain t
 For those strict masks, extra padding can enlarge model context without painting outside the outline.
 
 **Reuse restored AI clips** is enabled by default with a **10 GiB** disk budget per source video.
-The cache sits beside the source: `clip.mp4` uses `clip.mp4.kukkiri-cache/`. All cuts of that video
+Each video has its own cache folder in the project (`cache/<video>/`; without a project the CLI uses
+`clip.mp4.kukkiri-cache/` beside the source). All cuts of that video
 share its cache. After editing masks,
 save and process again: unchanged AI clip outputs are reused, while refinement, overlap and temporal
 blending replay in order to rebuild the correct history. Changing crops or LTX reference pixels causes
@@ -178,7 +209,8 @@ the actual dependencies, cache location, validation and remaining work.
 **Save recovery checkpoints / 保存恢复检查点** keeps interrupted reviewed-mask runs recoverable.
 In Advanced, **Recovery interval** defaults to 120 seconds of processing time. Resume with the same
 source, cut, saved masks and render settings; the log shows the saved frame boundary. Recovery files
-live beside the source in `<filename>.kukkiri-checkpoints/` and are kept when clearing caches.
+live in the project's `checkpoints/<video>/` (without a project, `<filename>.kukkiri-checkpoints/` beside the
+source) and are kept when clearing caches.
 Completed encoded segments, exact smoothing state and protected boundary AI clips are retained; a
 damaged newest checkpoint falls back to the previous valid one. Large recovery data is removed only
 after final output verification. This initial feature requires reviewed flat video, AI caching,

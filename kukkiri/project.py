@@ -135,6 +135,17 @@ class Project:
         if found is not None:
             return found
         path = Path(path).expanduser().absolute()
+        # A video removed from the queue earlier gets its cuts, mask choice
+        # and settings back when it is added again.
+        removed = self.data.get("removed") or {}
+        for old_id, old in list(removed.items()):
+            if _key(old.get("path", "")) == _key(path) and self.entry(old_id) is None:
+                del removed[old_id]
+                old["fingerprint"] = fingerprint(path)
+                self.videos.append(old)
+                if save:
+                    self.save()
+                return old
         vid, n = video_id(path), 2
         taken = {v["id"] for v in self.videos}
         while vid in taken:
@@ -147,7 +158,13 @@ class Project:
         return entry
 
     def remove(self, vid: str, *, delete_files: bool = False) -> None:
+        entry = self.entry(vid)
         self.data["videos"] = [v for v in self.videos if v["id"] != vid]
+        removed = self.data.setdefault("removed", {})
+        if entry is not None and not delete_files:
+            removed[vid] = entry
+        else:
+            removed.pop(vid, None)
         self.save()
         if delete_files:
             for kind in ("masks", "cache", "checkpoints"):

@@ -856,8 +856,12 @@ class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
                  detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None,
-                 render_options=None):
+                 render_options=None,video_settings=False):
         super().__init__(parent)
+        # video_settings: True (or a dict) when this video keeps its own
+        # detection choices in a project; the editor then never writes them
+        # to the shared defaults and the caller reads chosen_settings().
+        self.own_settings=video_settings is not False
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
         self.setWindowTitle(tr("Review and edit masks"))
@@ -1272,7 +1276,8 @@ class MaskReviewDialog(QDialog):
         confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         from kukkiri.detector_controls import DetectorControls
         initial_backend=detector_backend if detector_backend is not None else self.project.get("detector",{}).get("backend","rfdetr")
-        self.detector_controls=DetectorControls(self,settings=getattr(parent,"settings",None),backend=initial_backend,weights=detector_weights)
+        self.detector_controls=DetectorControls(self,settings=None if self.own_settings else getattr(parent,"settings",None),
+                                                backend=initial_backend,weights=detector_weights)
         confidence_form.addRow(tr("Mosaic detector"),self.detector_controls)
         self.custom_confidence = QCheckBox(tr("Custom confidence"))
         self.custom_confidence.setChecked(threshold is not None)
@@ -1292,6 +1297,11 @@ class MaskReviewDialog(QDialog):
         self.custom_confidence.toggled.connect(lambda on: self.scan_sensitivity.setEnabled(not on))
         confidence_form.addRow(tr("Detection sensitivity"), self.scan_sensitivity)
         confidence_form.addRow(self.custom_confidence, self.confidence)
+        self.gap_box=QSpinBox(); self.gap_box.setRange(0,120); self.gap_box.setValue(int(self.gap))
+        self.gap_box.setSuffix(tr(' frames'))
+        self.gap_box.valueChanged.connect(lambda value:setattr(self,'gap',value))
+        _help_on(tr('Fill missed frames between matching detections. Larger values can connect unrelated areas. Scene cuts are never bridged. Default: 6 frames.'),self.gap_box)
+        confidence_form.addRow(tr('Bridge gaps up to'),self.gap_box)
         confidence_form.addRow(self.detect_separate)
         confidence_form.addRow(tr('Persistent object slots in this range'),self.detect_slots)
         confidence_form.addRow(tr('Detection batch limit'),self.detect_batch)
@@ -1299,7 +1309,7 @@ class MaskReviewDialog(QDialog):
         self.detect_resume=QCheckBox(tr('Resume saved detection progress'))
         self.detect_resume.setChecked(True)
         confidence_form.addRow(self.detect_resume)
-        self.detect_resume.setToolTip(tr('Completed batches are saved beside the source video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
+        self.detect_resume.setToolTip(tr('Completed batches are saved in the cache folder of this video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
         self.detect_action.currentIndexChanged.connect(self._detection_details)
         self.detect_scope.currentIndexChanged.connect(self._detection_details)
         self.detect_start.textChanged.connect(self._detection_details)
@@ -1854,20 +1864,23 @@ class MaskReviewDialog(QDialog):
         self.timer.stop(); self.canvas.finish_stroke()
         try:
             from kukkiri import render_preview,health
-            def save():
-                masks.save(self.project,self.project_path)
-                return masks.fingerprint(self.project),render_preview.mask_digest(self.project)
-            self.saved_fingerprint,self.preview_project_digest=run_project_io(self,save,'Saving mask project…')
-            self._preview_digest_initialized=True; self.dirty=False
+            # Render a snapshot of the edits. The mask file itself is only
+            # written by Save, so Cancel can still discard everything.
             self.render_temp=tempfile.TemporaryDirectory(prefix='kukkiri_review_render_')
             directory=Path(self.render_temp.name)
+            snapshot=directory/(self.src.stem+kproject.MASK_SUFFIX)
+            def save():
+                masks.save(self.project,snapshot)
+                return render_preview.mask_digest(self.project)
+            self.preview_project_digest=run_project_io(self,save,'Preparing masks for rendering…')
+            self._preview_digest_initialized=True
             self.render_run_id=uuid.uuid4().hex; self.render_stopping=False
             self.render_stop_path=directory/'stop-requested'
             self.render_log_path=health.log_dir()/f'review-render-{self.render_run_id}.log'
             self.render_log_path.parent.mkdir(parents=True,exist_ok=True)
             self.render_log=self.render_log_path.open('w',encoding='utf-8')
             args=['-m','kukkiri','restore',str(self.src),'-o',str(directory/'review.mp4'),
-                  '--mask-project',str(self.project_path),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
+                  '--mask-project',str(snapshot),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
                   '--no-checkpoints',
                   '--start',str(self.first_frame/self.project['fps']),
                   '--duration',str((self.render_target+1-self.first_frame)/self.project['fps'])]
@@ -3887,6 +3900,15 @@ class MaskReviewDialog(QDialog):
         self._refresh()
         self.status.setText(tr("Original masks restored from {start:.3f}s to {end:.3f}s (end excluded). Undo is available; Save keeps the reset.",
                                start=first / self.project["fps"], end=stop / self.project["fps"]))
+
+    def chosen_settings(self):
+        """This video's detection and mask choices, in the project's format."""
+        return {"detector_backend":self.detector_controls.backend.currentData(),
+                "detector_weights":self.detector_controls.weights.text(),
+                "sensitivity":self.scan_sensitivity.currentData(),
+                "custom_confidence":"true" if self.custom_confidence.isChecked() else "false",
+                "confidence":self.confidence.value(),"gap":self.gap_box.value(),
+                "mask_padding":self.mask_padding.value()}
 
     def _cancel_scan(self):
         if self.worker:
