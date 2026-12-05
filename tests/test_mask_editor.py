@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 import cv2
 import numpy as np
@@ -2365,9 +2366,10 @@ def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
               'keys':(d.motion_group,d.visibility_group,d.propagation_group),
               'detect':(d.confidence_group,d.detect_group,d.reset_group),
               'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group,d.model_memory),
-              'project':(d.project_group,)}
-    steps={'objects':'edit','keys':'edit','detect':'detect','render':'render','project':'detect'}
-    assert d.task_tabs.count()==4 and not d.task_tabs.tabBar().isVisible()
+              'project':(d.project_group,),
+              'history':(d.history_list,)}
+    steps={'objects':'edit','keys':'edit','detect':'detect','render':'render','project':'detect','history':'edit'}
+    assert d.task_tabs.count()==5 and not d.task_tabs.tabBar().isVisible()
     for key,groups in expected.items():
         d._show_task(key); QApplication.instance().processEvents()
         assert d.task_tabs.currentIndex()==d.task_pages[key]
@@ -2376,7 +2378,7 @@ def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
         assert d.step_buttons[steps[key]].isChecked()
         assert d.edit_nav.isVisible()==(steps[key]=='edit')
     d._show_step('render'); assert d.task_tabs.currentIndex()==d.task_pages['render']
-    d._show_step('edit'); assert d.task_tabs.currentIndex()==d.task_pages['keys']
+    d._show_step('edit'); assert d.task_tabs.currentIndex()==d.task_pages['history']
     d._show_task('objects')
 
 
@@ -2463,3 +2465,58 @@ def test_video_settings_stay_with_the_video_not_the_shared_defaults(tmp_path, mo
         d.dirty = False
         d.reject(); d.deleteLater(); parent.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_edit_history_lists_named_steps_and_jumps_back_and_forward(dialog):
+    d=dialog
+    d._show_task('history')
+    assert d.history_list.count()==1 and d.history_list.item(0).text()==editor.tr("Opened")
+    original=copy.deepcopy(d.project)
+    d.timeline.setValue(1)
+    for name in ("A","B"):
+        d.object_name.setText(name); d._new_object()
+    assert d.history_list.count()==3
+    assert d.history_list.item(1).text().startswith(editor.tr("New object"))
+    assert editor.tr("frame {frame}",frame=1) in d.history_list.item(1).text()
+    d.history_list.setCurrentRow(0)
+    assert d.project["regions"]==original["regions"] and len(d.redo_stack)==2
+    assert d.history_list.currentRow()==0 and d.history_list.count()==3
+    d.history_list.setCurrentRow(2)
+    assert [r.get("object_name") for r in d.project["regions"] if r.get("object_track")]==["A","B"]
+    d.history_list.setCurrentRow(1)
+    d.object_name.setText("C"); d._new_object()
+    assert d.history_list.count()==3 and not d.redo_stack
+
+
+def test_object_list_shows_whether_each_object_is_on_this_frame(dialog):
+    from kukkiri import mask_objects, mask_tracks
+    d=dialog
+    a=mask_objects.create(d.project,"A",0,6)
+    a["end"]=5; a["samples"]={str(f):{"box":[.1,.1,.3,.3],"score":1.} for f in range(6)}
+    b=mask_objects.create(d.project,"B",0,6)
+    b["start"],b["end"],b["samples"]=4,5,{"4":{"box":[.5,.5,.7,.7]},"5":{"box":[.5,.5,.7,.7]}}
+    mask_objects.set_hidden(d.project,a["object_id"],2,4,True)
+    d._list(); d.timeline.setValue(2)
+    states={d.regions.item(i).data(editor.Qt.ItemDataRole.UserRole):d.regions.item(i).toolTip().split("\n")[0]
+            for i in range(d.regions.count())}
+    assert states[a["id"]]==editor.tr(mask_tracks.STATE_TEXT[mask_tracks.HIDDEN])
+    assert states[b["id"]]==editor.tr(mask_tracks.STATE_TEXT[mask_tracks.ABSENT])
+    d.frame_only.setChecked(True)
+    hidden={d.regions.item(i).data(editor.Qt.ItemDataRole.UserRole):d.regions.item(i).isHidden() for i in range(d.regions.count())}
+    assert hidden[b["id"]] and not hidden[a["id"]]
+    d.current_id=a["id"]; d._show_hidden_here()
+    assert a["hidden_ranges"]==[] and mask_tracks.state_at(d.project,a,2)==mask_tracks.VISIBLE
+    assert d.undo_stack[-1][1]["label"]=="Show again"
+    d.frame_only.setChecked(False)
+
+
+def test_track_lanes_select_objects_and_seek(dialog):
+    from kukkiri import mask_objects
+    d=dialog
+    a=mask_objects.create(d.project,"A",0,6); a["end"]=5; a["samples"]={str(f):{"box":[.1,.1,.3,.3]} for f in range(6)}
+    b=mask_objects.create(d.project,"B",0,6); b["end"]=5; b["samples"]={str(f):{"box":[.5,.5,.7,.7]} for f in range(6)}
+    d.current_id=a["id"]; d._list()
+    assert [lane["name"] for lane in d.tracks.data][:2]==["B","A"]
+    assert d.tracks.selected==a["object_id"]
+    d.tracks.select.emit(b["object_id"],3); d.tracks.seek.emit(3)
+    assert d.current_id==b["id"] and d.fi==3 and d.tracks.frame==3 and d.tracks.selected==b["object_id"]
