@@ -192,7 +192,14 @@ class MaskCanvas(QWidget):
         painter.fillRect(self.rect(), theme_color("viewer"))
         if self.frame is None:
             return
-        rgb = np.ascontiguousarray((self.display_frame if self.display_frame is not None else self.frame)[..., ::-1])
+        source = self.display_frame if self.display_frame is not None else self.frame
+        # Cached frames are immutable: convert each one once, not on every paint.
+        cached = getattr(self, "_rgb_cache", None)
+        if cached is not None and cached[0] is source and not source.flags.writeable:
+            rgb = cached[1]
+        else:
+            rgb = np.ascontiguousarray(source[..., ::-1])
+            self._rgb_cache = (source, rgb)
         ih, iw = rgb.shape[:2]
         h,w=self.frame.shape[:2]
         self._update_view()
@@ -884,7 +891,8 @@ class MaskReviewDialog(QDialog):
         self.project=run_project_io(parent,load_project,"Loading mask project…")
         self.start_s, self.duration_s = start_s, duration_s
         self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
-        self.cap = cv2.VideoCapture(str(self.src))
+        from kukkiri.frame_cache import FrameCache
+        self.frames = FrameCache(self.src, self.first_frame, self.stop_frame)
         self.weights, self.model, self.sensitivity, self.gap, self.gpu = weights, model, sensitivity, gap, gpu
         self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
         self.undo_stack, self.redo_stack = [], []
@@ -3095,14 +3103,13 @@ class MaskReviewDialog(QDialog):
                 from kukkiri.mask_objects import hidden
                 if not hidden(region,self.fi) and (self.canvas._display_detection(region,self.frame.shape[:2]) is not None or self._has_carry_edit(region,self.fi)):
                     self.navigation_source=(region["id"],self.fi)
-        if int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame:
-            self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
-        ok, value = self.cap.read()
-        if not ok:
+        value = self.frames.get(frame)
+        if value is None:
             self.timer.stop()
             self.status.setText(tr("Could not decode this frame"))
             return
         self.fi, self.frame = frame, value
+        self.frames.around(frame)
         self._update_frame_states()
         if hasattr(self,'tracks'): self.tracks.set_frame(frame)
         selected=self._region()
@@ -4144,5 +4151,5 @@ class MaskReviewDialog(QDialog):
         self._cancel_scan()
         self._close_scan_log()
         QApplication.instance().removeEventFilter(self)
-        self.cap.release()
+        self.frames.close()
         super().done(result)
