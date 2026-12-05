@@ -2566,3 +2566,32 @@ def test_comma_and_period_jump_where_the_object_appears_and_disappears(dialog):
     d.timeline.setValue(5)
     QTest.keyClick(d.canvas,Qt.Key.Key_Period)
     assert d.status.text()==editor.tr('No later appearance or disappearance')
+
+
+def test_playback_buffer_layers_match_live_painting_and_follow_edits(dialog):
+    import time
+    add_segmented_region(dialog)
+    dialog.object_name.setText("Object A")
+    dialog.object_new.click()
+    hw=dialog.frame.shape[:2]
+    shape=dialog.canvas._overlay_shape(hw)
+    for frame in range(dialog.first_frame,dialog.stop_frame):
+        dialog.timeline.setValue(frame)
+        live=dialog.canvas.coverage_layer(hw)
+        with masks.reuse_unpacked():
+            prepared=dialog.canvas.coverage_layer(hw,dialog._snapshot(),frame,shape)
+        assert np.array_equal(live[0],prepared[0]) and np.array_equal(live[1],prepared[1])
+        assert live[2]==prepared[2] and [r["id"] for r,_ in live[3]]==[r["id"] for r,_ in prepared[3]]
+    dialog.timeline.setValue(dialog.first_frame)
+    dialog._toggle_play()
+    try:
+        assert dialog.playback_buffer is not None
+        end=time.monotonic()+5
+        while dialog._playback_layers(dialog.fi+1,hw,shape) is None:
+            assert time.monotonic()<end
+            time.sleep(.005)
+        dialog._remember("Generated edit")
+        assert dialog._playback_layers(dialog.fi+1,hw,shape) is None
+    finally:
+        dialog._toggle_play()
+    assert dialog.playback_buffer is None and dialog.canvas.layer_lookup is None

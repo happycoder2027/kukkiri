@@ -76,6 +76,9 @@ class MaskCanvas(QWidget):
         self.mask_padding=0
         self.processing_hw=None
         self._export_cache=None
+        # Set by the editor while playing: (fi, hw, overlay shape) -> prepared
+        # coverage layers from the playback buffer, or None.
+        self.layer_lookup=None
         self._brush_owner_hint=None
         self._brush_wheel=0.
         self.small_object_badges={}; self.small_object_badge_frame=None
@@ -178,61 +181,40 @@ class MaskCanvas(QWidget):
         return [float(np.clip((point.x() - r.x()) / max(1, r.width()), 0, 1)),
                 float(np.clip((point.y() - r.y()) / max(1, r.height()), 0, 1))]
 
-    def _display_detection(self,region,hw,apply_brush=True):
+    def _display_detection(self,region,hw,apply_brush=True,project=None,fi=None):
+        project=self.project if project is None else project
+        fi=self.fi if fi is None else fi
         if region.get("object_track"):
             from kukkiri.mask_objects import hidden
             from kukkiri.mask_motion import object_parts
-            parts=object_parts([r for r in self.project["regions"] if r.get("object_id")==region["object_id"]],self.fi)
+            parts=object_parts([r for r in project["regions"] if r.get("object_id")==region["object_id"]],fi)
             if not any(r["id"]==region["id"] for r in parts): return None
-            if hidden(region,self.fi): return None
-        return masks.region_at(region,self.fi,hw,apply_brush=apply_brush)
+            if hidden(region,fi): return None
+        return masks.region_at(region,fi,hw,apply_brush=apply_brush)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), theme_color("viewer"))
         if self.frame is None:
             return
-        source = self.display_frame if self.display_frame is not None else self.frame
-        # Cached frames are immutable: convert each one once, not on every paint.
-        cached = getattr(self, "_rgb_cache", None)
-        if cached is not None and cached[0] is source and not source.flags.writeable:
-            rgb = cached[1]
-        else:
-            rgb = np.ascontiguousarray(source[..., ::-1])
-            self._rgb_cache = (source, rgb)
-        ih, iw = rgb.shape[:2]
+        source = np.ascontiguousarray(self.display_frame if self.display_frame is not None else self.frame)
+        ih, iw = source.shape[:2]
         h,w=self.frame.shape[:2]
         self._update_view()
-        painter.drawImage(self.image_rect, QImage(rgb.data, iw, ih, rgb.strides[0], QImage.Format.Format_RGB888))
+        painter.drawImage(self.image_rect, QImage(source.data, iw, ih, source.strides[0], QImage.Format.Format_BGR888))
         if self.overlays or self.stroke is not None:
-            enabled, excluded, overlap, outlines = self.overlay_layers((h, w))
+            layers=None
+            if self.layer_lookup is not None and self.overlays and self.stroke is None and self.move_drag is None:
+                layers=self.layer_lookup(self.fi,(h,w),self._overlay_shape((h,w)))
+            rgba, enabled, overlap, outlines = layers or self.coverage_layer((h, w))
             if self.preview_export and self.stroke is None and self.move_drag is None:
                 coverage=self.export_coverage(enabled.shape)
-                rgba=np.zeros((*coverage.shape,4),np.uint8)
-                rgba[...,:3]=(255,174,45)
-                rgba[...,3]=np.rint(coverage*(~enabled)*150).astype(np.uint8)
-                painter.drawImage(self.image_rect,QImage(rgba.data,coverage.shape[1],coverage.shape[0],coverage.shape[1]*4,QImage.Format.Format_RGBA8888))
-            for mask, color in ((excluded & ~enabled, (255, 106, 106)), (enabled, (57, 224, 123))):
-                mh, mw = mask.shape
-                rgba = np.zeros((mh, mw, 4), np.uint8)
-                rgba[..., :3], rgba[..., 3] = color, mask.astype(np.uint8) * 75
-                if color==(57,224,123) and any(r.get("object_track") for r in self.project["regions"]):
-                    from kukkiri.mask_objects import frame_detections
-                    editing_id=(self.move_drag["region_id"] if self.move_drag is not None else
-                                self.stroke["region_id"] if self.stroke is not None else None)
-                    editing=next((r for r in self.project["regions"] if r["id"]==editing_id),None)
-                    editing_object=editing.get("object_id") if editing is not None else None
-                    parts=([r for r in self.project["regions"] if r["id"]!=editing_id and
-                            (editing_object is None or r.get("object_id")!=editing_object)]
-                           if editing_id is not None else None)
-                    for _,det,obj in frame_detections(self.project,self.fi,(mh,mw),parts):
-                        if obj is not None:
-                            rgba[det.mask,:3]=obj.get("object_color",[80,170,255])
-                    if self.move_drag is not None and self.move_drag["object_color"] is not None:
-                        rgba[self._move_preview((mh,mw)),:3]=self.move_drag["object_color"]
-                    if self.stroke is not None and self.stroke.get("object_color") is not None:
-                        rgba[self._stroke_preview((mh,mw)),:3]=self.stroke["object_color"]
-                painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
+                orange=np.zeros((*coverage.shape,4),np.uint8)
+                orange[...,:3]=(255,174,45)
+                orange[...,3]=np.rint(coverage*(~enabled)*150).astype(np.uint8)
+                painter.drawImage(self.image_rect,QImage(orange.data,coverage.shape[1],coverage.shape[0],coverage.shape[1]*4,QImage.Format.Format_RGBA8888))
+            mh, mw = rgba.shape[:2]
+            painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
             annotation_boxes=[]
             for region, d in outlines:
                 color = (QColor(*region.get("object_color",[80,170,255])) if region.get("object_track") and region["enabled"] else
@@ -341,18 +323,57 @@ class MaskCanvas(QWidget):
         self._export_cache=key,result
         return result
 
-    def overlay_layers(self, hw):
+    def coverage_layer(self, hw, project=None, fi=None, shape=None):
+        """Mask coverage as one RGBA image at overlay size: excluded masks red,
+        enabled masks green or their object's color, 75/255 opaque.
+
+        Returns ``(rgba, enabled, overlap, outlines)``. Given ``project`` and
+        ``fi`` (the playback buffer's snapshot, on its worker thread) it reads
+        only those and ignores any edit in progress.
+        """
+        live=project is None
+        project=self.project if live else project
+        fi=self.fi if live else fi
+        enabled, excluded, overlap, outlines = self.overlay_layers(hw, project, fi, shape)
+        mh, mw = enabled.shape
+        rgba = np.zeros((mh, mw, 4), np.uint8)
+        rgba[excluded & ~enabled] = (255, 106, 106, 75)
+        rgba[enabled] = (57, 224, 123, 75)
+        if any(r.get("object_track") for r in project["regions"]):
+            from kukkiri.mask_objects import frame_detections
+            move_drag, stroke = (self.move_drag, self.stroke) if live else (None, None)
+            editing_id=(move_drag["region_id"] if move_drag is not None else
+                        stroke["region_id"] if stroke is not None else None)
+            editing=next((r for r in project["regions"] if r["id"]==editing_id),None)
+            editing_object=editing.get("object_id") if editing is not None else None
+            parts=([r for r in project["regions"] if r["id"]!=editing_id and
+                    (editing_object is None or r.get("object_id")!=editing_object)]
+                   if editing_id is not None else None)
+            # Object colors tint only enabled coverage; excluded pixels stay red.
+            for _,det,obj in frame_detections(project,fi,(mh,mw),parts):
+                if obj is not None:
+                    rgba[det.mask & enabled,:3]=obj.get("object_color",[80,170,255])
+            if move_drag is not None and move_drag["object_color"] is not None:
+                rgba[self._move_preview((mh,mw)) & enabled,:3]=move_drag["object_color"]
+            if stroke is not None and stroke.get("object_color") is not None:
+                rgba[self._stroke_preview((mh,mw)) & enabled,:3]=stroke["object_color"]
+        return rgba, enabled, overlap, outlines
+
+    def overlay_layers(self, hw, project=None, fi=None, shape=None):
         """One green coverage layer: overlapping masks never imply extra strength."""
-        ph,pw=self._overlay_shape(hw)
+        live=project is None
+        project=self.project if live else project
+        stroke, move_drag = (self.stroke, self.move_drag) if live else (None, None)
+        ph,pw=shape or self._overlay_shape(hw)
         enabled, excluded = np.zeros((ph, pw), bool), np.zeros((ph, pw), bool)
         overlap, outlines = False, []
-        for region in self.project["regions"]:
-            if not self.overlays or (self.stroke is not None and region["id"] == self.stroke["region_id"]):
+        for region in project["regions"]:
+            if not self.overlays or (stroke is not None and region["id"] == stroke["region_id"]):
                 continue
-            d = self._display_detection(region,hw)
+            d = self._display_detection(region,hw,project=project,fi=fi)
             if d is None:
                 continue
-            if self.move_drag is not None and region["id"]==self.move_drag["region_id"]:
+            if move_drag is not None and region["id"]==move_drag["region_id"]:
                 mask=self._move_preview((ph,pw))
                 dx,dy=self.move_drag["offset"]
                 gh,gw=self.move_drag["base"].shape
@@ -363,15 +384,16 @@ class MaskCanvas(QWidget):
                 d=replace(d,box=(round((x0+dx)*hw[1]/gw),round((y0+dy)*hw[0]/gh),
                                  round((x1+dx)*hw[1]/gw),round((y1+dy)*hw[0]/gh)))
             else:
-                mask = cv2.resize(d.mask.astype(np.uint8), (pw, ph), interpolation=cv2.INTER_NEAREST).astype(bool)
+                mask = cv2.resize(np.ascontiguousarray(d.mask,dtype=bool).view(np.uint8), (pw, ph),
+                                  interpolation=cv2.INTER_NEAREST).view(bool)
             if region["enabled"]:
                 overlap = overlap or bool(np.logical_and(enabled, mask).any())
                 enabled |= mask
             else:
                 excluded |= mask
             outlines.append((region, d))
-        if self.stroke is not None:
-            s = self.stroke
+        if stroke is not None:
+            s = stroke
             mask=self._stroke_preview((ph,pw))
             if s["enabled"]:
                 overlap = overlap or bool(np.logical_and(enabled, mask).any())
@@ -899,6 +921,10 @@ class MaskReviewDialog(QDialog):
         self.weights, self.model, self.sensitivity, self.gap, self.gpu = weights, model, sensitivity, gap, gpu
         self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
         self.undo_stack, self.redo_stack = [], []
+        # Bumped before every recorded edit and undo/redo; prepared playback
+        # layers belong to one revision.
+        self.edit_revision = 0
+        self.playback_buffer = None
         self.last_edit = None
         self.navigation_source = None  # Region/frame reference, not a cached video frame.
         self.worker = self.scan_temp = None
@@ -957,7 +983,7 @@ class MaskReviewDialog(QDialog):
         self.timer.setInterval(max(1, round(1000 / self.project["fps"])))
         self.timer.timeout.connect(self._next_frame)
         self.canvas.interaction.connect(self.timer.stop)
-        self.play.clicked.connect(lambda: self.timer.stop() if self.timer.isActive() else self.timer.start())
+        self.play.clicked.connect(self._toggle_play)
         prev, nxt = QPushButton("◀"), QPushButton("▶")
         prev.clicked.connect(lambda: self._step_frame(-1))
         nxt.clicked.connect(lambda: self._step_frame(1))
@@ -2823,6 +2849,7 @@ class MaskReviewDialog(QDialog):
         self.anchor_recovery_preview=None
         self._queue_cache_timeline()
         meta={"label":label,"frame":self.fi,"object":None}
+        self.edit_revision+=1
         self.undo_stack.append((self._snapshot(),meta))
         # Name the object once the edit has run: a new or renamed object only
         # exists, under its final name, after this call returns.
@@ -2836,6 +2863,7 @@ class MaskReviewDialog(QDialog):
         self._refresh_history()
 
     def _restore_snapshot(self, project):
+        self.edit_revision+=1
         self.preview_project_digest=None
         self.anchor_recovery_preview=None
         self.project, self.dirty = project, True
@@ -3138,6 +3166,7 @@ class MaskReviewDialog(QDialog):
             return
         self.fi, self.frame = frame, value
         self.frames.around(frame)
+        self._follow_playback(frame)
         self._update_frame_states()
         if hasattr(self,'tracks'): self.tracks.set_frame(frame)
         selected=self._region()
@@ -3184,6 +3213,47 @@ class MaskReviewDialog(QDialog):
             self.timer.stop()
         else:
             self.timeline.setValue(self.fi + 1)
+
+    def _toggle_play(self):
+        if self.timer.isActive():
+            self.timer.stop()
+            self._stop_playback_buffer()
+        else:
+            self.timer.start()
+            self._follow_playback(self.fi + 1)  # Start preparing before the first tick.
+
+    def _playback_key(self, hw, shape):
+        return id(self.project), self.edit_revision, hw, shape
+
+    def _follow_playback(self, frame):
+        """While playing, prepare mask layers for the frames ahead on a worker
+        thread so painting keeps up with the frame rate; stop when paused."""
+        if not self.timer.isActive() or not self.canvas.overlays or self.frame is None:
+            self._stop_playback_buffer()
+            return
+        if self.playback_buffer is None:
+            from kukkiri.playback_buffer import AheadBuffer
+            canvas=self.canvas
+            def layers(state,f):
+                with masks.reuse_unpacked():
+                    return canvas.coverage_layer(state[1],state[0],f,state[2])
+            self.playback_buffer=AheadBuffer(layers)
+            canvas.layer_lookup=self._playback_layers
+        hw=self.frame.shape[:2]
+        shape=self.canvas._overlay_shape(hw)
+        self.playback_buffer.follow(frame,self.stop_frame,self._playback_key(hw,shape),
+                                    lambda:(self._snapshot(),hw,shape))
+
+    def _playback_layers(self, fi, hw, shape):
+        if self.playback_buffer is None or not self.timer.isActive():
+            return None
+        return self.playback_buffer.get(fi,self._playback_key(hw,shape))
+
+    def _stop_playback_buffer(self):
+        if self.playback_buffer is not None:
+            self.playback_buffer.close()
+            self.playback_buffer=None
+            self.canvas.layer_lookup=None
 
     def _step_frame(self, delta):
         if self._busy():
@@ -4206,5 +4276,7 @@ class MaskReviewDialog(QDialog):
         self._cancel_scan()
         self._close_scan_log()
         QApplication.instance().removeEventFilter(self)
+        self.timer.stop()
+        self._stop_playback_buffer()
         self.frames.close()
         super().done(result)

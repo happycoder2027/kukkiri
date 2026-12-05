@@ -13,7 +13,9 @@ import shutil
 import time
 from pathlib import Path
 import uuid
+import threading
 import zlib
+from contextlib import contextmanager
 
 import cv2
 import numpy as np
@@ -114,11 +116,34 @@ def _mask_payload(value):
     return h,w,raw
 
 
+_unpacked = threading.local()
+
+
+@contextmanager
+def reuse_unpacked():
+    """Within this block (on this thread), unpacking the same stored mask again
+    returns the first, read-only result instead of decompressing it twice."""
+    previous = getattr(_unpacked, "memo", None)
+    _unpacked.memo = {} if previous is None else previous
+    try:
+        yield
+    finally:
+        _unpacked.memo = previous
+
+
 def unpack_mask(value: dict | None):
     if value is None:
         return None
+    memo = getattr(_unpacked, "memo", None)
+    if memo is not None and id(value) in memo and memo[id(value)][0] is value:
+        return memo[id(value)][1]
     h,w,raw=_mask_payload(value)
-    return np.unpackbits(np.frombuffer(raw, np.uint8), count=h * w).reshape(h, w).astype(bool)
+    # unpackbits yields 0/1 bytes: view them as bool instead of copying.
+    mask = np.unpackbits(np.frombuffer(raw, np.uint8), count=h * w).reshape(h, w).view(bool)
+    if memo is not None:
+        mask.setflags(write=False)
+        memo[id(value)] = (value, mask)
+    return mask
 
 
 def _mask_shape(value,checked=None):

@@ -190,7 +190,9 @@ def set_hidden(project, object_id, first, stop, value):
 
 
 def _mask(det, hw):
-    return cv2.resize(det.mask.astype(np.uint8),hw[::-1],interpolation=cv2.INTER_NEAREST).astype(bool)
+    # bool and uint8 share a layout; nearest-neighbour keeps values 0/1.
+    mask=np.ascontiguousarray(det.mask,dtype=bool)
+    return cv2.resize(mask.view(np.uint8),hw[::-1],interpolation=cv2.INTER_NEAREST).view(bool)
 
 
 def frame_detections(project, frame, hw, regions=None):
