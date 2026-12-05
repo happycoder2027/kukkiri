@@ -220,7 +220,7 @@ def rescan_slot_mapping(previous,detected,existing,first,stop):
 
 
 class SlotTracker:
-    def __init__(self,count,hw,max_gap=6,*,optimized=None,prepare_workers=2):
+    def __init__(self,count,hw,max_gap=6,*,optimized=None,prepare_workers=2,parallel_split=False):
         from kukkiri.detection_pipeline import enabled
         if type(count) is not int or not 1<=count<=32: raise ValueError('Object slots must be between 1 and 32')
         self.slots=[Track(n) for n in range(count)]; self.hw=hw; self.max_gap=max_gap
@@ -228,7 +228,17 @@ class SlotTracker:
         self._predictions=None;self._mask_iou=mask_iou
         self.optimized=enabled() if optimized is None else optimized
         self.prepare_workers=prepare_workers if self.optimized else 0
+        self.parallel_split=parallel_split and self.optimized
+        self._distance_pool=None
         self.timing=dict(slot_components_s=0.,slot_materialize_s=0.,slot_partition_s=0.,slot_assign_s=0.,slot_prediction_s=0.)
+        if self.optimized:
+            self.timing.update(slot_native_splits=0,slot_native_pairs=0,slot_parallel_pairs=0,
+                               slot_native_split_s=0.,slot_parallel_enabled=self.parallel_split)
+
+    def close(self):
+        if self._distance_pool is not None:
+            self._distance_pool.shutdown(wait=True,cancel_futures=True)
+            self._distance_pool=None
 
     @property
     def active(self): return [track for track in self.slots if track.seen]
@@ -298,6 +308,9 @@ class SlotTracker:
         return result
 
     def _split_within_mask(self,det,seeds):
+        started=perf_counter()
+        self.timing['slot_native_splits']+=1
+        self.timing['slot_native_pairs']+=len(seeds)==2
         mask,(x0,y0,x1,y1),_=self._mask_iou.geometry(det.mask)
         window=np.s_[y0:y1,x0:x1]
         chosen=np.zeros((y1-y0,x1-x0),np.uint8)
@@ -321,14 +334,32 @@ class SlotTracker:
             part=_from_bounds(part_mask,self.hw,det.score,rect,True)
             part.slot_hint=slot
             parts.append(part)
+        self.timing['slot_native_split_s']+=perf_counter()-started
         return parts
 
     @staticmethod
-    def _seed_distances(seeds,window):
+    def _seed_distance(seed,window):
+        # Preserve the full-resolution OpenCV transform and its borders.
+        return cv2.distanceTransform(_mask_bytes(~seed),cv2.DIST_L2,3)[window]
+
+    def _seed_distances(self,seeds,window):
+        if self.parallel_split and len(seeds)==2:
+            if self._distance_pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+                self._distance_pool=ThreadPoolExecutor(1,thread_name_prefix='slot-distance')
+            try:
+                second=self._distance_pool.submit(self._seed_distance,seeds[1][1],window)
+            except RuntimeError:
+                self.parallel_split=False
+                self.timing['slot_parallel_enabled']=False
+            else:
+                yield self._seed_distance(seeds[0][1],window)
+                distance=second.result()
+                self.timing['slot_parallel_pairs']+=1
+                yield distance
+                return
         for _,seed in seeds:
-            # Preserve the full-resolution OpenCV transform and its borders.
-            # Only the winner comparison is restricted to the proposal bounds.
-            yield cv2.distanceTransform(_mask_bytes(~seed),cv2.DIST_L2,3)[window]
+            yield self._seed_distance(seed,window)
 
     def push(self,frame,detections,*,prepared=None):
         from kukkiri.detection_pipeline import enabled

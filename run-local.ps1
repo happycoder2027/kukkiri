@@ -3,12 +3,15 @@
 $ErrorActionPreference = 'Stop'
 $RuntimeDir = Join-Path $env:LOCALAPPDATA 'Programs\kukkiri'
 $Cli = $false
+$SerialSlotSplit = $false
 $AppArgs = @()
 # Parse only launcher switches; preserve all following application arguments,
 # including -o/-v, which conflict with PowerShell's common parameters.
 for ($i = 0; $i -lt $args.Count; $i++) {
     if ($args[$i] -eq '-Cli') {
         $Cli = $true
+    } elseif ($args[$i] -eq '-SerialSlotSplit') {
+        $SerialSlotSplit = $true
     } elseif ($args[$i] -eq '-RuntimeDir') {
         $i++
         if ($i -ge $args.Count) { throw '-RuntimeDir needs an installation folder.' }
@@ -74,10 +77,12 @@ $python = Join-Path $localRuntime 'python.exe'
 $savedPath = $env:PATH
 $savedWeightsRoot = $env:KUKKIRI_WEIGHTS_ROOT
 $savedWorker = $env:KUKKIRI_WORKER_PYTHON
+$savedParallelSlotSplit = $env:KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT
 try {
     $env:PATH = (Join-Path $RuntimeDir 'ffmpeg') + ';' + $savedPath
     if (!$env:KUKKIRI_WEIGHTS_ROOT) { $env:KUKKIRI_WEIGHTS_ROOT = Join-Path $RuntimeDir 'models' }
     $env:KUKKIRI_WORKER_PYTHON = $python
+    if ($SerialSlotSplit) { $env:KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT = '0' }
     if ($Cli) {
         & $python -m kukkiri @AppArgs
     } else {
@@ -88,5 +93,6 @@ try {
     $env:PATH = $savedPath
     $env:KUKKIRI_WEIGHTS_ROOT = $savedWeightsRoot
     $env:KUKKIRI_WORKER_PYTHON = $savedWorker
+    $env:KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT = $savedParallelSlotSplit
 }
 exit $result

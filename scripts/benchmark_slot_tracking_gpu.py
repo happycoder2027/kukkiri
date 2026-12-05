@@ -1,7 +1,5 @@
 """Compare fixed-slot optimizations using only the generated dense 1080p fixture."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -94,32 +92,6 @@ def with_generated_overlaps(detector):
     return OverlapScan()
 
 
-class NativeDistanceTracker(mask_instances.SlotTracker):
-    """Keep original seeds and reduction order, scheduling only the native calls."""
-
-    def __init__(self,*args,distance_pool=None,**kwargs):
-        super().__init__(*args,**kwargs)
-        self.distance_pool=distance_pool
-        self.timing.update(slot_native_splits=0,slot_native_pairs=0,slot_native_split_s=0.)
-
-    def _split_within_mask(self,det,seeds):
-        started=perf_counter()
-        self.timing['slot_native_splits']+=1
-        if len(seeds)==2: self.timing['slot_native_pairs']+=1
-        result=super()._split_within_mask(det,seeds)
-        self.timing['slot_native_split_s']+=perf_counter()-started
-        return result
-
-    def _seed_distances(self,seeds,window):
-        compute=super()._seed_distances
-        if self.distance_pool is None or len(seeds)!=2:
-            yield from compute(seeds,window)
-            return
-        second=self.distance_pool.submit(next,compute(seeds[1:],window))
-        yield next(compute(seeds[:1],window))
-        yield second.result()
-
-
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--confidence',type=float,default=.05)
@@ -184,24 +156,20 @@ def main():
                     folder = Path(folder)
                     sync_gpu(not args.controlled)
                     started = perf_counter()
-                    distance_pool=(ThreadPoolExecutor(1,thread_name_prefix='slot-distance')
-                                   if label=='parallel-native' else nullcontext())
-                    with distance_pool as pool:
-                        def construct(*tracker_args,**kwargs):
-                            kwargs.update(optimized=optimized,prepare_workers=workers)
-                            if args.parallel_native:
-                                return NativeDistanceTracker(*tracker_args,**kwargs,distance_pool=pool)
-                            return implementation(*tracker_args,**kwargs)
+                    def construct(*tracker_args,**kwargs):
+                        kwargs.update(optimized=optimized,prepare_workers=workers,parallel_split=label=='parallel-native')
+                        return implementation(*tracker_args,**kwargs)
 
-                        with patch.object(mask_instances,'SlotTracker',construct), stable_ids():
-                            project=mask_review.scan(source,detector,threshold=args.confidence,decoder='ffmpeg',object_slots=2,
-                                                     checkpoint_dir=folder/'progress',resume=False,duration_s=frames/info['fps'])
+                    with patch.object(mask_instances,'SlotTracker',construct), stable_ids():
+                        project=mask_review.scan(source,detector,threshold=args.confidence,decoder='ffmpeg',object_slots=2,
+                                                 checkpoint_dir=folder/'progress',resume=False,duration_s=frames/info['fps'])
                     mask_review.save(project,folder/'generated.kukkiri-masks.json')
                     elapsed = perf_counter()-started
                 assert project['scan_status']['complete'] and project['scan_status']['completed_stop']==frames
                 assert not detector.last_scan_timing['checkpoint_frames']
                 if args.parallel_native and (args.controlled or args.generated_overlaps):
                     assert detector.last_scan_timing['slot_native_pairs']>0
+                    assert (detector.last_scan_timing['slot_parallel_pairs']>0)==(label=='parallel-native')
                 if baseline is None: baseline = project
                 assert project==baseline,(model,label,'Tracking output differs')
                 samples=sum(len(region.get('samples',{})) for region in project['regions'])

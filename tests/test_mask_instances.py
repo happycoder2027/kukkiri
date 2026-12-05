@@ -139,15 +139,19 @@ def test_clipped_partition_keeps_exact_seeds_and_first_winner_on_distance_ties()
     merged=proposal(14,107)
     merged.mask[25:35,49:76]=False
     baseline=instances.SlotTracker(2,shape,optimized=False)
-    changed=instances.SlotTracker(2,shape)
-    for tracker in (baseline,changed):
-        tracker.push(0,initial)
-        tracker.push(1,[merged])
-        assert tracker.estimates=={(0,1),(1,1)}
-    for left,right in zip(baseline.active,changed.active,strict=True):
-        assert left.boxes==right.boxes
-        assert np.array_equal(left.masks[1],right.masks[1])
-    assert changed.active[0].masks[1][50,60]
+    changed=instances.SlotTracker(2,shape,parallel_split=True)
+    try:
+        for tracker in (baseline,changed):
+            tracker.push(0,initial)
+            tracker.push(1,[merged])
+            assert tracker.estimates=={(0,1),(1,1)}
+        for left,right in zip(baseline.active,changed.active,strict=True):
+            assert left.boxes==right.boxes
+            assert np.array_equal(left.masks[1],right.masks[1])
+        assert changed.active[0].masks[1][50,60]
+        assert changed.timing['slot_parallel_pairs']==1
+    finally:
+        changed.close()
 
 
 def generated_video(tmp_path):
@@ -159,6 +163,53 @@ def generated_video(tmp_path):
         cv2.rectangle(image,(10,18),(28,42),(100,170,220),-1)
         writer.write(image)
     writer.release(); return source
+
+
+def test_fast_v4_parallel_split_keeps_output_when_resuming_serial_checkpoints(tmp_path,monkeypatch):
+    monkeypatch.setenv('KUKKIRI_DEVICE','cpu')
+    monkeypatch.setenv('KUKKIRI_DETECT_PIPELINE','1')
+    source=generated_video(tmp_path)
+
+    class Detector:
+        backend='lada-v4-fast'
+        weights='generated-fake-weights'
+        device='cpu'
+        review_batch_size=2
+
+        def __init__(self):
+            self.cursor=0
+
+        def detect_frames(self,frames,**kwargs):
+            separated=[rect(10,w=20),rect(36,w=20)]
+            joined=[rect(10,w=46)]
+            output=[separated if frame%4==0 else joined
+                    for frame in range(self.cursor,self.cursor+len(frames))]
+            self.cursor+=len(frames)
+            return output
+
+    def stop_after_four(done,total):
+        if done==4: raise RuntimeError('generated interruption')
+
+    journal=tmp_path/'progress'
+    monkeypatch.setenv('KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT','0')
+    with pytest.raises(RuntimeError,match='generated interruption'):
+        masks.scan(source,Detector(),checkpoint_dir=journal,object_slots=2,progress=stop_after_four)
+    serial=Detector()
+    expected=masks.scan(source,serial,object_slots=2)
+    assert serial.last_scan_timing['slot_native_pairs']>0 and serial.last_scan_timing['slot_parallel_pairs']==0
+
+    parallel=Detector()
+
+    def advance(count):
+        parallel.cursor+=count
+
+    monkeypatch.delenv('KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT')
+    actual=masks.scan(source,parallel,checkpoint_dir=journal,object_slots=2,on_resume=advance)
+    assert parallel.last_scan_timing['checkpoint_frames']==4
+    assert parallel.last_scan_timing['slot_parallel_enabled']
+    assert parallel.last_scan_timing['slot_parallel_pairs']==serial.last_scan_timing['slot_native_pairs']
+    assert [(r['object_slot'],r['samples']) for r in actual['regions']]==[
+        (r['object_slot'],r['samples']) for r in expected['regions']]
 
 
 def test_scanning_and_partial_redetection_keep_only_two_slot_identities(tmp_path,monkeypatch):

@@ -542,7 +542,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
     if object_slots:
         from kukkiri.mask_instances import SlotTracker
-        tracker=SlotTracker(object_slots,(project['height'],project['width']),max_gap=gap)
+        parallel_split=(object_slots==2 and project['detector']['backend']=='lada-v4-fast'
+                        and os.environ.get('KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT','1')!='0')
+        tracker=SlotTracker(object_slots,(project['height'],project['width']),max_gap=gap,parallel_split=parallel_split)
     else: tracker=GappedTracker(max_gap=gap,min_length=1,separate_instances=separate_instances)
     regions={}
     prev, fi = None, first
@@ -812,7 +814,10 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         if preparer is not None: preparer.close()
                     finally:
                         try:
-                            if slot_pool is not None: slot_pool.shutdown(wait=True,cancel_futures=True)
+                            try:
+                                if slot_pool is not None: slot_pool.shutdown(wait=True,cancel_futures=True)
+                            finally:
+                                if object_slots: tracker.close()
                         finally:
                             if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s

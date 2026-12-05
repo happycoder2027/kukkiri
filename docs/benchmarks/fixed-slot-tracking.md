@@ -73,11 +73,28 @@ OpenCV 使用应用默认线程数。新的 10 秒快照将分列连通区域分
 耗时增加，端到端从 500.1 升至 506.4 fps。两边都在每帧运行真实模型，跟踪器收到的少数
 批次使用已知的生成重叠序列。这个分布用来触发拆分，用户视频的命中频率可能不同。
 
-额外核对了等距像素的归属及从串行检查点回放 48 帧后使用并行拆分的项目一致性。并行实现
-由基准脚本显式启用，应用继续使用串行调度。
+额外核对了等距像素的归属及从串行检查点回放 48 帧后使用并行拆分的项目一致性。
 
 ```powershell
 .local-runtime/python.exe scripts/benchmark_slot_tracking_gpu.py --parallel-native --controlled
 .local-runtime/python.exe scripts/benchmark_slot_tracking_gpu.py --parallel-native --confidence 0.12
 .local-runtime/python.exe scripts/benchmark_slot_tracking_gpu.py --parallel-native --generated-overlaps --confidence 0.12 --repeats 2
 ```
+
+### 本地试用与串行对照
+
+本地版在 Lada v4 Fast、两个固定对象槽时默认并行计算两张种子距离图。只有出现双种子拆分时才启动
+一个额外 CPU 工作线程，最后仍按原顺序决定像素归属。常规扫描过程中可读到 `slot_parallel_enabled`、
+`slot_native_pairs`、`slot_parallel_pairs` 和 `slot_native_split_s`，分别表示当前模式、双种子拆分次数、
+实际并行次数和拆分耗时。结束后相同字段也写入总计。
+
+```powershell
+.\run-local.ps1
+.\run-local.ps1 -SerialSlotSplit
+```
+
+第二条用串行模式启动本地程序，两个程序的检测工作进程继承各自的设置。切换时可继续读取已有的
+检测进度记录。要衡量提速幅度，对比同一段、相同设置和相同的续扫缓存状态。
+
+接入应用后，用 3,600 帧生成样本和 69 次生成粘连拆分交换顺序复测，串行和并行的中位吞吐分别为
+494.1 和 527.6 fps。日志确认对应两组实际并行次数分别为 0 和 69，最终项目逐字段一致。
