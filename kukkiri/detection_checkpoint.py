@@ -23,7 +23,7 @@ MAGIC=b'KDC2'
 
 
 def encode_batch(cuts,detections,histogram,*,binary=True):
-    import numpy as np
+    from kukkiri.box_mask import packed_bits
     from kukkiri.mask_review import pack_mask
     # Avoid exceeding the replay expansion bound for unusually dense batches.
     size=sum((d.mask.size+7)//8 for frame in detections for d in frame if d.label in (0,2) and d.mask is not None)
@@ -36,7 +36,7 @@ def encode_batch(cuts,detections,histogram,*,binary=True):
             mask=None
             if d.mask is not None:
                 if binary:
-                    packed=np.packbits(np.asarray(d.mask,bool)).tobytes();parts.append(packed)
+                    packed=packed_bits(d.mask).tobytes();parts.append(packed)
                     mask={'shape':list(d.mask.shape),'bytes':len(packed)}
                 else: mask=pack_mask(d.mask)
             items.append(dict(box=list(map(int,d.box)),score=float(d.score),label=int(d.label),mask=mask))

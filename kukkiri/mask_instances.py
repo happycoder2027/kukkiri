@@ -12,6 +12,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
+from kukkiri.box_mask import BoxMask
 from kukkiri.detector import Detection
 from kukkiri.tracker import Track,iou
 
@@ -67,7 +68,10 @@ class MaskIoUCache:
 
     def geometry(self,mask):
         key=id(mask)
-        if key not in self.items:
+        if key not in self.items and isinstance(mask,BoxMask):
+            # Window reads of a tight crop never touch the rest of the frame.
+            self.items[key]=(mask,mask,mask.bounds,mask.area)
+        elif key not in self.items:
             binary=np.ascontiguousarray(mask,dtype=bool)
             x,y,w,h=cv2.boundingRect(binary.view(np.uint8))
             self.items[key]=(mask,binary,(x,y,x+w,y+h),int(np.count_nonzero(binary)))
@@ -104,6 +108,10 @@ def _mask_bytes(mask):
 
 def _translate_mask(mask,dx,dy):
     """Use exact integer indexing when OpenCV's fixed-point warp is an integer shift."""
+    if isinstance(mask,BoxMask):
+        if float(dx).is_integer() and float(dy).is_integer():
+            return mask.shifted(int(dx),int(dy))
+        return mask.warped(np.float32([[1,0,dx],[0,1,dy]]))
     if mask.dtype==np.bool_ and float(dx).is_integer() and float(dy).is_integer():
         h,w=mask.shape
         ox,oy=int(dx),int(dy)
@@ -129,13 +137,30 @@ def _slot_components(detections):
         if det.mask is None:
             prepared.append((det,None,()))
             continue
-        if not det.mask.any(): continue
-        count,labels,stats,_=cv2.connectedComponentsWithStats(_mask_bytes(det.mask),connectivity=8)
+        # Label only the foreground's bounding window; full-frame labelling
+        # wrote an int32 map of every pixel for masks that usually cover a
+        # few percent. OpenCV scans 2x2 blocks, so an even origin keeps the
+        # block grid and therefore label numbering and tie order identical.
+        if isinstance(det.mask,BoxMask):
+            if not det.mask.area: continue
+            x,y,w,h=det.mask.rect
+            ax,ay=x&~1,y&~1
+            window=np.zeros((h+y-ay,w+x-ax),np.uint8)
+            window[y-ay:,x-ax:]=det.mask.crop
+            x,y=ax,ay
+        else:
+            source=_mask_bytes(det.mask)
+            x,y,w,h=cv2.boundingRect(source)
+            if not w or not h: continue
+            x,y,w,h=x&~1,y&~1,w+(x&1),h+(y&1)
+            window=source[y:y+h,x:x+w]
+        count,labels,stats,_=cv2.connectedComponentsWithStats(window,connectivity=8)
         indices=sorted(range(1,count),key=lambda n:int(stats[n,cv2.CC_STAT_AREA]),reverse=True)[:64]
         if not indices: continue
+        stats[:,0]+=x;stats[:,1]+=y
         # A single boolean component contains exactly the source foreground.
-        if count==2 and det.mask.dtype==np.bool_: labels=None
-        prepared.append((det,labels,tuple((index,tuple(map(int,stats[index,:4])),int(stats[index,4])) for index in indices)))
+        window=None if count==2 and det.mask.dtype==np.bool_ else (labels,x,y)
+        prepared.append((det,window,tuple((index,tuple(map(int,stats[index,:4])),int(stats[index,4])) for index in indices)))
     return prepared,perf_counter()-started
 
 
@@ -149,10 +174,14 @@ def _materialize_components(prepared,hw,cache):
             if labels is None:
                 mask=det.mask
             else:
+                local,ox,oy=labels
                 x,y,w,h=rect
-                mask=np.zeros(labels.shape,bool)
-                window=np.s_[y:y+h,x:x+w]
-                np.equal(labels[window],index,out=mask[window])
+                if isinstance(det.mask,BoxMask):
+                    # A component's stats rectangle is its tight bounding box.
+                    mask=BoxMask(det.mask.shape,x,y,np.equal(local[y-oy:y-oy+h,x-ox:x-ox+w],index),area)
+                else:
+                    mask=np.zeros(det.mask.shape,bool)
+                    np.equal(local[y-oy:y-oy+h,x-ox:x-ox+w],index,out=mask[y:y+h,x:x+w])
             cache.remember(mask,rect,area)
             result.append(_from_bounds(mask,hw,det.score,rect,len(parts)>1))
     return result
@@ -164,7 +193,8 @@ def prepare_slot_batch(detections,pool):
     retained=0
     limit=192*2**20
     for dets in detections:
-        nbytes=sum(det.mask.size*4 for det in dets if det.label==0 and det.mask is not None)
+        nbytes=sum((det.mask.crop.size if isinstance(det.mask,BoxMask) else det.mask.size)*4
+                   for det in dets if det.label==0 and det.mask is not None)
         while pending and (len(pending)>=4 or retained+nbytes>limit):
             task,size=pending.popleft()
             retained-=size
@@ -283,8 +313,11 @@ class SlotTracker:
                     if pixels is None: continue
                     area=self._mask_iou.geometry(mask)[2]
                     if np.count_nonzero(pixels)>=max(1,.3*area):
-                        inside=np.zeros_like(det.mask,dtype=bool)
-                        inside[window]=pixels
+                        if isinstance(det.mask,BoxMask):
+                            inside=BoxMask.tight(det.mask.shape,window[1].start,window[0].start,pixels)
+                        else:
+                            inside=np.zeros_like(det.mask,dtype=bool)
+                            inside[window]=pixels
                         seeds.append((track.track_id,inside))
                 else:
                     inside=mask&det.mask
@@ -327,9 +360,12 @@ class SlotTracker:
             pixels=mask[window] & (chosen==index)
             x,y,w,h=cv2.boundingRect(_mask_bytes(pixels))
             if not w or not h: continue
-            part_mask=np.zeros_like(mask)
-            part_mask[window]=pixels
             rect=(x0+x,y0+y,w,h)
+            if isinstance(mask,BoxMask):
+                part_mask=BoxMask(mask.shape,x0+x,y0+y,pixels[y:y+h,x:x+w].copy())
+            else:
+                part_mask=np.zeros_like(mask)
+                part_mask[window]=pixels
             self._mask_iou.remember(part_mask,rect,int(np.count_nonzero(pixels)))
             part=_from_bounds(part_mask,self.hw,det.score,rect,True)
             part.slot_hint=slot

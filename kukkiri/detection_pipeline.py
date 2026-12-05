@@ -39,6 +39,19 @@ class PreparedFrames(list):
         super().__init__(frames)
         self.images = images
         self.scene_counts = scene_counts
+        self.ready = None  # CUDA event for GPU-prepared images (NVDEC scans).
+
+
+def device_images(images, ready, device):
+    """Order GPU-prepared images after their producer stream; else upload."""
+    import torch
+    if isinstance(images, torch.Tensor):
+        current = torch.cuda.current_stream(images.device)
+        if ready is not None:
+            current.wait_event(ready)
+        images.record_stream(current)
+        return images
+    return torch.from_numpy(images).to(device)
 
 
 def scene_counts(frame):
@@ -106,17 +119,21 @@ class ScanPreparer:
         self.workers = cpu_workers(fast_input=fast_input)
         self.pool = ThreadPoolExecutor(self.workers, thread_name_prefix='detection-prepare') if self.workers else None
 
-    def prepare(self, frames):
-        if not frames:
-            return PreparedFrames([])
+    def letterbox(self):
+        """The configured predictor's letterbox, or None before its first batch."""
         predictor = getattr(self.detector.model, 'predictor', None)
         model = getattr(predictor, 'model', None)
         image_size = getattr(predictor, 'imgsz', None)
-        letterbox = None
-        if model is not None and image_size is not None and len({frame.shape for frame in frames})==1:
-            from ultralytics.data.augment import LetterBox
-            letterbox = LetterBox(image_size, auto=predictor.args.rect and (
-                model.pt or (getattr(model, 'dynamic', False) and not model.imx)),stride=model.stride)
+        if model is None or image_size is None:
+            return None
+        from ultralytics.data.augment import LetterBox
+        return LetterBox(image_size, auto=predictor.args.rect and (
+            model.pt or (getattr(model, 'dynamic', False) and not model.imx)),stride=model.stride)
+
+    def prepare(self, frames):
+        if not frames:
+            return PreparedFrames([])
+        letterbox = self.letterbox() if len({frame.shape for frame in frames})==1 else None
 
         def one(frame):
             image = np.ascontiguousarray(letterbox(image=frame)[..., ::-1].transpose(2, 0, 1)) if letterbox else None
@@ -155,11 +172,13 @@ def batch_candidates(prediction, confidence, iou, classes, agnostic, *, max_det,
         width=6+prediction.shape[1]-4-nc
         return [torch.zeros((0,width),device=prediction.device)]*frame_count
     frame,index=ids.unbind(1)
-    counts=np.bincount(frame.cpu().numpy(),minlength=frame_count).tolist()
     boxes=xywh2xyxy(candidates[frame,index,:4])
     rows=torch.cat((boxes,score[frame,index,None],category[frame,index,None].float(),
                     candidates[frame,index,4+nc:]),dim=1)
     nms=sys.modules['torchvision'].ops.nms if 'torchvision' in sys.modules else TorchNMS.nms
+    if os.environ.get('KUKKIRI_DETECT_HOST_NMS','1')!='0':
+        return _host_nms(rows,frame,frame_count,nms,iou,agnostic,max_det)
+    counts=np.bincount(frame.cpu().numpy(),minlength=frame_count).tolist()
     output=[]
     for candidates in rows.split(counts):
         if len(candidates)>30000:
@@ -170,6 +189,32 @@ def batch_candidates(prediction, confidence, iou, classes, agnostic, *, max_det,
             candidates=candidates[selected]
         output.append(candidates)
     return output
+
+
+def _host_nms(rows, frame, frame_count, nms, iou, agnostic, max_det):
+    """One download of box/score/class rows, the same NMS on the host, one gather.
+
+    CUDA NMS copies its suppression mask to the host for every frame; with the
+    next batch's decode work on the GPU, those per-frame waits dominated the
+    scan thread. Selection order matches the per-frame device path.
+    """
+    import torch
+    head=torch.cat((rows[:,:6],frame[:,None].to(rows.dtype)),1).cpu()
+    frames=head[:,6].numpy().astype(np.int64)
+    counts=np.bincount(frames,minlength=frame_count).tolist()
+    keep,kept_counts,start=[],[],0
+    for count in counts:
+        selected=torch.arange(start,start+count)
+        if count:
+            candidates=head[start:start+count]
+            if count>30000:
+                order=candidates[:,4].argsort(descending=True)[:30000]
+                candidates,selected=candidates[order],selected[order]
+            offsets=candidates[:,5:6]*(0 if agnostic else 7680)
+            selected=selected[nms(candidates[:,:4]+offsets,candidates[:,4],iou)[:max_det]]
+        keep.append(selected); kept_counts.append(len(selected)); start+=count
+    index=torch.cat(keep).to(rows.device,non_blocking=True)
+    return list(rows[index].split(kept_counts))
 
 
 def native_results(predictor, predictions, image, originals, protos, *, defer_empty=False):
@@ -186,10 +231,17 @@ def native_results(predictor, predictions, image, originals, protos, *, defer_em
         return predictor.construct_results(predictions, image, originals, protos=protos)
     capacity = max(1, (128*2**20)//(shape[0]*shape[1]*16))
     counts, lows, boxes = [], [], []
+    present = [pred for pred in predictions if len(pred)]
+    if len(present) > 1:
+        # Elementwise in place: one launch sequence instead of one per frame.
+        scaled = ops.scale_boxes(image.shape[2:], torch.cat([pred[:, :4] for pred in present]), shape)
+        for pred, part in zip(present, scaled.split([len(pred) for pred in present])):
+            pred[:, :4] = part
+    elif present:
+        present[0][:, :4] = ops.scale_boxes(image.shape[2:], present[0][:, :4], shape)
     for pred, proto in zip(predictions, protos):
         counts.append(len(pred))
         if len(pred):
-            pred[:, :4] = ops.scale_boxes(image.shape[2:], pred[:, :4], shape)
             c, mh, mw = proto.shape
             lows.append((pred[:, 6:] @ proto.float().view(c, -1)).view(-1, mh, mw))
             boxes.append(pred[:, :4])
@@ -290,7 +342,9 @@ class CudaGraphForward:
                 forward(self.input)
         capture_stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, stream=capture_stream):
+        # NVDEC preparation keeps issuing CUDA work from its own thread;
+        # global capture mode would invalidate the graph on those calls.
+        with torch.cuda.graph(self.graph, stream=capture_stream, capture_error_mode='thread_local'):
             self.output = forward(self.input)
 
     def matches(self, image):
@@ -311,7 +365,11 @@ class AsyncYoloScan:
 
     def __init__(self, detector, *, graph_enabled=False):
         import torch
+        from kukkiri import box_mask
         self.detector = detector
+        # The scan clears this for the merging tracker, whose whole-mask
+        # unions and overlaps would only densify box-local masks again.
+        self.box_local = box_mask.enabled()
         self.stream = torch.cuda.Stream(device=detector.device)
         self.warmed = False
         self.fallback = False
@@ -364,7 +422,7 @@ class AsyncYoloScan:
         predictor.batch = ([f'image{i}.jpg' for i in range(len(originals))],originals,None)
         try:
             with torch.inference_mode(), torch.cuda.device(detector.device):
-                image = torch.from_numpy(images).to(detector.device)
+                image = device_images(images, getattr(frames, 'ready', None), detector.device)
                 image = (image.half() if predictor.model.fp16 else image.float())/255
                 # The fixed graph is used only for the model forward. Masks
                 # and boxes are built on this same stream before any replay.
@@ -383,9 +441,11 @@ class AsyncYoloScan:
             output = detector.detect_frames(frames,batch_size=batch_size)
             return lambda:output
 
+        box_local = self.box_local
+
         def finish():
             downloaded = ticket() if ticket else {}
-            return detector.adapt_predictions(originals,predictions,downloaded)
+            return detector.adapt_predictions(originals,predictions,downloaded,box_local=box_local)
 
         return finish
 

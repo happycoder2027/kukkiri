@@ -344,7 +344,7 @@ def main():
     if args.repeats<1 or args.repeats>5:
         parser.error('repeats must be from 1 to 5')
     os.environ.update(KUKKIRI_DETECT_PIPELINE='1',KUKKIRI_DETECT_CPU_WORKERS='2',
-                      KUKKIRI_DETECT_NATIVE_DECODE='1',KUKKIRI_DETECT_PREFETCH='1')
+                      KUKKIRI_DETECT_NATIVE_DECODE='1',KUKKIRI_DETECT_NVDEC='0',KUKKIRI_DETECT_PREFETCH='1')
     cv2.setNumThreads(1)
     torch.set_num_threads(1)
     output=ROOT/'.devdeps'/('detection-transfers-smoke.json' if args.smoke else 'detection-transfers-gpu.json')

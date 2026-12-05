@@ -76,7 +76,8 @@ def _yolo_class():
             prepared=getattr(self,'_kukkiri_prepared',None)
             if prepared is None or prepared[0]!=tuple(map(id,images)):
                 return super().preprocess(images)
-            tensor=torch.from_numpy(prepared[1]).to(self.device)
+            from kukkiri.detection_pipeline import device_images
+            tensor=device_images(prepared[1],prepared[2],self.device)
             tensor=tensor.half() if self.model.fp16 else tensor.float()
             return tensor/255
 
@@ -165,7 +166,8 @@ class YoloMosaicDetector:
             predictor=getattr(self.model,'predictor',None)
             images=getattr(frames_bgr,'images',None)
             if predictor is not None:
-                predictor._kukkiri_prepared=(tuple(map(id,batch)),images[start:start+len(batch)]) if images is not None else None
+                predictor._kukkiri_prepared=((tuple(map(id,batch)),images[start:start+len(batch)],getattr(frames_bgr,'ready',None))
+                                             if images is not None else None)
             try:
                 with torch.inference_mode():
                     predictions=self.model.predict(batch,conf=self.threshold,imgsz=640,device=self.device,
@@ -187,9 +189,10 @@ class YoloMosaicDetector:
         if len(results)!=len(frames_bgr): raise RuntimeError("YOLO returned the wrong number of detection frames")
         return results
 
-    def adapt_predictions(self,batch,predictions,downloaded):
+    def adapt_predictions(self,batch,predictions,downloaded,*,box_local=False):
         from kukkiri.detector import Detection
         from kukkiri.detection_pipeline import enabled
+        from kukkiri.box_mask import BoxMask
 
         results=[]
         for frame,prediction in zip(batch,predictions):
@@ -213,6 +216,12 @@ class YoloMosaicDetector:
                     bounds=(max(0,min(w-1,int(x0))),max(0,min(h-1,int(y0))),
                             min(w,max(1,int(np.ceil(x1)))),min(h,max(1,int(np.ceil(y1)))))
                     if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
+                    if box_local and scale==1 and enabled() and mask.dtype in (np.uint8,np.bool_):
+                        # Native masks are cropped to their box; the hint is
+                        # verified by pixel count, so foreground is never lost.
+                        mask=BoxMask.from_dense(mask,bounds)
+                        if mask.area: out.append(Detection(bounds,float(score),label,mask))
+                        continue
                     if scale<1: mask=cv2.resize(mask,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_NEAREST)
                     mask=mask>0 if enabled() and mask.dtype in (np.uint8,np.bool_) else mask>.5
                     if mask.any(): out.append(Detection(bounds,float(score),label,mask))

@@ -72,11 +72,21 @@ def inspect_source(src: Path) -> dict:
         cap.release()
 
 
+def _deflate_bits(raw):
+    # Run-length deflate: an ordinary zlib stream (every reader is unchanged),
+    # about 3x faster than level 6 on mostly-empty bit planes, at equal size.
+    encoder = zlib.compressobj(6, zlib.DEFLATED, 15, 8, zlib.Z_RLE)
+    return encoder.compress(raw) + encoder.flush()
+
+
 def pack_mask(mask) -> dict | None:
     if mask is None:
         return None
+    from kukkiri.box_mask import BoxMask
+    if isinstance(mask, BoxMask):  # Same bytes, built from the crop's rows only.
+        return {"shape": list(mask.shape), "data": base64.b64encode(_deflate_bits(mask.packbits().tobytes())).decode("ascii")}
     m = np.asarray(mask, bool)
-    return {"shape": list(m.shape), "data": base64.b64encode(zlib.compress(np.packbits(m).tobytes())).decode("ascii")}
+    return {"shape": list(m.shape), "data": base64.b64encode(_deflate_bits(np.packbits(m).tobytes())).decode("ascii")}
 
 
 def mask_bounds(mask):
@@ -530,13 +540,17 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
     if decoder not in ('opencv','ffmpeg'): raise ValueError('Unknown detection decoder')
     fast_input=False
+    nvdec=None
     if decoder=='ffmpeg':
         from kukkiri.detection_pipeline import enabled
         from kukkiri.detection_scan import FFmpegCapture
+        from kukkiri import detection_nvdec
         fast_input=(project['detector']['backend']=='lada-v4-fast' and enabled()
                     and os.environ.get('KUKKIRI_DETECT_FAST_INPUT','1')!='0'
                     and os.environ.get('KUKKIRI_DETECT_NATIVE_DECODE','1')!='0')
-        cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
+        # NVDEC frames stay on the GPU; unsupported sources keep libav.
+        cap=nvdec=detection_nvdec.open_scan(src,project,first,stop,detector)
+        if cap is None: cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
     else: cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
@@ -558,8 +572,15 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             preparer=detector.scan_preparer(fast_input=True) if fast_input else detector.scan_preparer()
     except BaseException:
         cap.release();raise
-    reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0',
-                          prepare=preparer.prepare if preparer is not None else None)
+    if nvdec is not None and preparer is not None:
+        from kukkiri.detection_nvdec import NvdecBatches
+        reader=NvdecBatches(cap,first,stop,batch_size,letterbox_factory=preparer.letterbox)
+    else:
+        if nvdec is not None:  # GPU frames need the CUDA scan pipeline.
+            cap.release();cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
+            if first: cap.set(cv2.CAP_PROP_POS_FRAMES,first)
+        reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0',
+                              prepare=preparer.prepare if preparer is not None else None)
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
     encoded = {}
@@ -575,6 +596,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             raise
     timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.,result_wait_s=0.,checkpoint_wait_s=0.)
     coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
+    # Payloads this scan encoded are valid by construction; final validation
+    # still checks every structure but need not inflate them again.
+    encoded_payloads={}
     checkpoint_writer=None;submitter=None
     slot_pool=None
     if object_slots and tracker.prepare_workers:
@@ -691,6 +715,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         for sample,future in pending_masks:
             sample['mask'],elapsed=future.result()
             timings['mask_encode_s']+=elapsed
+            if sample['mask'] is not None:
+                h,w=sample['mask']['shape']
+                encoded_payloads[(h,w,sample['mask']['data'])]=(h,w)
         pending_masks.clear()
 
     def consume_download(first,cuts,count,finish,histogram):
@@ -727,7 +754,10 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         if fi<stop:
             if coordinator is not None and hasattr(detector,'scan_submitter'):
                 submitter=detector.scan_submitter(remaining_frames=stop-fi)
-                if submitter is not None: timings['download_finish_s']=0.
+                if submitter is not None:
+                    timings['download_finish_s']=0.
+                    if not (separate_instances or object_slots): submitter.box_local=False
+                    timings['box_masks']=bool(getattr(submitter,'box_local',False))
             if fi!=first: cap.set(cv2.CAP_PROP_POS_FRAMES,fi)
             reader.frame=fi;reader.start()
         else: reader.frame=fi
@@ -862,7 +892,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 obj['slot_group']=slot_group; obj['slot_range']=[first,stop]
             project['regions'].remove(region)
     project["original_masks"] = original_snapshot(project)
-    validate(project)
+    validate(project,_checked_masks=encoded_payloads)
     timings['finalize_s']=time.perf_counter()-finalize_started
     logger.info("mask detection timing: %s", json.dumps(timings))
     detector.last_scan_timing=timings

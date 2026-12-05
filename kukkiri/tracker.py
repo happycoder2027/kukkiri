@@ -27,7 +27,10 @@ def _interpolate_mask(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
     Masks use the detector's grid, which can differ from the video resolution.
     """
     from kukkiri.detection_pipeline import enabled
+    from kukkiri.box_mask import BoxMask
     fast=enabled()
+    if fast and (isinstance(a,BoxMask) or isinstance(b,BoxMask)) and a.shape==b.shape:
+        return _interpolate_box_mask(BoxMask.coerce(a),BoxMask.coerce(b),t)
     bounds = []
     for m in (a, b):
         if fast: x,y,w,h=cv2.boundingRect(np.ascontiguousarray(m,dtype=bool).view(np.uint8))
@@ -47,6 +50,21 @@ def _interpolate_mask(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
         source=np.ascontiguousarray(m).view(np.uint8) if fast and m.dtype==bool else m.astype(np.uint8)
         warped=cv2.warpAffine(source,matrix,(a.shape[1],a.shape[0]),flags=cv2.INTER_NEAREST)
         out |= warped.view(bool) if fast and m.dtype==bool else warped.astype(bool)
+    return out
+
+
+def _interpolate_box_mask(a, b, t):
+    """The same warps and union as the dense path, evaluated on the crops."""
+    if not a.area or not b.area:
+        return a if t < 0.5 else b
+    bounds = [np.array(m.bounds, float) for m in (a, b)]
+    target = bounds[0] * (1 - t) + bounds[1] * t
+    out = None
+    for m, box in zip((a, b), bounds):
+        sx, sy = (target[2:] - target[:2]) / (box[2:] - box[:2])
+        dx, dy = target[:2] - box[:2] * (sx, sy) + (np.array([sx, sy]) - 1) / 2
+        warped = m.warped(np.array([[sx, 0, dx], [0, sy, dy]], np.float32))
+        out = warped if out is None else out.union(warped)
     return out
 
 

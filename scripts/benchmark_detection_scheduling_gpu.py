@@ -126,7 +126,7 @@ def main():
     bundled=Path(os.environ.get('LOCALAPPDATA',''))/'Programs/kukkiri/ffmpeg'
     if bundled.is_dir(): os.environ['PATH']=str(bundled)+os.pathsep+os.environ.get('PATH','')
     os.environ.update(KUKKIRI_DETECT_PIPELINE='1',KUKKIRI_DETECT_PREFETCH='1',
-                      KUKKIRI_DETECT_NATIVE_DECODE='1')
+                      KUKKIRI_DETECT_NATIVE_DECODE='1',KUKKIRI_DETECT_NVDEC='0')
     torch.set_num_threads(1)
     cv2.setNumThreads(1)
     threshold=opts.confidence

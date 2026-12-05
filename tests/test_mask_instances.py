@@ -116,6 +116,35 @@ def test_parallel_slot_preparation_has_exact_legacy_masks_and_assignments():
                 assert changed.dropped==baseline.dropped and changed.estimates==baseline.estimates
 
 
+@pytest.mark.parametrize('threads',(1,4))
+@pytest.mark.parametrize('origin',((0,0),(1,0),(0,1),(3,5)))
+def test_windowed_slot_labelling_matches_full_frame_order_and_stats(origin,threads):
+    # Equal-area specks straddling OpenCV's 2x2 scan blocks exercise label
+    # order; only an even window origin preserves the full-frame numbering.
+    previous=cv2.getNumThreads()
+    cv2.setNumThreads(threads)
+    try:
+        rng=np.random.default_rng(sum(origin)*7+threads)
+        mask=np.zeros((90,140),bool)
+        local=rng.random((40,60))<.06
+        local[5:17,9:30]=True
+        ox,oy=origin
+        mask[30+oy:70+oy,41+ox:101+ox]=local
+        for source in (mask,mask.astype(np.uint8)):
+            count,_,stats,_=cv2.connectedComponentsWithStats(source.view(np.uint8),connectivity=8)
+            expected=sorted(range(1,count),key=lambda n:int(stats[n,cv2.CC_STAT_AREA]),reverse=True)[:64]
+            expected=[(n,tuple(map(int,stats[n,:4])),int(stats[n,4])) for n in expected]
+            (det,labels,parts),=instances._slot_components([Detection((0,0,140,90),.5,0,source)])[0]
+            assert list(parts)==expected and det.mask is source
+            cache=instances.MaskIoUCache()
+            for part,(n,rect,area) in zip(instances._materialize_components([(det,labels,parts)],mask.shape,cache),expected):
+                full=np.zeros(mask.shape,bool)
+                full[np.nonzero(cv2.connectedComponents(source.view(np.uint8),connectivity=8)[1]==n)]=True
+                assert np.array_equal(part.mask,full) and cache.geometry(part.mask)[2]==area
+    finally:
+        cv2.setNumThreads(previous)
+
+
 def test_exact_slot_translation_preserves_border_clipping_and_fractional_warp():
     import cv2
     rng=np.random.default_rng(52)
