@@ -73,6 +73,25 @@ class DetectionScan:
 
         return SimpleNamespace(prepare=prepare_and_upload, close=prepare.close, workers=prepare.workers)
 
+    def scan_submitter(self):
+        if self.mode!='native':
+            return None
+        submitter=self.detector.scan_submitter()
+        if submitter is None:
+            return None
+
+        def submit(frames,batch_size):
+            finish=submitter.submit(frames,batch_size)
+
+            def record():
+                output=finish()
+                self.record_frames(output)
+                return output
+
+            return record
+
+        return SimpleNamespace(submit=submit,close=submitter.close)
+
     def upload(self, images):
         started = perf_counter()
         host = torch.from_numpy(images).pin_memory()
@@ -147,13 +166,8 @@ class DetectionScan:
 
     def adapt(self, frames, predictions, pending):
         downloaded = self.finish_download(pending)
-        # Use the production CPU adapter on the actual native result tensors.
-        # This separate holder avoids mutating the live inference model.
-        holder = SimpleNamespace(batch_capacity=BATCH, model=SimpleNamespace(predict=lambda *a,**k:predictions),
-                                 threshold=self.threshold, device=self.device, class_map=self.class_map)
         started = perf_counter()
-        with patch.object(pipeline,'download',return_value=downloaded):
-            output = detector_backends.YoloMosaicDetector.detect_frames(holder,frames,batch_size=BATCH)
+        output = self.detector.adapt_predictions(frames,predictions,downloaded)
         self.adapter_s += perf_counter()-started
         return output
 

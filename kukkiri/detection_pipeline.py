@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sys
 
 import cv2
 import numpy as np
@@ -14,6 +15,10 @@ import numpy as np
 
 def enabled():
     return os.environ.get('KUKKIRI_DETECT_PIPELINE', '1') != '0'
+
+
+def batched_postprocess_enabled():
+    return enabled() and os.environ.get('KUKKIRI_DETECT_BATCH_POSTPROCESS', '1') != '0'
 
 
 def cpu_workers():
@@ -77,6 +82,20 @@ def cut_flags(counts, previous, device, threshold=.3):
     return (distance > threshold).tolist(), histogram[-1]
 
 
+def cut_flags_host(counts,previous,device,threshold=.3):
+    """Decide scene cuts from exact bin counts before entering the CUDA queue."""
+    import torch
+    values=np.stack(counts)
+    prior=values[0] if previous is None else np.rint(previous.detach().cpu().numpy()*2304)
+    prior_rows=np.concatenate((prior[None],values[:-1]))
+    distance=np.abs(values-prior_rows).sum(axis=1,dtype=np.float64)/4608
+    if np.any(np.abs(distance-threshold)<=.0001):
+        # Keep the established float reduction at decision boundaries.
+        cuts,last=cut_flags(counts,previous,device,threshold)
+        return cuts,last.cpu()
+    return (distance>threshold).tolist(),torch.from_numpy(values[-1])/2304
+
+
 class ScanPreparer:
     """One finite scan owns its workers; only CPU work runs in these threads."""
     def __init__(self, detector):
@@ -109,7 +128,48 @@ class ScanPreparer:
             self.pool.shutdown(wait=True, cancel_futures=True)
 
 
-def native_results(predictor, predictions, image, originals, protos):
+def batch_candidates(prediction, confidence, iou, classes, agnostic, *, max_det, nc, end2end):
+    """Filter one CUDA batch, then use the framework's unchanged per-frame NMS."""
+    import torch
+    from ultralytics.utils.nms import TorchNMS
+    from ultralytics.utils.ops import xywh2xyxy
+
+    if isinstance(prediction,(tuple,list)):
+        prediction=prediction[0]
+    if (not isinstance(prediction,torch.Tensor) or prediction.ndim!=3 or not prediction.is_cuda
+            or end2end or prediction.shape[-1]==6 or not 0<nc<prediction.shape[1]-4):
+        return None  # Unusual layouts and end-to-end detectors use upstream.
+
+    candidates=prediction.transpose(1,2)
+    score,category=candidates[...,4:4+nc].max(-1)
+    keep=score>confidence
+    if classes is not None:
+        allowed=torch.as_tensor(classes,device=category.device)
+        keep &= (category[...,None]==allowed).any(-1)
+    ids=keep.nonzero()
+    frame_count=prediction.shape[0]
+    if not len(ids):
+        width=6+prediction.shape[1]-4-nc
+        return [torch.zeros((0,width),device=prediction.device)]*frame_count
+    frame,index=ids.unbind(1)
+    counts=np.bincount(frame.cpu().numpy(),minlength=frame_count).tolist()
+    boxes=xywh2xyxy(candidates[frame,index,:4])
+    rows=torch.cat((boxes,score[frame,index,None],category[frame,index,None].float(),
+                    candidates[frame,index,4+nc:]),dim=1)
+    nms=sys.modules['torchvision'].ops.nms if 'torchvision' in sys.modules else TorchNMS.nms
+    output=[]
+    for candidates in rows.split(counts):
+        if len(candidates)>30000:
+            candidates=candidates[candidates[:,4].argsort(descending=True)[:30000]]
+        if len(candidates):
+            offsets=candidates[:,5:6]*(0 if agnostic else 7680)
+            selected=nms(candidates[:,:4]+offsets,candidates[:,4],iou)[:max_det]
+            candidates=candidates[selected]
+        output.append(candidates)
+    return output
+
+
+def native_results(predictor, predictions, image, originals, protos, *, defer_empty=False):
     """Group exact native interpolation/crop work, bounded to ~128 MB scratch.
 
     Mixed-size inputs use the framework path. Coefficients × prototypes retain
@@ -138,7 +198,8 @@ def native_results(predictor, predictions, image, originals, protos):
     for first in range(0, len(low), capacity):
         masks = ops.scale_masks(low[first:first+capacity][None], shape)[0]
         masks = ops.crop_mask(masks, bounds[first:first+capacity]).gt_(0.).byte()
-        valid.extend((masks.amax((-2, -1)) > 0).cpu().tolist())
+        if not defer_empty:
+            valid.extend((masks.amax((-2, -1)) > 0).cpu().tolist())
         parts.append(masks)
     # Splits keep the large uint8 output in separate bounded allocations.
     masks = torch.cat(parts) if len(parts) > 1 else parts[0]
@@ -146,12 +207,33 @@ def native_results(predictor, predictions, image, originals, protos):
     for pred, original, path, count in zip(predictions, originals, predictor.batch[0], counts):
         selected = masks[offset:offset+count] if count else None
         keep = valid[offset:offset+count]
-        if count and not all(keep):
+        if not defer_empty and count and not all(keep):
             keep_tensor = torch.tensor(keep, dtype=torch.bool, device=pred.device)
             pred, selected = pred[keep_tensor], selected[keep_tensor]
         result.append(Results(original, path=path, names=predictor.model.names, boxes=pred[:, :6], masks=selected))
         offset += count
     return result
+
+
+def join_masks(tensors):
+    """Read neighboring native mask slices without building a second GPU copy."""
+    import torch
+    first=tensors[0]
+    if len(tensors)==1:
+        return first
+    if first.is_contiguous():
+        storage=first.untyped_storage().data_ptr()
+        offset=first.storage_offset()
+        for tensor in tensors:
+            if (not tensor.is_contiguous() or tensor.device!=first.device or tensor.dtype!=first.dtype
+                    or tensor.shape[1:]!=first.shape[1:] or tensor.storage_offset()!=offset
+                    or tensor.untyped_storage().data_ptr()!=storage):
+                break
+            offset+=tensor.numel()
+        else:
+            count=sum(len(tensor) for tensor in tensors)
+            return first.as_strided((count,*first.shape[1:]),first.stride())
+    return torch.cat(tensors)
 
 
 def download(predictions):
@@ -166,7 +248,9 @@ def download(predictions):
     def flush():
         if not group:
             return
-        masks = torch.cat([prediction.masks.data for prediction, _ in group]).detach().cpu().numpy()
+        tensors=[prediction.masks.data for prediction,_ in group]
+        combined=join_masks(tensors) if batched_postprocess_enabled() else torch.cat(tensors)
+        masks=combined.detach().cpu().numpy()
         cursor = 0
         for prediction, rows in group:
             count = len(prediction.boxes)
@@ -187,3 +271,107 @@ def download(predictions):
             group.append((prediction, rows)); size += nbytes
     flush()
     return result
+
+
+class AsyncYoloScan:
+    """Keep one completed GPU batch available to the ordered CPU consumer."""
+
+    def __init__(self, detector):
+        import torch
+        self.detector = detector
+        self.stream = torch.cuda.Stream(device=detector.device)
+        self.warmed = False
+        self.fallback = False
+
+    def close(self):
+        self.stream.synchronize()
+
+    def submit(self, frames, batch_size):
+        import torch
+        detector = self.detector
+        images = getattr(frames, 'images', None)
+        predictor = getattr(detector.model, 'predictor', None)
+        if (not self.warmed or self.fallback or images is None or predictor is None
+                or not getattr(predictor.model, 'pt', False) or len(frames)>min(batch_size,detector.batch_capacity)):
+            output = detector.detect_frames(frames,batch_size=batch_size)
+            self.warmed = True
+            return lambda:output
+
+        # The first ordinary prediction configures and warms the same backend.
+        # Invoke its existing operations here without whole-device profiling
+        # synchronization between those operations.
+        originals = list(frames)
+        previous_batch = predictor.batch
+        predictor.batch = ([f'image{i}.jpg' for i in range(len(originals))],originals,None)
+        try:
+            with torch.inference_mode(), torch.cuda.device(detector.device):
+                image = torch.from_numpy(images).to(detector.device)
+                image = (image.half() if predictor.model.fp16 else image.float())/255
+                predictions = predictor.postprocess(predictor.inference(image),image,originals)
+                ticket = self._queue_download(predictions)
+        except torch.OutOfMemoryError:
+            # Finish earlier in-flight copies, then retry this same source
+            # batch through the original size-reducing OOM path.
+            self.fallback = True
+            image=predictions=None
+        finally:
+            predictor.batch = previous_batch
+        if self.fallback:
+            self.stream.synchronize()
+            output = detector.detect_frames(frames,batch_size=batch_size)
+            return lambda:output
+
+        def finish():
+            downloaded = ticket() if ticket else {}
+            return detector.adapt_predictions(originals,predictions,downloaded)
+
+        return finish
+
+    def _queue_download(self, predictions):
+        import torch
+        nonempty = [p for p in predictions if p.masks is not None]
+        if not nonempty:
+            return None
+
+        metadata = torch.cat([p.boxes.data[:, :6] for p in nonempty])
+        groups = []
+        group = []
+        size = 0
+        for p in nonempty:
+            mask = p.masks.data
+            nbytes = mask.numel()*mask.element_size()
+            if group and (size+nbytes>64*2**20 or mask.shape[1:]!=group[0].masks.data.shape[1:]):
+                groups.append(group)
+                group, size = [], 0
+            group.append(p)
+            size += nbytes
+        if group:
+            groups.append(group)
+        tensors = [metadata]+[join_masks([p.masks.data for p in group]) for group in groups]
+
+        self.stream.wait_stream(torch.cuda.current_stream(self.detector.device))
+        with torch.cuda.stream(self.stream):
+            buffers=[]
+            for tensor in tensors:
+                buffer=torch.empty_like(tensor,device='cpu',pin_memory=True)
+                buffer.copy_(tensor,non_blocking=True)
+                tensor.record_stream(self.stream)
+                buffers.append(buffer)
+            ready=self.stream.record_event()
+
+        def receive():
+            ready.synchronize()
+            rows=buffers[0].numpy()
+            downloaded={}
+            row=0
+            for group,buffer in zip(groups,buffers[1:],strict=True):
+                masks=buffer.numpy()
+                offset=0
+                for p in group:
+                    count=len(p.boxes)
+                    downloaded[id(p)]=rows[row:row+count],masks[offset:offset+count]
+                    row+=count
+                    offset+=count
+            return downloaded
+
+        return receive

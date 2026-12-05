@@ -98,13 +98,20 @@ def _complete_postprocess(predictor,preds,img,orig_imgs,nms):
     """
     protos=preds[0][1] if isinstance(preds[0],tuple) else preds[1]
     args=predictor.args
-    detections=nms(preds[0],args.conf,args.iou,args.classes,args.agnostic_nms,
-                   max_det=args.max_det,nc=len(predictor.model.names),
-                   end2end=getattr(predictor.model,"end2end",False),max_time_img=float("inf"))
+    from kukkiri.detection_pipeline import batch_candidates,batched_postprocess_enabled,enabled,native_results
+    end2end=getattr(predictor.model,"end2end",False)
+    nc=len(predictor.model.names)
+    fast=batched_postprocess_enabled() and getattr(img,'is_cuda',False)
+    detections=batch_candidates(preds[0],args.conf,args.iou,args.classes,args.agnostic_nms,
+                                max_det=args.max_det,nc=nc,end2end=end2end) if fast else None
+    if detections is None:
+        detections=nms(preds[0],args.conf,args.iou,args.classes,args.agnostic_nms,
+                       max_det=args.max_det,nc=nc,end2end=end2end,max_time_img=float("inf"))
     if not isinstance(orig_imgs,list): raise RuntimeError("Mosaic predictor requires a source-image list")
-    from kukkiri.detection_pipeline import enabled,native_results
     if enabled() and getattr(img,'is_cuda',False) and getattr(args,'retina_masks',False):
-        return native_results(predictor,detections,img,orig_imgs,protos)
+        # The CPU adapter already rejects empty masks. Checking here used to
+        # block the scan thread before the full-size masks could be downloaded.
+        return native_results(predictor,detections,img,orig_imgs,protos,defer_empty=fast)
     return predictor.construct_results(detections,img,orig_imgs,protos=protos)
 
 
@@ -134,6 +141,14 @@ class YoloMosaicDetector:
     def scan_preparer(self):
         from kukkiri.detection_pipeline import enabled,ScanPreparer
         return ScanPreparer(self) if enabled() and str(self.device).startswith('cuda') else None
+
+    def scan_submitter(self):
+        from kukkiri.detection_pipeline import AsyncYoloScan,batched_postprocess_enabled
+        if (batched_postprocess_enabled() and self.device.startswith('cuda')
+                and self.backend in ('lada-v4-fast','lada-v4-accurate')
+                and os.environ.get('KUKKIRI_DETECT_ASYNC_DOWNLOAD','1')=='1'):
+            return AsyncYoloScan(self)
+        return None
 
     def detect_frames(self,frames_bgr,batch_size=16):
         import torch
@@ -165,32 +180,41 @@ class YoloMosaicDetector:
                 continue  # Retry the same source frames; never skip a batch.
             finally:
                 if predictor is not None: predictor._kukkiri_prepared=None
-            from kukkiri.detector import Detection
-            for frame,prediction in zip(batch,predictions):
-                out=[]; h,w=frame.shape[:2]
-                if prediction.masks is not None:
-                    if id(prediction) in downloaded:
-                        metadata,masks=downloaded[id(prediction)]
-                        boxes,scores,classes=metadata[:,:4],metadata[:,4],metadata[:,5]
-                    else:
-                        boxes=prediction.boxes.xyxy.detach().cpu().numpy()
-                        scores=prediction.boxes.conf.detach().cpu().numpy()
-                        classes=prediction.boxes.cls.detach().cpu().numpy()
-                        masks=prediction.masks.data.detach().cpu().numpy()
-                    for box,score,cid,mask in zip(boxes,scores,classes,masks):
-                        label=self.class_map.get(int(cid))
-                        if label is None or score<self.threshold: continue
-                        if mask.shape!=(h,w): raise RuntimeError("YOLO returned non-source-aligned masks")
-                        x0,y0,x1,y1=box
-                        bounds=(max(0,min(w-1,int(x0))),max(0,min(h-1,int(y0))),min(w,max(1,int(np.ceil(x1)))),min(h,max(1,int(np.ceil(y1)))))
-                        if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
-                        scale=min(1.,4096/max(h,w))
-                        if scale<1: mask=cv2.resize(mask,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_NEAREST)
-                        mask=mask>0 if enabled() and mask.dtype in (np.uint8,np.bool_) else mask>.5
-                        if mask.any(): out.append(Detection(bounds,float(score),label,mask))
-                results.append(out)
+            results.extend(self.adapt_predictions(batch,predictions,downloaded))
             start+=len(batch)
         if len(results)!=len(frames_bgr): raise RuntimeError("YOLO returned the wrong number of detection frames")
+        return results
+
+    def adapt_predictions(self,batch,predictions,downloaded):
+        from kukkiri.detector import Detection
+        from kukkiri.detection_pipeline import enabled
+
+        results=[]
+        for frame,prediction in zip(batch,predictions):
+            out=[]
+            h,w=frame.shape[:2]
+            if prediction.masks is not None:
+                if id(prediction) in downloaded:
+                    metadata,masks=downloaded[id(prediction)]
+                    boxes,scores,classes=metadata[:,:4],metadata[:,4],metadata[:,5]
+                else:
+                    boxes=prediction.boxes.xyxy.detach().cpu().numpy()
+                    scores=prediction.boxes.conf.detach().cpu().numpy()
+                    classes=prediction.boxes.cls.detach().cpu().numpy()
+                    masks=prediction.masks.data.detach().cpu().numpy()
+                scale=min(1.,4096/max(h,w))
+                for box,score,cid,mask in zip(boxes,scores,classes,masks):
+                    label=self.class_map.get(int(cid))
+                    if label is None or score<self.threshold: continue
+                    if mask.shape!=(h,w): raise RuntimeError("YOLO returned non-source-aligned masks")
+                    x0,y0,x1,y1=box
+                    bounds=(max(0,min(w-1,int(x0))),max(0,min(h-1,int(y0))),
+                            min(w,max(1,int(np.ceil(x1)))),min(h,max(1,int(np.ceil(y1)))))
+                    if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
+                    if scale<1: mask=cv2.resize(mask,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv2.INTER_NEAREST)
+                    mask=mask>0 if enabled() and mask.dtype in (np.uint8,np.bool_) else mask>.5
+                    if mask.any(): out.append(Detection(bounds,float(score),label,mask))
+            results.append(out)
         return results
 
     def detect_frame(self,frame_bgr):

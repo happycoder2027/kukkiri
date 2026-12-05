@@ -35,6 +35,7 @@ def test_bounded_native_masks_and_download_match_framework_with_empty_and_multip
         predictions.append(pred)
     expected=predictor.construct_results([p.clone() for p in predictions],image,originals,protos=protos)
     actual=native_results(predictor,[p.clone() for p in predictions],image,originals,protos)
+    deferred=native_results(predictor,[p.clone() for p in predictions],image,originals,protos,defer_empty=True)
     downloaded=download(actual)
     for left,right in zip(expected,actual):
         assert torch.equal(left.boxes.data,right.boxes.data)
@@ -44,6 +45,48 @@ def test_bounded_native_masks_and_download_match_framework_with_empty_and_multip
             rows,masks=downloaded[id(right)]
             assert np.array_equal(rows,right.boxes.data.cpu().numpy())
             assert np.array_equal(masks,right.masks.data.cpu().numpy())
+    downloaded=download(deferred)
+    for expected_frame,candidate in zip(expected,deferred):
+        if candidate.masks is None:
+            assert expected_frame.masks is None
+            continue
+        rows,masks=downloaded[id(candidate)]
+        keep=np.any(masks,axis=(1,2))
+        assert np.array_equal(rows[keep],expected_frame.boxes.data.cpu().numpy())
+        assert np.array_equal(masks[keep],expected_frame.masks.data.cpu().numpy())
+
+
+@pytest.mark.parametrize('dtype',[torch.float16,torch.float32])
+@pytest.mark.parametrize('agnostic',[False,True])
+def test_batch_candidate_filter_keeps_nms_order_ties_and_class_selection(dtype,agnostic):
+    from kukkiri.detector_backends import _yolo_class
+    _yolo_class()
+    from ultralytics.utils.nms import non_max_suppression
+    from kukkiri.detection_pipeline import batch_candidates
+    torch.manual_seed(61)
+    prediction=torch.rand((4,12,200),device='cuda',dtype=dtype)  # xywh, 3 scores, 5 mask coefficients
+    prediction[:,:4]*=120
+    prediction[0,4:7]=.1
+    prediction[1,:4,:4]=torch.tensor([[25],[28],[12],[14]],device='cuda',dtype=dtype)
+    prediction[1,4:7,:4]=torch.tensor([[.875,.875,.125,.5],[.875,.125,.875,.375],[.125,.125,.125,.125]],
+                                      device='cuda',dtype=dtype)
+    prediction[2,4:7,:3]=.5  # exact confidence boundary is rejected
+    kwargs=dict(max_det=20,nc=3,end2end=False)
+    expected=non_max_suppression(prediction.clone(),.5,.7,[0,2],agnostic,max_time_img=float('inf'),**kwargs)
+    actual=batch_candidates((prediction.clone(),None),.5,.7,[0,2],agnostic,**kwargs)
+    assert len(actual)==len(expected)
+    for before,after in zip(expected,actual):
+        assert torch.equal(before,after)
+
+
+def test_mask_join_uses_contiguous_view_and_copies_gapped_or_separate_views():
+    from kukkiri.detection_pipeline import join_masks
+    parent=torch.arange(5*36,device='cuda',dtype=torch.uint8).reshape(5,6,6)
+    combined=join_masks([parent[1:2],parent[2:4]])
+    assert combined.data_ptr()==parent[1:].data_ptr()
+    assert torch.equal(combined,parent[1:4])
+    for pieces in ([parent[:1],parent[2:]], [parent[:1],parent[1:].clone()]):
+        assert torch.equal(join_masks(pieces),torch.cat(pieces))
 
 
 def test_compact_scene_counts_match_original_gpu_histograms_at_bin_boundaries():
@@ -57,3 +100,54 @@ def test_compact_scene_counts_match_original_gpu_histograms_at_bin_boundaries():
             original=_cut_flags([torch.from_numpy(frame).cuda()],None,.3)[1]
             current=cut_flags([scene_counts(frame)],None,'cuda')[1]
             assert torch.equal(current,original)
+
+
+def test_host_cut_flags_match_cuda_with_checkpoints_and_threshold_boundaries():
+    from kukkiri.detection_pipeline import cut_flags,cut_flags_host
+    zero=np.zeros(512,np.float32)
+    full=zero.copy();full[0]=2304
+    rows=[]
+    for shifted in (690,691,692,0,2304):
+        row=zero.copy();row[:2]=[2304-shifted,shifted]
+        rows.extend((full,row))
+    host=previous=None
+    for first in range(0,len(rows),3):
+        batch=rows[first:first+3]
+        expected,previous=cut_flags(batch,previous,'cuda')
+        actual,host=cut_flags_host(batch,host,'cuda')
+        assert actual==expected and torch.equal(host,previous.cpu())
+
+
+def test_staged_cuda_oom_falls_back_on_the_same_prepared_frames():
+    from kukkiri.detection_pipeline import AsyncYoloScan,PreparedFrames
+    sent=[]
+
+    def out_of_memory(image):
+        raise torch.OutOfMemoryError('generated pressure')
+
+    def postprocess(*args):
+        pytest.fail('postprocessing should not be reached after inference runs out of memory')
+
+    original_batch=object()
+    predictor=SimpleNamespace(
+        model=SimpleNamespace(pt=True,fp16=True),
+        batch=original_batch,
+        inference=out_of_memory,
+        postprocess=postprocess,
+    )
+
+    def detect(frames,batch_size):
+        sent.append(frames)
+        return [[] for _ in frames]
+
+    detector=SimpleNamespace(device='cuda',batch_capacity=16,model=SimpleNamespace(predictor=predictor),detect_frames=detect)
+    buffered=AsyncYoloScan(detector)
+    buffered.warmed=True
+    frame=np.zeros((64,64,3),np.uint8)
+    frames=PreparedFrames([frame]*2,np.zeros((2,3,64,64),np.uint8))
+    try:
+        assert buffered.submit(frames,16)()==[[],[]]
+        assert buffered.fallback and len(sent)==1 and sent[0] is frames
+        assert predictor.batch is original_batch
+    finally:
+        buffered.close()

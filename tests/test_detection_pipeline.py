@@ -118,6 +118,33 @@ def test_background_consumer_overlaps_next_detection_but_progress_is_committed(t
     assert observed==[2,4,6,8,10,12] and actual['scan_status']['complete'] and detector.closed
 
 
+def test_deferred_detector_can_submit_next_batch_before_cpu_materializes_current_result(tmp_path):
+    video=generated_video(tmp_path)
+    second_submitted=threading.Event()
+
+    class Deferred(Detector):
+        def scan_submitter(self):
+            return SimpleNamespace(submit=self.submit,close=lambda:setattr(self,'closed_submission',True))
+
+        def submit(self,batch,batch_size):
+            result=self.detect_frames(batch,batch_size=batch_size)
+            call=self.calls
+            if call==2:
+                second_submitted.set()
+
+            def finish():
+                if call==1:
+                    assert second_submitted.wait(2), 'The CPU consumer blocked the next submission'
+                return result
+
+            return finish
+
+    detector=Deferred(background=True)
+    actual=masks.scan(video,detector,checkpoint_dir=tmp_path/'progress')
+    assert actual==masks.scan(video,Detector())
+    assert detector.closed and detector.closed_submission
+
+
 def test_checkpoint_write_and_tracking_overlap_before_progress(tmp_path,monkeypatch):
     from kukkiri.tracker import GappedTracker
     video=generated_video(tmp_path)

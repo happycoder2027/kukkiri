@@ -565,7 +565,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             raise
     timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.,result_wait_s=0.,checkpoint_wait_s=0.)
     coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
-    checkpoint_writer=None
+    checkpoint_writer=None;submitter=None
     slot_pool=None
     if object_slots and tracker.prepare_workers:
         from concurrent.futures import ThreadPoolExecutor
@@ -683,6 +683,14 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             timings['mask_encode_s']+=elapsed
         pending_masks.clear()
 
+    def consume_download(first,cuts,count,finish,histogram):
+        started=time.perf_counter()
+        detections=finish()
+        timings['download_finish_s']+=time.perf_counter()-started
+        if len(detections)!=count:
+            raise ValueError('Detector output count does not match decoded frames; refusing misaligned masks')
+        consume(first,cuts,detections,histogram)
+
     first_frame=ready=first
     scan_started=time.perf_counter()
     next_snapshot_s=10.
@@ -707,6 +715,9 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 if progress: progress(fi-first,stop-first)
             timings['replay_s']=time.perf_counter()-started
         if fi<stop:
+            if coordinator is not None and hasattr(detector,'scan_submitter'):
+                submitter=detector.scan_submitter()
+                if submitter is not None: timings['download_finish_s']=0.
             if fi!=first: cap.set(cv2.CAP_PROP_POS_FRAMES,fi)
             reader.frame=fi;reader.start()
         else: reader.frame=fi
@@ -721,23 +732,30 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 if gpu_preprocess:
                     batch = [torch.from_numpy(f).to("cuda") for f in batch]
                 counts=getattr(batch,'scene_counts',None)
-                cut_batch=[f if isinstance(f,torch.Tensor) else torch.from_numpy(f) for f in batch]
                 if counts is not None:
-                    from kukkiri.detection_pipeline import cut_flags
-                    cuts,prev=cut_flags(counts,prev,detector.device)
-                elif (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
-                        and torch.cuda.is_available()):
-                    try:
-                        cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev.to(detector.device) if prev is not None else None,.3)
-                    except torch.OutOfMemoryError:
-                        cuts,prev=_cut_flags(cut_batch,prev.cpu() if prev is not None else None,.3)
+                    from kukkiri.detection_pipeline import cut_flags,cut_flags_host
+                    find_cuts=cut_flags_host if submitter is not None and os.environ.get('KUKKIRI_DETECT_HOST_CUTS','1')!='0' else cut_flags
+                    cuts,prev=find_cuts(counts,prev,detector.device)
                 else:
-                    cuts,prev=_cut_flags(cut_batch,prev.to(cut_batch[0].device) if prev is not None else None,.3)
-                del cut_batch
+                    cut_batch=[f if isinstance(f,torch.Tensor) else torch.from_numpy(f) for f in batch]
+                    if (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)
+                            and torch.cuda.is_available()):
+                        try:
+                            cuts,prev=_cut_flags([f.to(detector.device) for f in cut_batch],prev.to(detector.device) if prev is not None else None,.3)
+                        except torch.OutOfMemoryError:
+                            cuts,prev=_cut_flags(cut_batch,prev.cpu() if prev is not None else None,.3)
+                    else:
+                        cuts,prev=_cut_flags(cut_batch,prev.to(cut_batch[0].device) if prev is not None else None,.3)
+                    del cut_batch
                 timings["cuts_s"] += time.perf_counter() - started
                 started = time.perf_counter()
-                detections = detector.detect_frames(batch, batch_size=batch_size)
-                if len(detections)!=len(batch) or len(cuts)!=len(batch):
+                if submitter is None:
+                    detections=detector.detect_frames(batch,batch_size=batch_size)
+                    count_ok=len(detections)==len(batch)
+                else:
+                    finish=submitter.submit(batch,batch_size)
+                    count_ok=True  # Validate the completed download before persistence.
+                if not count_ok or len(cuts)!=len(batch):
                     raise ValueError('Detector output count does not match decoded frames; refusing misaligned masks')
             elapsed = time.perf_counter() - started
             timings["inference_s"] += elapsed
@@ -746,9 +764,13 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             timings["batches"] += 1
             if coordinator is not None:
                 if pending is not None: wait_for_results(pending)
-                # Copy just the small histogram before handing off CPU work;
-                # the background worker never initializes or synchronizes CUDA.
-                pending=coordinator.submit(consume,produced,cuts,detections,prev.detach().cpu())
+                # Keep the checkpoint histogram on the CPU. A staged result
+                # waits for its own download event in the worker.
+                histogram=prev.detach().cpu()
+                if submitter is None:
+                    pending=coordinator.submit(consume,produced,cuts,detections,histogram)
+                else:
+                    pending=coordinator.submit(consume_download,produced,cuts,len(batch),finish,histogram)
             else: consume(produced,cuts,detections,prev)
             produced+=len(batch)
             if log_snapshots:
@@ -769,6 +791,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     finally:
         try:
             if coordinator is not None: coordinator.shutdown(wait=True,cancel_futures=True)
+            if submitter is not None: submitter.close()
         finally:
             try: reader.close()
             finally:
