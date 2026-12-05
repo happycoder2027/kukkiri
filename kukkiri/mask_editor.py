@@ -853,6 +853,11 @@ class PropagationWorker(QThread):
             self.error = str(e)
 
 
+TOOL_KEYS={Qt.Key.Key_V:"edit",Qt.Key.Key_T:"transform",Qt.Key.Key_R:"rectangle",
+           Qt.Key.Key_P:"polygon",Qt.Key.Key_B:"paint",Qt.Key.Key_E:"erase"}
+TOOL_LETTERS={"edit":"V","transform":"T","rectangle":"R","polygon":"P","paint":"B","erase":"E"}
+
+
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
@@ -956,8 +961,10 @@ class MaskReviewDialog(QDialog):
         self.preview_view.currentIndexChanged.connect(self._update_rendered_view)
         self.preview_view.setToolTip(tr('Switch source / final rendered pixels. Masks remain editable in source coordinates. Older render snapshots are labelled; AI clip cache entries alone are not final previews.'))
         self.tool = QComboBox()
-        for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
-                            ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
+        # Keys follow image-editor conventions (Photoshop, Figma) so they carry over:
+        # V select/move, T transform, R rectangle, P pen/polygon, B brush, E eraser.
+        for text, value in (("Select and move (V)", "edit"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
+                            ("Draw polygon (P) · right-click to finish", "polygon"), ("Paint mask (B)", "paint"),
                             ("Erase mask (E)", "erase")):
             self.tool.addItem(tr(text), value)
         self.tool.currentIndexChanged.connect(self._tool_changed)
@@ -975,7 +982,7 @@ class MaskReviewDialog(QDialog):
         self.canvas.brush_size_requested.connect(self.brush_size.setValue)
         self.brush_size.setToolTip(tr("Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key."))
         self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
-        _help_on(tr("C/V: decrease/increase brush diameter by 5 px."),self.brush_size)
+        _help_on(tr("[ / ]: decrease/increase brush diameter by 5 px."),self.brush_size)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.brush_size,self.tool)
         self.tool_help,self.brush_size_help=self.tool.toolTip(),self.brush_size.toolTip()
         add = QPushButton(tr("Add region"))
@@ -1099,7 +1106,7 @@ class MaskReviewDialog(QDialog):
         motion_navigation.addWidget(self.motion_previous)
         motion_navigation.addWidget(self.motion_key_choices,1)
         motion_navigation.addWidget(self.motion_next)
-        _help_on(tr("K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."),
+        _help_on(tr("K sets a position/size key. Jump to another frame and press K, then drag inside the mask with V to move it or use T to resize with corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."),
                  self.motion_group,self.motion_add,self.motion_info)
         for widget in (self.motion_start,self.motion_add,self.motion_clear,self.motion_info): motion_form.addWidget(widget)
         motion_form.addLayout(motion_navigation)
@@ -1573,7 +1580,8 @@ class MaskReviewDialog(QDialog):
         rail_box.setContentsMargins(8,10,8,10); rail_box.setSpacing(4)
         self.tool_buttons=QButtonGroup(self); self.tool_buttons.setExclusive(True)
         for index,kind in enumerate(self.tool.itemData(i) for i in range(self.tool.count())):
-            button=QToolButton(); button.setObjectName('tool'); button.setCheckable(True)
+            from kukkiri.ui_widgets import KeyBadgeButton
+            button=KeyBadgeButton(TOOL_LETTERS.get(kind,'')); button.setObjectName('tool'); button.setCheckable(True)
             button.setIcon(icon(kind,22)); button.setIconSize(button.iconSize().expandedTo(QSize(22,22)))
             button.setToolTip(self.tool.itemText(index)); button.setAccessibleName(self.tool.itemText(index))
             button.clicked.connect(lambda _=False,i=index:self.tool.setCurrentIndex(i))
@@ -1589,7 +1597,7 @@ class MaskReviewDialog(QDialog):
         self.editor_help.setText("?")
         self.editor_help.setObjectName('tool')
         self.editor_help.setAccessibleName(tr("Editor help"))
-        keyboard_help=tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
+        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
         self.editor_help.setToolTip(keyboard_help)
         self.editor_help.clicked.connect(self._show_shortcuts)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
@@ -2072,9 +2080,11 @@ class MaskReviewDialog(QDialog):
         self._delete_region()
 
     def _show_shortcuts(self):
-        rows=((tr('Frames'),None),('A / ←',tr('Previous frame')),('D / →',tr('Next frame')),('Space',tr('Play / pause')),
-              (tr('Tools'),None),('S',tr('Select / edit vertices')),('M',tr('Move mask')),('T',tr('Move / resize mask')),
-              ('R',tr('Draw rectangle')),('B',tr('Paint mask')),('E',tr('Erase mask')),('C / V  ·  [ / ]',tr('Smaller / larger brush')),
+        rows=((tr('Frames'),None),('A / ←',tr('Previous frame')),('D / →',tr('Next frame')),
+              ('Shift+A / Shift+←',tr('Back 10 frames')),('Shift+D / Shift+→',tr('Forward 10 frames')),
+              ('J / L',tr('Previous / next key of the selected object')),('Space',tr('Play / pause')),
+              (tr('Tools'),None),('V',tr('Select and move: drag a vertex to reshape, drag inside to move')),('T',tr('Move / resize mask')),
+              ('R',tr('Draw rectangle')),('P',tr('Draw polygon')),('B',tr('Paint mask')),('E',tr('Erase mask')),('[ / ]',tr('Smaller / larger brush')),
               ('Ctrl+Wheel',tr('Brush diameter')),
               (tr('Editing'),None),('K',tr('Add or update a motion key')),('F',tr('Carry forward')),('Shift+F',tr('Carry back')),
               ('Delete',tr('Delete the selected keyframe or region')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
@@ -2187,6 +2197,20 @@ class MaskReviewDialog(QDialog):
             mask_motion.set_mask(target,frame,union,self.frame.shape[:2],cuts=project["cuts"])
             masks.set_carry_correction(target,frame,*correction)
         else: mask_motion.add(target,frame,self.frame.shape[:2],cuts=project["cuts"])
+
+    def _jump_key(self,direction):
+        """J / L: previous or next key of the selected object (any kind shown on its lane)."""
+        region=self._region()
+        if region is None:
+            self.status.setText(tr('Select an object to jump between its keys')); return
+        parts=([r for r in self.project["regions"] if r.get("object_id")==region["object_id"]]
+               if region.get("object_track") else [region])
+        frames=sorted({f for r in parts for f,_kind in mask_tracks.key_frames(r,self.first_frame,self.stop_frame)})
+        target=(max((f for f in frames if f<self.fi),default=None) if direction<0 else
+                min((f for f in frames if f>self.fi),default=None))
+        if target is None:
+            self.status.setText(tr('No earlier key') if direction<0 else tr('No later key')); return
+        self.timeline.setValue(target)
 
     def _seek_motion_key(self,direction):
         region=self._motion_region()
@@ -3198,18 +3222,22 @@ class MaskReviewDialog(QDialog):
         if key==Qt.Key.Key_F and modifiers==Qt.KeyboardModifier.ShiftModifier:
             self._backward_mask()
             return True
+        if modifiers==Qt.KeyboardModifier.ShiftModifier and key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
+            self._step_frame(-10 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 10)
+            return True
         if modifiers != Qt.KeyboardModifier.NoModifier:
             return False
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
             self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
+        elif key in (Qt.Key.Key_J, Qt.Key.Key_L):
+            self._jump_key(-1 if key==Qt.Key.Key_J else 1)
         elif key==Qt.Key.Key_K:
             self._show_task('keys')
             self._motion_key()
-        elif key in (Qt.Key.Key_S, Qt.Key.Key_M, Qt.Key.Key_T, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
-            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_M: "move", Qt.Key.Key_T: "transform", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
-            self.tool.setCurrentIndex(self.tool.findData(mode))
-        elif key in (Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
-            self.brush_size.setValue(self.brush_size.value() + (-5 if key in (Qt.Key.Key_C, Qt.Key.Key_BracketLeft) else 5))
+        elif key in TOOL_KEYS:
+            self.tool.setCurrentIndex(self.tool.findData(TOOL_KEYS[key]))
+        elif key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            self.brush_size.setValue(self.brush_size.value() + (-5 if key==Qt.Key.Key_BracketLeft else 5))
         elif key == Qt.Key.Key_F:
             self._forward_edit()
         elif key == Qt.Key.Key_Space and not isinstance(watched, (QCheckBox, QPushButton, QListWidget)):

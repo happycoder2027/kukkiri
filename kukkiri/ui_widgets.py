@@ -5,9 +5,9 @@ import re
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from kukkiri.ui_theme import set_role
+from kukkiri.ui_theme import color, set_role
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
 
@@ -292,3 +292,25 @@ def icon(kind: str, size: int = 20):
     result.addPixmap(_draw_icon(kind, color("on_accent"), size), QIcon.Mode.Normal, QIcon.State.On)
     result.addPixmap(_draw_icon(kind, color("faint"), size), QIcon.Mode.Disabled, QIcon.State.Off)
     return result
+
+
+class KeyBadgeButton(QToolButton):
+    """Tool button that shows its keyboard shortcut as a small letter in the corner."""
+
+    def __init__(self, key: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.key = key
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.key:
+            return
+        from PySide6.QtGui import QFont, QPainter
+
+        p = QPainter(self)
+        font = QFont(self.font())
+        font.setPointSizeF(max(6.5, font.pointSizeF() - 3))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(color("on_accent") if self.isChecked() else color("faint"))
+        p.drawText(self.rect().adjusted(0, 0, -3, -1), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom, self.key)

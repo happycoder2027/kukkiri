@@ -427,15 +427,15 @@ blending weight: output frame sampling and motion confidence still determine eff
    the enabled regions, using the original cropped-clip pipeline. It reuses your saved masks and does not run
    detection again. Start with **kiyo-v4** for a quick test; kiyo-ltx can still refine the cropped regions.
 
-Use **Left/Right** or **A/D** to step frames; stepping pauses playback. **Ctrl+Left/Right** also works while
-a numeric field has focus. With the preview focused, **S/R** chooses select/rectangle, **B/E** chooses
-paint/erase, **C/V** (or **[/]**) decreases/increases brush diameter by **5 px**, **Space** plays/pauses, and
-**Ctrl+Z/Y** undoes/redoes edits. Drawing a rectangle/polygon creates a new current-frame component;
-use S to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,
+Use **Left/Right** or **A/D** to step frames (hold **Shift** for 10 frames); stepping pauses playback.
+**Ctrl+Left/Right** also works while a numeric field has focus. **J/L** jump to the selected object's previous/next
+key. With the preview focused the tool keys follow image editors: **V** select and move, **T** move/resize,
+**R** rectangle, **P** polygon, **B/E** paint/erase; **[ / ]** decrease/increase brush diameter by **5 px**,
+**Space** plays/pauses, and **Ctrl+Z/Y** undoes/redoes edits. Each tool button shows its key. Drawing a
+rectangle/polygon creates a new current-frame component; use V to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,
 listed as **Shape frame** entries. Deleting one restores that frame's original outline.
 
-To reposition a mask, select its region and press **M / Move mask / 移动蒙版**, then drag inside its box.
-In **S** mode you can also drag inside the selected region to move it; dragging a yellow vertex still
+To reposition a mask, select it with **V** and drag inside its box; dragging a yellow vertex still
 changes its outline. Moving translates the actual irregular mask and its erased holes, rather than
 filling the bounding rectangle. Only the active region on the current frame moves; its identity and
 other frames/regions stay intact. The preview follows the cursor and stops at the image edges to keep

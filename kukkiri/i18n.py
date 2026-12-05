@@ -375,7 +375,7 @@ _STRINGS = {
         "휠: 커서 위치 확대/축소. 오른쪽 또는 가운데 버튼 드래그: 화면 이동. 드래그 없이 우클릭: 물체 메뉴 또는 다각형 완료. 초기화하면 창 맞춤 보기로 돌아갑니다. 브러시 크기는 원본 픽셀 기준입니다.",
         "滚轮：以光标位置为中心缩放。按住右键或中键拖动：平移视图。右键单击不拖动：对象菜单或完成多边形。重置后恢复适应窗口视图；画笔大小以源像素为单位。",
         "滾輪：以游標位置為中心縮放。按住右鍵或中鍵拖曳：平移檢視。右鍵單擊不拖曳：物件選單或完成多邊形。重設後恢復符合視窗檢視；畫筆大小以來源像素為單位。"),
-    "C/V: decrease/increase brush diameter by 5 px.": ("C/V: 브러시 지름을 5px씩 줄이기/늘리기.", "C/V：每次减小 / 增大画笔直径 5 px。", "C/V：每次減小 / 增大畫筆直徑 5 px。"),
+    "[ / ]: decrease/increase brush diameter by 5 px.": ("[ / ]: 브러시 지름을 5px씩 줄이기/늘리기.", "[ / ]：每次减小 / 增大画笔直径 5 px。", "[ / ]：每次減小 / 增大畫筆直徑 5 px。"),
     "Cache folder: {folder}": ("캐시 폴더: {folder}", "缓存文件夹：{folder}", "快取資料夾：{folder}"),
     "No reusable AI clips were found in this cache folder. This run will generate them.": (
         "이 캐시 폴더에 재사용할 AI 클립이 없습니다. 이번 실행에서 생성합니다.",
@@ -564,10 +564,10 @@ _STRINGS = {
     "Select a mask and press K to start animation.": ("마스크를 선택하고 K로 애니메이션을 시작하세요.", "选择蒙版，按 K 开始动画。", "選取遮罩，按 K 開始動畫。"),
     "Outside the animation span. K adds an endpoint here.": ("애니메이션 구간 밖입니다. K로 끝점을 추가합니다.", "当前位于动画区间外，按 K 在此添加端点。", "目前位於動畫區間外，按 K 在此新增端點。"),
     "Interpolated frames {start}–{end}; edit here to add a key.": ("{start}–{end} 보간 구간; 여기서 편집하면 키가 추가됩니다.", "第 {start}–{end} 帧之间正在插值；在此编辑即可新增关键帧。", "第 {start}–{end} 影格之間正在插值；在此編輯即可新增關鍵影格。"),
-    "K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available.": (
-        "K로 위치/크기 키를 설정합니다. 다른 프레임에서 K를 누른 뒤 M으로 이동하거나 T의 모서리로 크기를 조절하세요. 키 사이가 보간됩니다. 중간 프레임 편집은 키를 추가하며 실행 취소할 수 있습니다.",
-        "按 K 设置位置 / 大小关键帧。跳到另一帧按 K，再用 M 移动或 T 拖动角点缩放。关键帧之间自动插值；编辑中间帧会新增关键帧，支持撤销。",
-        "按 K 設定位置 / 大小關鍵影格。跳至另一影格按 K，再用 M 移動或 T 拖曳角點縮放。關鍵影格之間自動插值；編輯中間影格會新增關鍵影格，支援復原。"),
+    "K sets a position/size key. Jump to another frame and press K, then drag inside the mask with V to move it or use T to resize with corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available.": (
+        "K로 위치/크기 키를 설정합니다. 다른 프레임에서 K를 누른 뒤 V로 마스크 안을 끌어 이동하거나 T의 모서리로 크기를 조절하세요. 키 사이가 보간됩니다. 중간 프레임 편집은 키를 추가하며 실행 취소할 수 있습니다.",
+        "按 K 设置位置 / 大小关键帧。跳到另一帧按 K，再用 V 在蒙版内拖动来移动，或用 T 拖动角点缩放。关键帧之间自动插值；编辑中间帧会新增关键帧，支持撤销。",
+        "按 K 設定位置 / 大小關鍵影格。跳至另一影格按 K，再用 V 在遮罩內拖曳來移動，或用 T 拖曳角點縮放。關鍵影格之間自動插值；編輯中間影格會新增關鍵影格，支援復原。"),
     "Animation enabled: moving, resizing or painting here updates a motion key; surrounding frames interpolate.": (
         "애니메이션 사용 중: 이동, 크기 조절, 칠하기는 모션 키를 갱신하며 주변 프레임이 보간됩니다.",
         "动画已启用：在此移动、缩放或涂抹会更新运动关键帧，周围帧随之插值。", "動畫已啟用：在此移動、縮放或塗抹會更新移動關鍵影格，周圍影格隨之插值。"),
@@ -581,10 +581,10 @@ _STRINGS = {
     "Object name": ("물체 이름", "对象名称", "物件名稱"),
     "Rename object": ("물체 이름 변경", "重命名对象", "重新命名物件"),
     "Delete object / region (Delete)": ("물체 / 영역 삭제 (Delete)", "删除对象 / 区域（Delete）", "刪除物件 / 區域（Delete）"),
-    "A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo": (
-        "A/D: 프레임 · S/R: 선택/사각형 · M/T: 이동/크기 · K: 모션 키 · B/E: 칠하기/지우기 · C/V: 브러시 · F/Shift+F: 전달 · Delete: 삭제 · Ctrl+Z/Y: 실행 취소/다시 실행",
-        "A/D：逐帧 · S/R：选择/矩形 · M/T：移动/缩放 · K：运动关键帧 · B/E：画笔/橡皮 · C/V：笔刷大小 · F/Shift+F：沿用 · Delete：删除 · Ctrl+Z/Y：撤销/重做",
-        "A/D：逐影格 · S/R：選取/矩形 · M/T：移動/縮放 · K：移動關鍵影格 · B/E：畫筆/橡皮 · C/V：筆刷大小 · F/Shift+F：沿用 · Delete：刪除 · Ctrl+Z/Y：復原/重做"),
+    "A/D: frame (Shift: 10) · J/L: previous/next key · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo": (
+        "A/D: 프레임 (Shift: 10) · J/L: 이전/다음 키 · V/T: 선택·이동/크기 · R/P: 사각형/다각형 · B/E: 칠하기/지우기 · [ ]: 브러시 · K: 모션 키 · F/Shift+F: 전달 · Delete: 삭제 · Ctrl+Z/Y: 실행 취소/다시 실행",
+        "A/D：逐帧（Shift：10 帧）· J/L：上/下一个关键帧 · V/T：选择移动/缩放 · R/P：矩形/多边形 · B/E：画笔/橡皮 · [ ]：笔刷大小 · K：运动关键帧 · F/Shift+F：沿用 · Delete：删除 · Ctrl+Z/Y：撤销/重做",
+        "A/D：逐影格（Shift：10 影格）· J/L：上/下一個關鍵影格 · V/T：選取移動/縮放 · R/P：矩形/多邊形 · B/E：畫筆/橡皮 · [ ]：筆刷大小 · K：運動關鍵影格 · F/Shift+F：沿用 · Delete：刪除 · Ctrl+Z/Y：復原/重做"),
     "Moving object identity": ("움직이는 물체 ID", "移动对象身份", "移動物件身分"),
     "Name, e.g. Object A": ("이름 (예: 물체 A)", "名称，例如：对象 A", "名稱，例如：物件 A"),
     "New object / copy selected masks": ("새 물체 / 선택 마스크 복사", "新建对象 / 复制所选蒙版", "新增物件 / 複製所選遮罩"),
@@ -784,10 +784,6 @@ _STRINGS = {
         "먼저 선택 객체에서 대상을 선택하고, 나중의 감지 영역을 Ctrl-클릭한 뒤 연결하세요. 같은 실제 객체의 마스크만 연결하세요. 누락 프레임은 비어 있습니다.",
         "先在“所选对象”中选择目标对象，再按住 Ctrl 点击后续检测区域并点击关联。只关联同一个实际对象的蒙版，缺失帧保持空白。",
         "先在「所選物件」中選擇目標物件，再按住 Ctrl 點選後續偵測區域並點選關聯。只關聯同一個實際物件的遮罩，缺失影格保持空白。"),
-    "A/D or arrows: frame · S/R: select/rectangle · M: move mask · B/E: paint/erase · C/V or [/]: brush size · F: carry edit · Shift+F: copy mask back · Ctrl+Z/Y: undo/redo · Space: play": (
-        "A/D 또는 화살표: 프레임 · S/R: 선택/사각형 · M: 이동 · B/E: 칠하기/지우기 · C/V 또는 [/]: 크기 · F: 편집 전달 · Shift+F: 이전 프레임에 마스크 복사 · Ctrl+Z/Y: 실행 취소/다시 실행 · 스페이스: 재생",
-        "A/D 或方向键：逐帧 · S/R：选择/矩形 · M：移动蒙版 · B/E：画笔/橡皮 · C/V 或 [/]：笔刷大小 · F：沿用编辑 · Shift+F：复制蒙版到上一帧 · Ctrl+Z/Y：撤销/重做 · 空格：播放",
-        "A/D 或方向鍵：逐影格 · S/R：選取/矩形 · M：移動遮罩 · B/E：畫筆/橡皮 · C/V 或 [/]：筆刷大小 · F：沿用編輯 · Shift+F：複製遮罩至上一影格 · Ctrl+Z/Y：復原/重做 · 空白鍵：播放"),
     "Carry mask backward (Shift+F)": ("이전 프레임에 마스크 복사 (Shift+F)", "复制蒙版到上一帧（Shift+F）", "複製遮罩至上一影格（Shift+F）"),
     "Copy the selected mask backward. After navigating to an earlier frame, apply the last visible selected mask here; otherwise step back one frame. Other regions are kept. No motion estimation; Undo is available.": (
         "선택 마스크를 이전으로 복사합니다. 앞 프레임으로 이동한 뒤에는 마지막으로 보인 선택 마스크를 현재 프레임에 적용하고, 아니면 한 프레임 뒤로 이동합니다. 다른 영역은 유지됩니다. 움직임을 추정하지 않으며 실행 취소할 수 있습니다.",
@@ -1240,6 +1236,16 @@ _STRINGS = {
         "尚未完成：首次修復會多花 10 到 20 分鐘",
     ),
     # Mask reviewer: edit history, frame states, object tracks.
+    'Select and move (V)': ('선택 및 이동 (V)', '选择并移动 (V)', '選取並移動 (V)'),
+    'Draw polygon (P) · right-click to finish': ('다각형 그리기 (P) · 오른쪽 클릭으로 완료', '绘制多边形 (P) · 右键完成', '繪製多邊形 (P) · 右鍵完成'),
+    'Back 10 frames': ('10프레임 뒤로', '后退 10 帧', '後退 10 影格'),
+    'Forward 10 frames': ('10프레임 앞으로', '前进 10 帧', '前進 10 影格'),
+    'Previous / next key of the selected object': ('선택한 객체의 이전/다음 키', '所选对象的上一个/下一个关键帧', '所選物件的上一個/下一個關鍵影格'),
+    'Select and move: drag a vertex to reshape, drag inside to move': ('선택 및 이동: 꼭짓점을 끌면 모양 변경, 안쪽을 끌면 이동', '选择并移动：拖动顶点改形状，在内部拖动可移动', '選取並移動：拖曳頂點改形狀，在內部拖曳可移動'),
+    'Draw polygon': ('다각형 그리기', '绘制多边形', '繪製多邊形'),
+    'Select an object to jump between its keys': ('키 사이를 이동하려면 객체를 선택하세요', '先选中对象才能在其关键帧之间跳转', '先選取物件才能在其關鍵影格之間跳轉'),
+    'No earlier key': ('이전 키 없음', '前面没有关键帧', '前面沒有關鍵影格'),
+    'No later key': ('다음 키 없음', '后面没有关键帧', '後面沒有關鍵影格'),
     'Edit history': ('편집 기록', '编辑历史', '編輯歷史'),
     'This frame only': ('현재 프레임만', '仅当前帧', '僅目前影格'),
     'Every edit since the masks were opened. Click a step to go back to it; Save keeps the state you are on.': ('마스크를 연 뒤의 모든 편집입니다. 단계를 클릭하면 그 상태로 돌아가며, 저장하면 현재 상태가 저장됩니다.', '打开蒙版以来的每一步编辑。点击某一步即可回到该状态；保存时保存当前所在状态。', '開啟遮罩以來的每一步編輯。點擊某一步即可回到該狀態；儲存時儲存目前所在狀態。'),

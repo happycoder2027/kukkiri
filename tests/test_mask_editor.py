@@ -88,7 +88,7 @@ def test_compact_layout_leaves_room_for_brushing_and_has_contextual_hover_help(d
     app.sendEvent(dialog.export_preview,QHelpEvent(QEvent.Type.ToolTip,point,dialog.export_preview.mapToGlobal(point)))
     assert QToolTip.isVisible() and QToolTip.text()==tip
     QToolTip.hideText()
-    assert 'C/V' in dialog.editor_help.toolTip()
+    assert '[ ]' in dialog.editor_help.toolTip()
     assert editor.tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion.") in dialog.brush_size.toolTip()
 
 
@@ -128,7 +128,7 @@ def test_cursor_zoom_pan_reset_and_frame_navigation_do_not_edit_masks(dialog):
     assert dialog.canvas.image_rect.height()<=dialog.canvas.height()+1e-6
 
 
-@pytest.mark.parametrize("mode", ["edit","move","transform","paint","erase","rectangle","polygon"])
+@pytest.mark.parametrize("mode", ["edit","transform","paint","erase","rectangle","polygon"])
 def test_right_drag_pans_in_every_tool_without_editing_or_opening_menu(dialog,mode):
     import copy
     from PySide6.QtCore import QPoint,Qt
@@ -250,7 +250,7 @@ def ctrl_box(dialog, point):
     QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,pos=position)
 
 
-@pytest.mark.parametrize("mode",["edit","move","paint","erase","rectangle","polygon"])
+@pytest.mark.parametrize("mode",["edit","paint","erase","rectangle","polygon"])
 def test_ctrl_canvas_multiselects_and_toggles_without_editing_in_any_tool(dialog,mode):
     import copy
     a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]],0,5)
@@ -351,9 +351,9 @@ def move_point(dialog,point):
     return QPoint(round(r.x()+point[0]*r.width()),round(r.y()+point[1]*r.height()))
 
 
-@pytest.mark.parametrize("mode",["edit","move"])
 @pytest.mark.parametrize("named",[False,True])
-def test_move_translates_irregular_mask_and_hole_on_current_frame_and_preserves_identity(dialog,mode,named):
+def test_move_translates_irregular_mask_and_hole_on_current_frame_and_preserves_identity(dialog,named):
+    mode="edit"
     import copy
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -393,8 +393,8 @@ def test_move_clamps_at_edges_without_losing_pixels_and_can_be_carried_forward(d
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     region,original=add_segmented_region(dialog)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
-    assert dialog.canvas.mode=="move"
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
+    assert dialog.canvas.mode=="edit"
     QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.25,.47)))
     end=move_point(dialog,(.99,.99))
     QTest.mouseMove(dialog.canvas,end)
@@ -412,7 +412,7 @@ def test_move_preview_escape_and_click_without_drag_do_not_change_masks(dialog):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     add_segmented_region(dialog)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     before=copy.deepcopy(dialog.project)
     start=move_point(dialog,(.25,.47)); end=move_point(dialog,(.5,.6))
     QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
@@ -449,7 +449,7 @@ def test_motion_keys_interpolate_drag_and_resize_and_allow_inbetween_edits(dialo
     mid=pose(r,2)[0]
     np.testing.assert_allclose(mid,(np.asarray(first)+last)/2)
     dialog.timeline.setValue(2)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     box=masks.region_at(r,2,(64,96)).box
     center=((box[0]+box[2])/192,(box[1]+box[3])/128)
     a=move_point(dialog,center); b=move_point(dialog,(center[0]+.04,center[1]))
@@ -665,7 +665,7 @@ def test_drawing_correction_moves_with_the_mask_before_carrying(dialog):
     r,_=add_segmented_region(dialog)
     dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); dialog.brush_size.setValue(6)
     stroke(dialog,(.6,.5))
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     a=move_point(dialog,(.25,.47)); b=move_point(dialog,(.35,.47))
     QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=a)
     QTest.mouseMove(dialog.canvas,b)
@@ -1347,14 +1347,14 @@ def test_requested_shortcuts_and_forward_copy_only_manual_edits(dialog):
     region["samples"]["1"] = {"box": [5/96, 5/64, 12/96, 12/64], "mask": masks.pack_mask(moved)}
     untouched = masks.add_region(dialog.project, 0, [[.85,.1],[.95,.1],[.95,.2],[.85,.2]], 0, 5)
     unrelated = masks.region_at(untouched, 1, (64,96)).mask.copy()
-    for key, mode in [(Qt.Key.Key_R, "rectangle"), (Qt.Key.Key_S, "edit"), (Qt.Key.Key_B, "paint")]:
+    for key, mode in [(Qt.Key.Key_R, "rectangle"), (Qt.Key.Key_P, "polygon"), (Qt.Key.Key_V, "edit"), (Qt.Key.Key_B, "paint")]:
         QTest.keyClick(dialog.canvas, key)
         assert dialog.tool.currentData() == mode
     size = dialog.brush_size.value()
     assert size == dialog.canvas.brush_size == 65
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketLeft)
     assert dialog.brush_size.value() == size - 5
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == size
     dialog.brush_size.setValue(6)
     stroke(dialog, (.7,.7), (.8,.7))
@@ -2080,13 +2080,13 @@ def test_brush_steps_by_five_and_clamps_to_valid_range(dialog):
     assert dialog.brush_size.singleStep() == 5
     dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
     dialog.brush_size.setValue(65)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == dialog.canvas.brush_size == 70
     dialog.brush_size.setValue(1)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketLeft)
     assert dialog.brush_size.value() == 1
     dialog.brush_size.setValue(510)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == 512
 
 
@@ -2520,3 +2520,27 @@ def test_track_lanes_select_objects_and_seek(dialog):
     assert d.tracks.selected==a["object_id"]
     d.tracks.select.emit(b["object_id"],3); d.tracks.seek.emit(3)
     assert d.current_id==b["id"] and d.fi==3 and d.tracks.frame==3 and d.tracks.selected==b["object_id"]
+
+
+def test_shortcuts_follow_image_editor_conventions(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from kukkiri import mask_objects
+    d=dialog
+    assert d.tool.findData("move")==-1
+    for key,mode in ((Qt.Key.Key_T,"transform"),(Qt.Key.Key_R,"rectangle"),(Qt.Key.Key_P,"polygon"),
+                     (Qt.Key.Key_B,"paint"),(Qt.Key.Key_E,"erase"),(Qt.Key.Key_V,"edit")):
+        QTest.keyClick(d.canvas,key); assert d.tool.currentData()==mode
+    assert [d.tool_buttons.button(i).key for i in range(d.tool.count())]==["V","T","R","P","B","E"]
+    QTest.keyClick(d.canvas,Qt.Key.Key_D,Qt.KeyboardModifier.ShiftModifier)
+    assert d.fi==5  # 10 frames forward, clamped to the 6-frame clip
+    QTest.keyClick(d.canvas,Qt.Key.Key_Left,Qt.KeyboardModifier.ShiftModifier)
+    assert d.fi==0
+    obj=mask_objects.create(d.project,"A",0,6); obj["end"]=5
+    obj["samples"]={str(f):{"box":[.1,.1,.3,.3]} for f in range(6)}
+    obj["keyframes"]=[{"frame":f,"points":[[.1,.1],[.3,.1],[.3,.3]]} for f in (2,4)]
+    d.current_id=obj["id"]; d._list()
+    QTest.keyClick(d.canvas,Qt.Key.Key_L); assert d.fi==2
+    QTest.keyClick(d.canvas,Qt.Key.Key_L); assert d.fi==4
+    QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2
+    QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2 and d.status.text()==editor.tr("No earlier key")
