@@ -94,6 +94,14 @@ def test_mask_projects_keep_the_file_they_were_made_on(clean, tmp_path):
     assert working_source.decode_source(damaged, on_original) == damaged
 
 
+def test_frame_count_disagreeing_with_the_projects_count_needs_a_copy(clean, monkeypatch):
+    # OpenCV sizes projects; a different real count means readers disagree.
+    assert working_source.check(clean).expected_frames == FRAMES
+    monkeypatch.setattr(working_source, '_opencv_frames', lambda source: FRAMES+30)
+    health = working_source.check(clean)
+    assert health.needs_copy and health.summary() == f'{FRAMES+30} frames expected, {FRAMES} present'
+
+
 def test_mp4_without_its_index_is_reported_unreadable(tmp_path):
     clip = tmp_path/'clip.mp4'
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=2",

@@ -33,6 +33,7 @@ class Health:
     """Packet-level findings; ``reasons`` is empty when no copy is needed."""
     frames: int = 0                   # video packets read
     declared_frames: int = 0          # container frame count (0: none)
+    expected_frames: int = 0          # OpenCV's count, which projects and the editor use
     fps: float = 0.
     gaps: int = 0                     # timestamp jumps longer than 1.5 frames
     missing: int = 0                  # frame slots inside those jumps
@@ -100,11 +101,26 @@ def check(source) -> Health:
     if health.untimed: reasons.append(f'{health.untimed} frames without timestamps')
     if health.declared_frames and abs(health.declared_frames-health.frames) > max(2, health.fps):
         reasons.append(f'frame count {health.declared_frames} declared, {health.frames} present')
+    # Projects are sized by OpenCV's count (often a duration estimate). When it
+    # disagrees with the frames actually present, the readers number frames
+    # differently and NVDEC refuses the source; a copy fixes both.
+    health.expected_frames = _opencv_frames(source)
+    if health.expected_frames and abs(health.expected_frames-health.frames) > 2 and not reasons:
+        reasons.append(f'{health.expected_frames} frames expected, {health.frames} present')
     if health.codec not in _CODECS or health.pix_fmt not in _PIX_FMTS:
         # Not damage: restoration converts these itself, and a copy would
         # lose quality (e.g. 10-bit). Detection then keeps the CPU decoder.
         health.notes.append(f'{health.codec or "unknown"} {health.pix_fmt or "unknown"} video')
     return health
+
+
+def _opencv_frames(source):
+    import cv2
+    capture = cv2.VideoCapture(str(source))
+    try:
+        return max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT))) if capture.isOpened() else 0
+    finally:
+        capture.release()
 
 
 def _encoders():
