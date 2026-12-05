@@ -143,3 +143,12 @@ def test_restoration_uses_chosen_detector_and_does_not_load_it_for_reviewed_mask
     cfg=replace(cfg,mask_review={"regions":[]})
     actual,_=remaster._build_models(tmp_path,cfg,.07,1)
     assert actual is None and len(calls)==1
+
+
+def test_rfdetr_scan_preparer_needs_tensorrt_and_can_be_disabled(monkeypatch):
+    from kukkiri.detector import CensorDetector
+    owner=SimpleNamespace(trt=False)
+    assert CensorDetector.scan_preparer(owner) is None
+    owner.trt=True
+    monkeypatch.setenv("KUKKIRI_DETECT_RFDETR_PREPARE","0")
+    assert CensorDetector.scan_preparer(owner) is None

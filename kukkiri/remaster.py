@@ -322,9 +322,16 @@ def _cut_flags(batch, prev, cut_tv: float):
     import torch.nn.functional as F
 
     x = torch.cat([F.interpolate(f.permute(2, 0, 1)[None].float(), size=(36, 64), mode="area") for f in batch])
+    return _cut_flags_from_areas(x, prev, cut_tv)
+
+
+def _cut_flags_from_areas(x, prev, cut_tv: float):
+    """``x``: (N, 3, 36, 64) area-resized BGR frames as float, as in ``_cut_flags``."""
+    import torch
+
     q = (x / 32).long().clamp(0, 7)
-    idx = (q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]).view(len(batch), -1)
-    h = torch.zeros(len(batch), 512, device=x.device).scatter_add_(1, idx, torch.ones_like(idx, dtype=torch.float))
+    idx = (q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]).view(len(x), -1)
+    h = torch.zeros(len(x), 512, device=x.device).scatter_add_(1, idx, torch.ones_like(idx, dtype=torch.float))
     h = h / idx.shape[1]
     prevs = torch.cat([h[:1] if prev is None else prev[None], h[:-1]])
     tv = 0.5 * (h - prevs).abs().sum(1)

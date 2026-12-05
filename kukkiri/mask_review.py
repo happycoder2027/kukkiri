@@ -590,7 +590,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         cap.release();raise
     if nvdec is not None and preparer is not None:
         from kukkiri.detection_nvdec import NvdecBatches
-        reader=NvdecBatches(cap,first,stop,batch_size,letterbox_factory=preparer.letterbox)
+        reader=NvdecBatches(cap,first,stop,batch_size,letterbox_factory=getattr(preparer,'letterbox',lambda:None),
+                            model_input=getattr(preparer,'model_input',None))
     else:
         if nvdec is not None:  # GPU frames need the CUDA scan pipeline.
             cap.release();cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
@@ -714,13 +715,20 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                 # Reuse the exact uploaded source pixels for scene histograms
                 # and detector preprocessing instead of averaging HD frames on
                 # the CPU, then uploading the same frames separately.
-                if gpu_preprocess:
+                areas=getattr(batch,'cut_areas',None)
+                if gpu_preprocess and areas is None and getattr(batch,'images',None) is None:
                     batch = [torch.from_numpy(f).to("cuda") for f in batch]
                 counts=getattr(batch,'scene_counts',None)
-                if counts is not None:
+                if areas is not None:
+                    # Prepared on the decode thread's stream (RF-DETR TensorRT).
+                    from kukkiri.detection_pipeline import device_images
+                    from kukkiri.remaster import _cut_flags_from_areas
+                    areas=device_images(areas,batch.ready,areas.device)
+                    cuts,prev=_cut_flags_from_areas(areas,prev.to(areas.device) if prev is not None else None,.3)
+                elif counts is not None:
                     from kukkiri.detection_pipeline import cut_flags,cut_flags_host
                     find_cuts=cut_flags_host if submitter is not None and os.environ.get('KUKKIRI_DETECT_HOST_CUTS','1')!='0' else cut_flags
-                    cuts,prev=find_cuts(counts,prev,detector.device)
+                    cuts,prev=find_cuts(counts,prev,getattr(detector,'device','cuda'))
                 else:
                     cut_batch=[f if isinstance(f,torch.Tensor) else torch.from_numpy(f) for f in batch]
                     if (not gpu_preprocess and getattr(detector,"cuda_scene_cuts",False)

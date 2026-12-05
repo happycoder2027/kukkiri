@@ -1,4 +1,4 @@
-"""NVDEC decoding and CUDA letterboxing for Lada detection scans.
+"""NVDEC decoding and CUDA input preparation for detection scans (Lada v4, RF-DETR TensorRT).
 
 The CPU path decodes with libav, converts every frame to BGR, letterboxes it
 and computes scene-cut bins on 3-4 cores. Here NVDEC writes NV12 surfaces into
@@ -136,9 +136,12 @@ def _bins(size, parts, device):
 class GpuPreparer:
     """NV12 -> BGR (exact scene bins) and RGB letterboxed model input."""
 
-    def __init__(self, capture, letterbox):
+    def __init__(self, capture, letterbox, model_input=None):
         import torch
         self.capture, self.device = capture, capture.device
+        # model_input(bgr uint8 (k,3,H,W)) -> the detector's own input batch
+        # (RF-DETR); otherwise Lada's letterbox geometry below.
+        self.model_input = model_input
         h, w = capture.project['height'], capture.project['width']
         self.hw = (h, w)
         self.geometry = None
@@ -195,7 +198,10 @@ class GpuPreparer:
         with torch.cuda.stream(stream), torch.inference_mode():
             histograms = torch.empty((count, 512), dtype=torch.int64, device=self.device)
             images = None
-            if self.geometry is not None:
+            parts = []
+            if self.model_input is not None:
+                pass
+            elif self.geometry is not None:
                 ph, pw, top, left, nh, nw = self.geometry
                 images = torch.full((count, 3, ph, pw), 114, dtype=torch.uint8, device=self.device)
             else:
@@ -204,13 +210,17 @@ class GpuPreparer:
                 part = planes[first:first+chunk]
                 bgr = self._bgr(torch.stack([y for y, _ in part]), torch.stack([uv for _, uv in part]))
                 histograms[first:first+len(part)] = self._histogram(bgr)
-                if images is not None:
+                if self.model_input is not None:
+                    parts.append(self.model_input(bgr))
+                elif images is not None:
                     rgb = bgr.flip(1).float()
                     resized = rgb if (nh, nw) == self.hw else torch.nn.functional.interpolate(
                         rgb, size=(nh, nw), mode='bilinear', align_corners=False, antialias=False)
                     images[first:first+len(part), :, top:top+nh, left:left+nw] = resized.round_().clamp_(0, 255).to(torch.uint8)
                 else:
                     cpu_frames[first:first+len(part)] = bgr.permute(0, 2, 3, 1)
+            if parts:
+                images = torch.cat(parts)
             counts = histograms.float().cpu().numpy()  # Synchronizes: surfaces are free.
             ready = torch.cuda.Event()
             ready.record(stream)
@@ -229,17 +239,19 @@ class GpuPreparer:
 class NvdecBatches:
     """Bounded ordered NVDEC batches; same interface as DecodedBatches."""
 
-    def __init__(self, cap, first, stop, batch_size, *, letterbox_factory):
+    def __init__(self, cap, first, stop, batch_size, *, letterbox_factory, model_input=None):
         self.cap = cap; self.frame = first; self.stop = stop; self.batch_size = batch_size
         self.letterbox_factory = letterbox_factory
+        self.model_input = model_input
         self.prefetch = True
         self.decode_s = self.wait_s = self.prepare_s = 0.
         self.eof = False; self.pool = None; self.future = None; self.preparer = None
 
     def _next(self):
         started = perf_counter()
-        if self.preparer is None or self.preparer.geometry is None:
-            self.preparer = GpuPreparer(self.cap, self.letterbox_factory())
+        if self.preparer is None or (self.preparer.geometry is None and self.model_input is None):
+            self.preparer = GpuPreparer(self.cap, None if self.model_input is not None else self.letterbox_factory(),
+                                        self.model_input)
         want = min(self.batch_size, self.stop-self.frame)
         planes = self.cap.read(want) if want > 0 and not self.eof else []
         if len(planes) < want:
@@ -296,9 +308,17 @@ def open_scan(source, project, first, stop, detector, skipped=None):
     skipped = [] if skipped is None else skipped
     if not enabled():
         skipped.append('disabled'); return None
-    if getattr(detector, 'backend', None) not in ('lada-v4-fast', 'lada-v4-accurate'):
+    backend = getattr(detector, 'backend', 'rfdetr')
+    if backend == 'rfdetr':
+        # RF-DETR prepares GPU frames itself only with its TensorRT engine.
+        if not getattr(detector, 'trt', False) or os.environ.get('KUKKIRI_DETECT_RFDETR_PREPARE', '1') == '0':
+            skipped.append('backend'); return None
+        device = 'cuda'
+    elif backend in ('lada-v4-fast', 'lada-v4-accurate'):
+        device = str(getattr(detector, 'device', ''))
+    else:
         skipped.append('backend'); return None
-    if not str(getattr(detector, 'device', '')).startswith('cuda'):
+    if not device.startswith('cuda'):
         skipped.append('device'); return None
     try:
         matrix, reason = source_matrix(source, project)
@@ -306,7 +326,7 @@ def open_scan(source, project, first, stop, detector, skipped=None):
             skipped.append(_code(reason))
             logger.info('Using CPU detection decoding: %s is not handled by NVDEC', reason)
             return None
-        return NvdecCapture(source, project, first, stop, device=detector.device, matrix=matrix)
+        return NvdecCapture(source, project, first, stop, device=device, matrix=matrix)
     except Exception as error:  # Missing runtime, unsupported GPU/codec: keep the CPU path.
         skipped.append('setup-' + _code(type(error).__name__))
         logger.info('Using CPU detection decoding after NVDEC setup failed: %s', error)

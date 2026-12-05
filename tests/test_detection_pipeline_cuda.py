@@ -190,3 +190,25 @@ def test_scan_graph_capture_failure_retries_same_image_eagerly_and_only_once(mon
         assert scan.graph is None and scan.graph_replays==0
     finally:
         scan.close()
+
+
+@pytest.mark.parametrize('shape',[(720,1280,32,432),(301,533,5,432),(1080,1920,32,560)])
+def test_rfdetr_scan_preparer_matches_per_frame_input_and_scene_cuts(shape):
+    from kukkiri import detector,remaster
+    h,w,n,res=shape
+    rng=np.random.default_rng(h)
+    torch.manual_seed(w)
+    owner=SimpleNamespace(_trt_batch=32,_trt_res=res,_trt_mean=torch.rand(1,3,1,1,device='cuda'),
+                          _trt_std=torch.rand(1,3,1,1,device='cuda')+.5)
+    frames=[rng.integers(0,256,(h,w,3),dtype=np.uint8) for _ in range(n)]
+    preparer=detector.RfdetrScanPreparer(owner)
+    try:
+        for _ in range(4): batch=preparer.prepare(frames)  # Reuse every pinned ring slot.
+        torch.cuda.synchronize()
+        expected=(detector._model_input(frames,'cuda',res)-owner._trt_mean)/owner._trt_std
+        cuts,hist=remaster._cut_flags([torch.from_numpy(f).cuda() for f in frames],None,.3)
+        new_cuts,new_hist=remaster._cut_flags_from_areas(batch.cut_areas,None,.3)
+        assert torch.equal(expected,batch.images)
+        assert cuts==new_cuts and torch.equal(hist,new_hist)
+    finally:
+        preparer.close()

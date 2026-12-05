@@ -105,6 +105,139 @@ def _model_input(frames: list, dev, res: int):
     return torch.cat(out)
 
 
+def _trt_outputs(bufs, n, H, W, threshold):
+    """Queue the GPU post-processing of one executed batch (no synchronization)."""
+    import torch
+    scores, cls = bufs["labels"][:n].float().sigmoid().max(-1)
+    keep = scores > threshold
+    boxes = bufs["dets"][:n].float()
+    xyxy = torch.stack(
+        [
+            (boxes[..., 0] - boxes[..., 2] / 2) * W,
+            (boxes[..., 1] - boxes[..., 3] / 2) * H,
+            (boxes[..., 0] + boxes[..., 2] / 2) * W,
+            (boxes[..., 1] + boxes[..., 3] / 2) * H,
+        ],
+        -1,
+    )
+    return keep, xyxy, scores, cls, bufs["masks"][:n]
+
+
+def _trt_detections(keep, xyxy, scores, cls, masks) -> list[list[Detection]]:
+    """Download kept boxes and their grid masks; one list per frame."""
+    import torch
+    n = keep.shape[0]
+    keep_c, xyxy_c, sc_c, cls_c = (
+        keep.cpu().numpy(),
+        xyxy.cpu().numpy(),
+        scores.cpu().numpy(),
+        cls.cpu().numpy(),
+    )
+    sel = [np.nonzero(keep_c[b])[0] for b in range(n)]
+    flat = [(b, q) for b in range(n) for q in sel[b]]
+    if flat:
+        bi = torch.as_tensor([b for b, _ in flat], device=keep.device)
+        qi = torch.as_tensor([q for _, q in flat], device=keep.device)
+        mk_sel = (masks[bi, qi] > 0).cpu().numpy()
+    else:
+        mk_sel = None
+    results, k = [], 0
+    for b in range(n):
+        idx = sel[b]
+        results.append(
+            [
+                Detection(
+                    tuple(int(v) for v in xyxy_c[b, q]),
+                    float(sc_c[b, q]),
+                    int(cls_c[b, q]),
+                    mk_sel[k + j].copy(),
+                )
+                for j, q in enumerate(idx)
+            ]
+        )
+        k += len(idx)
+    return results
+
+
+class RfdetrScanPreparer:
+    """Prepare the next TensorRT batch on a side CUDA stream in the decode thread.
+
+    Frames go through a reusable pinned buffer and one asynchronous upload. The
+    model input and the 36x64 scene-cut areas are computed there in batched
+    chunks with exactly the per-frame arithmetic of ``_model_input`` and
+    ``remaster._cut_flags``, so the scan thread only runs the engine.
+    """
+    workers = 1
+    RING = 3
+
+    def __init__(self, detector):
+        import torch
+        self.detector = detector
+        self.stream = torch.cuda.Stream()
+        self.ring = []  # [pinned uint8 tensor, event of its last upload]
+        self.slot = 0
+
+    def _pinned(self, n, h, w):
+        import torch
+        if self.ring and tuple(self.ring[0][0].shape[1:]) != (h, w, 3):
+            for _, event in self.ring:
+                if event is not None: event.synchronize()
+            self.ring = []
+        if len(self.ring) < self.RING:
+            self.ring.append([torch.empty((self.detector._trt_batch, h, w, 3), dtype=torch.uint8, pin_memory=True), None])
+            entry = self.ring[-1]
+        else:
+            entry = self.ring[self.slot % self.RING]
+            self.slot += 1
+            if entry[1] is not None: entry[1].synchronize()  # its previous upload has finished
+        return entry
+
+    def prepare(self, frames):
+        import torch
+        import torch.nn.functional as F
+        from kukkiri.detection_pipeline import PreparedFrames
+        det = self.detector
+        n = len(frames)
+        if not n or n > det._trt_batch or any(not isinstance(f, np.ndarray) for f in frames):
+            return frames
+        h, w = frames[0].shape[:2]
+        if any(f.shape != frames[0].shape for f in frames):
+            return frames
+        entry = self._pinned(n, h, w)
+        host = entry[0].numpy()
+        for i, frame in enumerate(frames):
+            np.copyto(host[i], frame)
+        res = det._trt_res
+        chunk = max(1, min(n, (256 * 2**20) // (h * w * 3 * 4)))
+        with torch.cuda.stream(self.stream), torch.no_grad():
+            uploaded = entry[0][:n].to("cuda", non_blocking=True)
+            entry[1] = torch.cuda.Event(); entry[1].record(self.stream)
+            images, areas = [], []
+            for a in range(0, n, chunk):
+                x = uploaded[a:a + chunk].permute(0, 3, 1, 2).float()  # BGR, as the cut histogram expects
+                areas.append(F.interpolate(x, size=(36, 64), mode="area"))
+                rgb = x.flip(1).div_(255.0)
+                rgb = F.interpolate(rgb, size=(res, res), mode="bilinear", align_corners=False, antialias=False)
+                images.append((rgb - det._trt_mean) / det._trt_std)
+            batch = PreparedFrames(frames, images=torch.cat(images))
+            batch.cut_areas = torch.cat(areas)
+            batch.ready = torch.cuda.Event(); batch.ready.record(self.stream)
+        return batch
+
+    def model_input(self, bgr):
+        """NVDEC frames: (k,3,H,W) uint8 BGR on the current stream -> normalized input."""
+        import torch.nn.functional as F
+        det = self.detector
+        rgb = bgr.float().flip(1).div_(255.0)
+        rgb = F.interpolate(rgb, size=(det._trt_res, det._trt_res), mode="bilinear", align_corners=False, antialias=False)
+        return (rgb - det._trt_mean) / det._trt_std
+
+    def close(self):
+        for _, event in self.ring:
+            if event is not None: event.synchronize()
+        self.ring = []
+
+
 class CensorDetector:
     def __init__(
         self,
@@ -124,6 +257,17 @@ class CensorDetector:
             pp = getattr(getattr(self.model, "model", None), "postprocess", None)
             if pp is not None and hasattr(pp, "upsample_masks_to_image_size"):
                 pp.upsample_masks_to_image_size = False
+
+    def scan_preparer(self, fast_input=False):
+        """Side-stream batch preparation for TensorRT scans (``None`` otherwise)."""
+        if not getattr(self, "trt", False) or os.environ.get("KUKKIRI_DETECT_RFDETR_PREPARE", "1") == "0":
+            return None
+        import torch
+        if not torch.cuda.is_available():
+            return None
+        if not hasattr(self, "_trt_ctx"):
+            self._trt_init()
+        return RfdetrScanPreparer(self)
 
     def detect_frame(self, frame_bgr: np.ndarray) -> list[Detection]:
         dets = self.model.predict(frame_bgr[..., ::-1].copy(), threshold=self.threshold)
@@ -193,56 +337,25 @@ class CensorDetector:
             self._trt_init()
         B, res, bufs = self._trt_batch, self._trt_res, self._trt_bufs
         results: list[list[Detection]] = []
+        prepared = getattr(frames_bgr, "images", None)
+        if isinstance(prepared, torch.Tensor):
+            from kukkiri.detection_pipeline import device_images
+            prepared = device_images(prepared, frames_bgr.ready, "cuda")
+        else:
+            prepared = None
         with torch.no_grad():
             for i in range(0, len(frames_bgr), B):
                 fr = frames_bgr[i : i + B]
                 H, W = fr[0].shape[:2]
-                x = _model_input(fr, "cuda", res)
-                x = (x - self._trt_mean) / self._trt_std
+                if prepared is not None:
+                    x = prepared[i : i + B]  # normalized by RfdetrScanPreparer
+                else:
+                    x = _model_input(fr, "cuda", res)
+                    x = (x - self._trt_mean) / self._trt_std
                 bufs["input"][: x.shape[0]].copy_(x)
                 self._trt_ctx.execute_async_v3(torch.cuda.current_stream().cuda_stream)
                 n = x.shape[0]
-                scores, cls = bufs["labels"][:n].float().sigmoid().max(-1)
-                keep = scores > self.threshold
-                boxes = bufs["dets"][:n].float()
-                xyxy = torch.stack(
-                    [
-                        (boxes[..., 0] - boxes[..., 2] / 2) * W,
-                        (boxes[..., 1] - boxes[..., 3] / 2) * H,
-                        (boxes[..., 0] + boxes[..., 2] / 2) * W,
-                        (boxes[..., 1] + boxes[..., 3] / 2) * H,
-                    ],
-                    -1,
-                )
-                keep_c, xyxy_c, sc_c, cls_c = (
-                    keep.cpu().numpy(),
-                    xyxy.cpu().numpy(),
-                    scores.cpu().numpy(),
-                    cls.cpu().numpy(),
-                )
-                sel = [np.nonzero(keep_c[b])[0] for b in range(n)]
-                flat = [(b, q) for b in range(n) for q in sel[b]]
-                if flat:
-                    bi = torch.as_tensor([b for b, _ in flat], device=keep.device)
-                    qi = torch.as_tensor([q for _, q in flat], device=keep.device)
-                    mk_sel = (bufs["masks"][:n][bi, qi] > 0).cpu().numpy()
-                else:
-                    mk_sel = None
-                k = 0
-                for b in range(n):
-                    idx = sel[b]
-                    results.append(
-                        [
-                            Detection(
-                                tuple(int(v) for v in xyxy_c[b, q]),
-                                float(sc_c[b, q]),
-                                int(cls_c[b, q]),
-                                mk_sel[k + j].copy(),
-                            )
-                            for j, q in enumerate(idx)
-                        ]
-                    )
-                    k += len(idx)
+                results.extend(_trt_detections(*_trt_outputs(bufs, n, H, W, self.threshold)))
         return results
 
     def detect_frames_fast(self, frames_bgr: list, batch_size: int = DETECT_BATCH_SIZE) -> list[list[Detection]]:
