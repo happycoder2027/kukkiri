@@ -192,7 +192,14 @@ class MaskCanvas(QWidget):
         painter.fillRect(self.rect(), theme_color("viewer"))
         if self.frame is None:
             return
-        rgb = np.ascontiguousarray((self.display_frame if self.display_frame is not None else self.frame)[..., ::-1])
+        source = self.display_frame if self.display_frame is not None else self.frame
+        # Cached frames are immutable: convert each one once, not on every paint.
+        cached = getattr(self, "_rgb_cache", None)
+        if cached is not None and cached[0] is source and not source.flags.writeable:
+            rgb = cached[1]
+        else:
+            rgb = np.ascontiguousarray(source[..., ::-1])
+            self._rgb_cache = (source, rgb)
         ih, iw = rgb.shape[:2]
         h,w=self.frame.shape[:2]
         self._update_view()
@@ -887,7 +894,8 @@ class MaskReviewDialog(QDialog):
         self.project=run_project_io(parent,load_project,"Loading mask project…")
         self.start_s, self.duration_s = start_s, duration_s
         self.first_frame, self.stop_frame = masks.frame_range(self.project, start_s, duration_s)
-        self.cap = cv2.VideoCapture(str(self.read_src))
+        from kukkiri.frame_cache import FrameCache
+        self.frames = FrameCache(self.read_src, self.first_frame, self.stop_frame)
         self.weights, self.model, self.sensitivity, self.gap, self.gpu = weights, model, sensitivity, gap, gpu
         self.fi, self.current_id, self.frame, self.dirty = 0, None, None, False
         self.undo_stack, self.redo_stack = [], []
@@ -1600,7 +1608,7 @@ class MaskReviewDialog(QDialog):
         self.editor_help.setText("?")
         self.editor_help.setObjectName('tool')
         self.editor_help.setAccessibleName(tr("Editor help"))
-        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
+        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · , / .: appears/disappears · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
         self.editor_help.setToolTip(keyboard_help)
         self.editor_help.clicked.connect(self._show_shortcuts)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
@@ -2085,7 +2093,8 @@ class MaskReviewDialog(QDialog):
     def _show_shortcuts(self):
         rows=((tr('Frames'),None),('A / ←',tr('Previous frame')),('D / →',tr('Next frame')),
               ('Shift+A / Shift+←',tr('Back 10 frames')),('Shift+D / Shift+→',tr('Forward 10 frames')),
-              ('J / L',tr('Previous / next key of the selected object')),('Space',tr('Play / pause')),
+              ('J / L',tr('Previous / next key of the selected object')),
+              (', / .',tr('Where the selected object appears / disappears')),('Space',tr('Play / pause')),
               (tr('Tools'),None),('V',tr('Select and move: drag a vertex to reshape, drag inside to move')),('T',tr('Move / resize mask')),
               ('R',tr('Draw rectangle')),('P',tr('Draw polygon')),('B',tr('Paint mask')),('E',tr('Erase mask')),('[ / ]',tr('Smaller / larger brush')),
               ('Ctrl+Wheel',tr('Brush diameter')),
@@ -2214,6 +2223,30 @@ class MaskReviewDialog(QDialog):
         if target is None:
             self.status.setText(tr('No earlier key') if direction<0 else tr('No later key')); return
         self.timeline.setValue(target)
+
+    def _jump_edge(self,direction):
+        """, / .: previous or next frame where the selected object appears or is last seen.
+
+        Landing where it appears presets the hidden interval to the end of
+        that appearance, so a false detection is hidden with one click.
+        """
+        region=self._region()
+        lane=next((l for l in getattr(self.tracks,'data',[]) if l["key"]==self._lane_key(region)),None) if region else None
+        if lane is None:
+            self.status.setText(tr('Select an object to jump between where it appears and disappears')); return
+        found=mask_tracks.edges(lane["runs"])
+        target=(max(((f,k) for f,k in found if f<self.fi),default=None) if direction<0 else
+                min(((f,k) for f,k in found if f>self.fi),default=None))
+        if target is None:
+            self.status.setText(tr('No earlier appearance or disappearance') if direction<0 else tr('No later appearance or disappearance')); return
+        frame,kind=target
+        self.timeline.setValue(frame)
+        if kind=="appear":
+            end=next(b for a,b in lane["runs"] if a==frame)
+            if region.get("object_track"): self.object_hide_end.setValue(end)
+            self.status.setText(tr('Appears at frame {frame}, visible through {end} ({n} frames)',frame=frame,end=end,n=end-frame+1))
+        else:
+            self.status.setText(tr('Last seen at frame {frame}',frame=frame))
 
     def _seek_motion_key(self,direction):
         region=self._motion_region()
@@ -3098,14 +3131,13 @@ class MaskReviewDialog(QDialog):
                 from kukkiri.mask_objects import hidden
                 if not hidden(region,self.fi) and (self.canvas._display_detection(region,self.frame.shape[:2]) is not None or self._has_carry_edit(region,self.fi)):
                     self.navigation_source=(region["id"],self.fi)
-        if int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) != frame:
-            self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
-        ok, value = self.cap.read()
-        if not ok:
+        value = self.frames.get(frame)
+        if value is None:
             self.timer.stop()
             self.status.setText(tr("Could not decode this frame"))
             return
         self.fi, self.frame = frame, value
+        self.frames.around(frame)
         self._update_frame_states()
         if hasattr(self,'tracks'): self.tracks.set_frame(frame)
         selected=self._region()
@@ -3234,6 +3266,8 @@ class MaskReviewDialog(QDialog):
             self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
         elif key in (Qt.Key.Key_J, Qt.Key.Key_L):
             self._jump_key(-1 if key==Qt.Key.Key_J else 1)
+        elif key in (Qt.Key.Key_Comma, Qt.Key.Key_Period):
+            self._jump_edge(-1 if key==Qt.Key.Key_Comma else 1)
         elif key==Qt.Key.Key_K:
             self._show_task('keys')
             self._motion_key()
@@ -4172,5 +4206,5 @@ class MaskReviewDialog(QDialog):
         self._cancel_scan()
         self._close_scan_log()
         QApplication.instance().removeEventFilter(self)
-        self.cap.release()
+        self.frames.close()
         super().done(result)

@@ -429,7 +429,10 @@ blending weight: output frame sampling and motion confidence still determine eff
 
 Use **Left/Right** or **A/D** to step frames (hold **Shift** for 10 frames); stepping pauses playback.
 **Ctrl+Left/Right** also works while a numeric field has focus. **J/L** jump to the selected object's previous/next
-key. With the preview focused the tool keys follow image editors: **V** select and move, **T** move/resize,
+key, and **, / .** to the previous/next frame where it appears or is last seen. Landing where it appears presets the
+hidden interval to that appearance, so a false detection is hidden with one click. On the object tracks, red markers
+flag very short appearances (often false detections) and short gaps (often missed detections; bridge them with motion
+keys). With the preview focused the tool keys follow image editors: **V** select and move, **T** move/resize,
 **R** rectangle, **P** polygon, **B/E** paint/erase; **[ / ]** decrease/increase brush diameter by **5 px**,
 **Space** plays/pauses, and **Ctrl+Z/Y** undoes/redoes edits. Each tool button shows its key. Drawing a
 rectangle/polygon creates a new current-frame component; use V to edit an existing outline. Outline edits on automatic/merged regions affect only that frame,

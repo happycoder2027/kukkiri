@@ -2544,3 +2544,25 @@ def test_shortcuts_follow_image_editor_conventions(dialog):
     QTest.keyClick(d.canvas,Qt.Key.Key_L); assert d.fi==4
     QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2
     QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2 and d.status.text()==editor.tr("No earlier key")
+
+
+def test_comma_and_period_jump_where_the_object_appears_and_disappears(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from kukkiri import mask_objects
+    d=dialog
+    QTest.keyClick(d.canvas,Qt.Key.Key_Period)
+    assert d.status.text()==editor.tr('Select an object to jump between where it appears and disappears')
+    obj=mask_objects.create(d.project,"A",0,6); obj["end"]=5
+    obj["samples"]={str(f):{"box":[.1,.1,.3,.3]} for f in (0,1,3,5)}
+    d.current_id=obj["id"]; d._list(); d._update_tracks(); d.timeline.setValue(0)
+    lane=d.tracks.data[0]
+    assert lane["runs"]==[[0,1],[3,3],[5,5]] and ("gap",2,2) in lane["flags"]
+    QTest.keyClick(d.canvas,Qt.Key.Key_Period)
+    assert d.fi==1 and d.status.text()==editor.tr('Last seen at frame {frame}',frame=1)
+    QTest.keyClick(d.canvas,Qt.Key.Key_Period)
+    assert d.fi==3 and d.object_hide_end.value()==3
+    QTest.keyClick(d.canvas,Qt.Key.Key_Comma); assert d.fi==1
+    d.timeline.setValue(5)
+    QTest.keyClick(d.canvas,Qt.Key.Key_Period)
+    assert d.status.text()==editor.tr('No later appearance or disappearance')
