@@ -302,10 +302,7 @@ class SlotTracker:
         window=np.s_[y0:y1,x0:x1]
         chosen=np.zeros((y1-y0,x1-x0),np.uint8)
         best=None
-        for index,(_,seed) in enumerate(seeds):
-            # Preserve the full-resolution OpenCV transform and its borders.
-            # Only the winner comparison is restricted to the proposal bounds.
-            distance=cv2.distanceTransform(_mask_bytes(~seed),cv2.DIST_L2,3)[window]
+        for index,distance in enumerate(self._seed_distances(seeds,window)):
             if best is None:
                 best=distance.copy()
             else:
@@ -325,6 +322,13 @@ class SlotTracker:
             part.slot_hint=slot
             parts.append(part)
         return parts
+
+    @staticmethod
+    def _seed_distances(seeds,window):
+        for _,seed in seeds:
+            # Preserve the full-resolution OpenCV transform and its borders.
+            # Only the winner comparison is restricted to the proposal bounds.
+            yield cv2.distanceTransform(_mask_bytes(~seed),cv2.DIST_L2,3)[window]
 
     def push(self,frame,detections,*,prepared=None):
         from kukkiri.detection_pipeline import enabled
