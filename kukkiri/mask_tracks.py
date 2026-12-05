@@ -259,12 +259,16 @@ class TrackView(QWidget):
     selection. Ctrl+wheel zooms around the cursor, Shift+wheel scrolls, and
     double-clicking the ruler shows the whole timeline. Click a key diamond to
     jump to it exactly; click or drag the ruler to move only the playhead.
+    A and B marks bound the period to render: drag them on the ruler, or
+    right-click the ruler to set or clear them. They are locked while rendering.
     """
 
     seek = Signal(int)
     select = Signal(str, int)  # lane key, frame
     selection_changed = Signal()
     menu_requested = Signal(object, str, int)  # global position, lane key, frame
+    marks_changed = Signal(object, object)  # A, B frames (None: not set)
+    ruler_menu = Signal(object, int)  # global position, frame
 
     # INSET matches half the seek slider's handle, so a frame sits at the same
     # x here as on the slider placed HEADER pixels in from the same left edge
@@ -281,6 +285,8 @@ class TrackView(QWidget):
         self.selection: dict[str, list[list[int]]] = {}
         self.anchor: tuple[str, int] | None = None
         self._dragging = None
+        self.marks: tuple = (None, None)
+        self.marks_locked = False
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -318,6 +324,52 @@ class TrackView(QWidget):
         if key != self.selected:
             self.selected = key
             self._invalidate()
+
+    # A/B marks
+    def set_marks(self, a, b, locked=False):
+        if (a, b, locked) != (*self.marks, self.marks_locked):
+            self.marks, self.marks_locked = (a, b), locked
+            self._invalidate()
+
+    def mark_range(self):
+        """The frames A..B, with unset marks meaning the period start / end."""
+        a, b = self.marks
+        return (self.first if a is None else a), (self.stop - 1 if b is None else b)
+
+    def _mark_near(self, x):
+        near = [(abs(self._x(f) - x), name) for name, f in zip("ab", self.marks) if f is not None]
+        near = [item for item in near if item[0] <= 6]
+        return min(near)[1] if near else None
+
+    def _paint_marks(self, p, half):
+        from kukkiri.ui_theme import color
+        a, b = self.marks
+        if a is None and b is None:
+            return
+        lo, hi = self.mark_range()
+        tint = color("warning" if self.marks_locked else "accent")
+        p.save()
+        p.setClipRect(QRectF(self.HEADER, 0, self.width() - self.HEADER, self.height()))
+        # Dim the lanes outside A..B and band the ruler between them.
+        shade = QColor(color("bg")); shade.setAlphaF(.55)
+        x0, x1 = self._x(lo) - half, self._x(hi) + half
+        if x0 > self.HEADER:
+            p.fillRect(QRectF(self.HEADER, self.RULER, x0 - self.HEADER, self.height() - self.RULER), shade)
+        if x1 < self.width():
+            p.fillRect(QRectF(x1, self.RULER, self.width() - x1, self.height() - self.RULER), shade)
+        band = QColor(tint); band.setAlphaF(.35)
+        p.fillRect(QRectF(x0, 0, max(2., x1 - x0), self.RULER), band)
+        pen = QPen(tint, 1.5, Qt.PenStyle.DashLine if self.marks_locked else Qt.PenStyle.SolidLine)
+        for name, frame, x in (("A", a, x0), ("B", b, x1)):
+            if frame is None:
+                continue
+            p.setPen(pen)
+            p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+            flag = QRectF(x - (13 if name == "B" else 0), 0, 13, 12)
+            p.fillRect(flag, tint)
+            p.setPen(color("on_accent"))
+            p.drawText(flag, Qt.AlignmentFlag.AlignCenter, name)
+        p.restore()
 
     # selection
     def set_selection(self, selection, anchor=None):
@@ -545,6 +597,7 @@ class TrackView(QWidget):
                 p.setPen(QPen(mark, 1.2))
                 p.drawRect(band)
             p.restore()
+        self._paint_marks(p, half)
 
     def _spans(self, runs, half):
         """Screen spans of the visible ``runs``, joined where they touch on screen."""
@@ -583,7 +636,9 @@ class TrackView(QWidget):
         ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         if event.button() == Qt.MouseButton.RightButton:
-            if index is not None and pos.x() < self.HEADER:  # The lane name: object actions only.
+            if index is None and pos.x() >= self.HEADER:  # The ruler: A/B marks.
+                self.ruler_menu.emit(event.globalPosition().toPoint(), frame)
+            elif index is not None and pos.x() < self.HEADER:  # The lane name: object actions only.
                 key = self.data[index]["key"]
                 self.select.emit(key, self.frame)
                 self.menu_requested.emit(event.globalPosition().toPoint(), key, self.frame)
@@ -606,7 +661,11 @@ class TrackView(QWidget):
             if index is not None:
                 self.select.emit(self.data[index]["key"], self.frame)
             return
-        if index is None:  # The ruler: move only the playhead.
+        if index is None:  # The ruler: drag an A/B mark, or move only the playhead.
+            name = self._mark_near(pos.x())
+            if name is not None and not self.marks_locked:
+                self._dragging = "mark-" + name
+                return
             self.seek.emit(frame)
             self._dragging = "scrub"
             return
@@ -650,6 +709,16 @@ class TrackView(QWidget):
         pos = event.position()
         if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
             frame = self._frame_at(pos.x())
+            if self._dragging.startswith("mark-"):
+                a, b = self.marks
+                if self._dragging == "mark-a":
+                    a = min(frame, b) if b is not None else frame
+                else:
+                    b = max(frame, a) if a is not None else frame
+                if (a, b) != self.marks:
+                    self.set_marks(a, b)
+                    self.marks_changed.emit(a, b)
+                return
             if self._dragging == "select" and self.anchor is not None:
                 key, start = self.anchor
                 if frame != start or self.selection:
@@ -658,9 +727,17 @@ class TrackView(QWidget):
             return
         index = self._lane_at(pos.y())
         if index is None:
-            self.setToolTip(tr("Click or drag to move the playhead. Double-click to show the whole timeline.")
+            name = self._mark_near(pos.x()) if pos.x() >= self.HEADER else None
+            if name is not None:
+                self.setCursor(Qt.CursorShape.SizeHorCursor if not self.marks_locked else Qt.CursorShape.ForbiddenCursor)
+                self.setToolTip(tr("A–B is locked while rendering.") if self.marks_locked
+                                else tr("Drag to move {mark}.", mark=name.upper()))
+                return
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip(tr("Click or drag to move the playhead. Double-click to show the whole timeline. Right-click to set A or B for rendering.")
                             if pos.x() >= self.HEADER else "")
             return
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         lane = self.data[index]
         frame = self._frame_at(pos.x()) if pos.x() >= self.HEADER else None
         tip = lane["name"]

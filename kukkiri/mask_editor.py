@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
                                QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog, QFrame,
                                 QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget, QButtonGroup,
-                                QGridLayout)
+                                QGridLayout, QProgressBar)
 
 from kukkiri import mask_review as masks
 from kukkiri import project as kproject
@@ -964,6 +964,9 @@ class MaskReviewDialog(QDialog):
         self.render_options=render_options
         self.render_stopping=False
         self.render_warnings=[]; self.render_output_tail=''
+        # A/B marks bound the period to render (None: the review period start / end).
+        self.mark_a=self.mark_b=None; self.render_range=None; self.render_samples=[]
+        self.close_after_render=None
         self.cache_timeline_worker=None; self.cache_timeline_revision=0
         self.small_object_report=None; self.small_object_error=None
         self.cache_timeline_timer=QTimer(self); self.cache_timeline_timer.setSingleShot(True)
@@ -1443,20 +1446,29 @@ class MaskReviewDialog(QDialog):
         self.preview_run=QComboBox()
         self.preview_run.currentIndexChanged.connect(self._preview_run_changed)
         self.preview_info=QLabel(); self.preview_info.setWordWrap(True)
-        # The main source-frame control is the endpoint. A separate spinbox
-        # used to disagree with the seek cursor and made repeated renders wrong.
-        self.render_through=self.frame_box
-        self.render_start=QPushButton(tr('Render review through current cursor'))
+        self.render_start=QPushButton()
         self.render_start.clicked.connect(self._render_review)
+        self.mark_a_box,self.mark_b_box=QSpinBox(),QSpinBox()
+        for box,text in ((self.mark_a_box,tr('Period start')),(self.mark_b_box,tr('Period end'))):
+            box.setRange(self.first_frame-1,self.stop_frame-1); box.setSpecialValueText(text)
+            box.setValue(self.first_frame-1); box.valueChanged.connect(self._mark_boxes_changed)
+        self.mark_clear=QPushButton(tr('Clear A–B')); self.mark_clear.setObjectName('ghost')
+        self.mark_clear.clicked.connect(lambda:self._set_marks(None,None))
+        marks_row=QWidget(); marks_layout=QHBoxLayout(marks_row); marks_layout.setContentsMargins(0,0,0,0)
+        for widget in (QLabel('A'),self.mark_a_box,QLabel('B'),self.mark_b_box,self.mark_clear):
+            marks_layout.addWidget(widget)
+        marks_layout.addStretch(1)
+        _help_on(tr('A and B bound the frames to render, inclusive. Press I / O to set them at the playhead, drag them on the timeline ruler, or right-click the ruler. Without marks the whole review period renders. They are locked while rendering.'),
+                 self.mark_a_box,self.mark_b_box,self.mark_clear)
         self.render_stop=QPushButton(tr('Stop review render')); self.render_stop.setEnabled(False)
         self.render_stop.clicked.connect(self._stop_review_render)
-        self.render_follow=QCheckBox(tr('Follow rendered frames')); self.render_follow.setChecked(True)
-        self.render_follow.setToolTip(tr('Automatically play completed frames while rendering. This only moves the view; the end frame is fixed when you click Render.'))
+        self.render_follow=QCheckBox(tr('Follow rendered frames')); self.render_follow.setChecked(False)
+        self.render_follow.setToolTip(tr('Move the playhead along completed frames while rendering. Leave off to keep editing; A–B is fixed when you click Render.'))
         self.render_start.setEnabled(render_options is not None)
-        _help_on(tr('Uses current export settings and saves masks before rendering. Always starts at the review period start to rebuild exact blending history; cached AI clips can be reused. Set an inclusive end frame or stop after the current AI batch. Completed preview frames and cache are kept. Preview pixels are bounded and may be evicted; approved anchors are embedded in the mask file.'),
-                 self.render_start,self.render_through,self.render_stop,self.preview_run,self.preview_info)
+        _help_on(tr('Renders A–B with the current export settings in the background, from a snapshot of the masks taken when you click Render: keep editing meanwhile. Temporal history starts at A, so the first frames after A can differ slightly from a render that starts earlier. Cached AI clips from earlier renders with the same A are reused. Stop keeps completed preview frames and cache. Preview pixels are bounded and may be evicted; approved anchors are embedded in the mask file.'),
+                 self.render_start,self.render_stop,self.preview_run,self.preview_info)
         for label,widget in ((tr('Render snapshot'),self.preview_run),('',self.preview_info),
-                             ('',self.render_start),
+                             (tr('Render frames'),marks_row),('',self.render_start),
                              ('',self.render_stop),('',self.render_follow)):
             render_form.addRow(label,widget)
         self.model_memory=QGroupBox(tr('Model memory'))
@@ -1628,6 +1640,8 @@ class MaskReviewDialog(QDialog):
         self.tracks.seek.connect(self.timeline.setValue)
         self.tracks.select.connect(self._track_selected)
         self.tracks.menu_requested.connect(self._track_menu)
+        self.tracks.marks_changed.connect(self._set_marks)
+        self.tracks.ruler_menu.connect(self._ruler_menu)
         self.track_scroll=QScrollArea(); self.track_scroll.setWidgetResizable(True)
         self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.track_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1649,10 +1663,23 @@ class MaskReviewDialog(QDialog):
         set_role(self.cache_timeline_label,'hint')
         self.cache_timeline_label.setVisible(render_options is not None)
         self.cache_timeline_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
-        self.cache_timeline_help=tr('Seek slider: green = estimated AI cache reuse; red = new AI inference; yellow = unknown; gray = no AI mask or outside the requested period. Estimates end at the current cursor. Green frames still need compositing and encoding from the period start to preserve temporal history. Actual payload validation can change reuse.')
+        self.cache_timeline_help=tr('Seek slider: green = estimated AI cache reuse; red = new AI inference; yellow = unknown; gray = no AI mask or outside A–B. Estimates cover A–B, or the whole review period without marks, and are recomputed only after edits. Green frames still need compositing and encoding from A to rebuild temporal history. Actual payload validation can change reuse.')
         self.cache_timeline_label.setToolTip(self.cache_timeline_help)
         self.timeline.setToolTip(self.timeline.toolTip()+'\n\n'+self.cache_timeline_help)
         timeline_box.addWidget(self.cache_timeline_label)
+        # Background render progress, visible from every page while rendering.
+        self.render_bar=QWidget(); render_row=QHBoxLayout(self.render_bar)
+        render_row.setContentsMargins(0,0,0,0); render_row.setSpacing(8)
+        self.render_progress=QProgressBar(); self.render_progress.setTextVisible(False)
+        self.render_progress.setFixedSize(160,8)
+        self.render_progress_label=QLabel(); set_role(self.render_progress_label,'hint')
+        self.render_progress_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.render_bar_stop=QPushButton(tr('Stop render')); self.render_bar_stop.setObjectName('ghost')
+        self.render_bar_stop.clicked.connect(self._stop_review_render)
+        render_row.addWidget(self.render_progress); render_row.addWidget(self.render_progress_label,1)
+        render_row.addWidget(self.render_bar_stop)
+        self.render_bar.setVisible(False)
+        timeline_box.addWidget(self.render_bar)
         view.addWidget(timeline_bar)
 
         # Tool rail: one button per tool, mirroring the tool combo (which stays the single source of truth).
@@ -1677,7 +1704,7 @@ class MaskReviewDialog(QDialog):
         self.editor_help.setText("?")
         self.editor_help.setObjectName('tool')
         self.editor_help.setAccessibleName(tr("Editor help"))
-        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · , / .: appears/disappears · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
+        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · , / .: appears/disappears · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · I/O: render A/B · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
         self.editor_help.setToolTip(keyboard_help)
         self.editor_help.clicked.connect(self._show_shortcuts)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
@@ -1762,6 +1789,7 @@ class MaskReviewDialog(QDialog):
         self._seek(self.first_frame)
         self._load_preview_runs()
         self._model_memory_details()
+        self._sync_marks()
         self._queue_cache_timeline()
         QApplication.instance().installEventFilter(self)
         self.canvas.setFocus()
@@ -1887,9 +1915,10 @@ class MaskReviewDialog(QDialog):
         detector={'gpu':tr('GPU'),'cpu':tr('RAM'),'released':tr('Released')}.get(self.detector_state,tr('Released'))
         restoration={'gpu':tr('GPU'),'cpu':tr('RAM'),'released':tr('Released')}.get(self.resident_state,tr('Released'))
         self.model_state_label.setText(tr('Detector: {detector} · Restoration: {restoration}',detector=detector,restoration=restoration))
-        self.model_to_cpu.setEnabled(not self._busy() and ((self.restoration_worker is not None and self.resident_state=='gpu')
+        self.model_to_cpu.setEnabled(not self._busy() and self.render_worker is None and ((self.restoration_worker is not None and self.resident_state=='gpu')
                                     or (self.warm_worker is not None and self.detector_state=='gpu')))
-        self.models_release.setEnabled((self.warm_worker is not None or self.restoration_worker is not None) and not self._busy())
+        self.models_release.setEnabled((self.warm_worker is not None or self.restoration_worker is not None) and not self._busy()
+                                       and self.render_worker is None)
 
     def _request_resident_render(self,args):
         request={'id':self.render_run_id,'action':'render','args':args[2:],'stop_file':str(self.render_stop_path)}
@@ -1951,7 +1980,7 @@ class MaskReviewDialog(QDialog):
         process.deleteLater(); self._model_memory_details()
 
     def _models_to_cpu(self):
-        if self._busy(): return
+        if self._busy() or self.render_worker is not None: return
         process=self.restoration_worker or self.warm_worker
         if process is None: return
         self.memory_request_id=uuid.uuid4().hex; self.memory_busy=True
@@ -1972,10 +2001,71 @@ class MaskReviewDialog(QDialog):
         self.status.setText(tr('Model workers released from GPU and system RAM.'))
         self._model_memory_details()
 
+    def _render_span(self):
+        """The inclusive frames A..B; unset marks are the review period start / end."""
+        return (self.first_frame if self.mark_a is None else self.mark_a,
+                self.stop_frame-1 if self.mark_b is None else self.mark_b)
+
+    def _set_marks(self,a,b):
+        if self.render_worker is not None:
+            self._sync_marks()  # Undo a drag: A–B belongs to the running render.
+            self.status.setText(tr('A–B is locked while rendering. Stop the render to change it.'))
+            return
+        clamp=lambda f:None if f is None else max(self.first_frame,min(self.stop_frame-1,int(f)))
+        a,b=clamp(a),clamp(b)
+        if a is not None and b is not None and a>b: a,b=b,a
+        changed=(a,b)!=(self.mark_a,self.mark_b)
+        self.mark_a,self.mark_b=a,b
+        self._sync_marks()
+        if changed: self._queue_cache_timeline()
+
+    def _mark_here(self,which):
+        """I / O: set A or B at the playhead; one past the other clears the other."""
+        a,b=self.mark_a,self.mark_b
+        if which=='a': a=self.fi; b=None if b is not None and b<a else b
+        else: b=self.fi; a=None if a is not None and a>b else a
+        self._set_marks(a,b)
+
+    def _mark_boxes_changed(self,*unused):
+        a,b=self.mark_a_box.value(),self.mark_b_box.value()
+        self._set_marks(None if a<self.first_frame else a,None if b<self.first_frame else b)
+
+    def _sync_marks(self):
+        if not hasattr(self,'mark_a_box'): return
+        locked=self.render_worker is not None
+        self.tracks.set_marks(self.mark_a,self.mark_b,locked)
+        for box,value in ((self.mark_a_box,self.mark_a),(self.mark_b_box,self.mark_b)):
+            box.blockSignals(True); box.setValue(box.minimum() if value is None else value); box.blockSignals(False)
+            box.setEnabled(not locked)
+        marked=self.mark_a is not None or self.mark_b is not None
+        self.mark_clear.setEnabled(not locked and marked)
+        a,b=self.render_range if locked and self.render_range else self._render_span()
+        self.render_start.setText(tr('Render A–B (frames {a}–{b})',a=a,b=b) if marked
+                                  else tr('Render review period (frames {a}–{b})',a=a,b=b))
+
+    def _ruler_menu(self,position,frame):
+        locked=self.render_worker is not None
+        marked=self.mark_a is not None or self.mark_b is not None
+        menu=QMenu(self)
+        set_a=menu.addAction(tr('Set A here')+'\tI'); set_b=menu.addAction(tr('Set B here')+'\tO')
+        clear=menu.addAction(tr('Clear A–B')); menu.addSeparator()
+        zoom=menu.addAction(tr('Zoom to A–B'))
+        render=menu.addAction(tr('Render A–B') if marked else tr('Render review period'))
+        for action in (set_a,set_b): action.setEnabled(not locked)
+        clear.setEnabled(not locked and marked); zoom.setEnabled(marked)
+        render.setEnabled(not locked and self.render_options is not None and not self._busy())
+        chosen=menu.exec(position)
+        if chosen is set_a: self._set_marks(frame,self.mark_b if self.mark_b is None or self.mark_b>=frame else None)
+        elif chosen is set_b: self._set_marks(self.mark_a if self.mark_a is None or self.mark_a<=frame else None,frame)
+        elif chosen is clear: self._set_marks(None,None)
+        elif chosen is zoom: self.tracks.show_range(*self._render_span())
+        elif chosen is render: self._render_review()
+
     def _render_review(self):
-        if self._busy() or self.render_options is None: return
-        self._show_task('render')
-        self.render_target=self.fi
+        if self._busy() or self.render_worker is not None or self.render_options is None: return
+        a,b=self._render_span()
+        self.render_range=(a,b); self.render_target=b
+        self.render_samples=[]; self.render_started=time.monotonic()
         self.render_warnings=[]; self.render_output_tail=''
         self._release_warm_detector()
         self.timer.stop(); self.canvas.finish_stroke()
@@ -1999,8 +2089,8 @@ class MaskReviewDialog(QDialog):
             args=['-m','kukkiri','restore',str(self.read_src),'-o',str(directory/'review.mp4'),
                   '--mask-project',str(snapshot),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
                   '--no-checkpoints',
-                  '--start',str(self.first_frame/self.project['fps']),
-                  '--duration',str((self.render_target+1-self.first_frame)/self.project['fps'])]
+                  '--start',str(a/self.project['fps']),
+                  '--duration',str((b+1-a)/self.project['fps'])]
             self.render_log.write(' '.join(args)+'\n'); self.render_log.flush()
             self.render_warm=self.keep_restoration_warm.isChecked()
             if not self.render_warm:
@@ -2015,20 +2105,16 @@ class MaskReviewDialog(QDialog):
                 self.render_worker.readyReadStandardOutput.connect(self._render_read)
                 self.render_worker.finished.connect(self._render_finished)
                 self.render_worker.errorOccurred.connect(self._render_error)
-            self.canvas.read_only=True; self.render_start.setEnabled(False); self.render_stop.setEnabled(True)
+            # Editing continues: the render reads its own mask snapshot. Only
+            # what would compete for the GPU or swap the project waits.
+            self.render_start.setEnabled(False); self.render_stop.setEnabled(True)
             self._render_disabled=[]
-            for widget in (self.project_group,self.coverage_group,self.zoom_group,self.object_group,self.motion_group,self.confidence_group,
-                           self.assignment_group,self.visibility_group,self.history_group,self.anchor_group,
-                           self.region_range_group,self.shape_keys_group,
-                           self.propagation_group,self.reset_group,self.tool,self.brush_size,self.undo_button,self.redo_button,
-                           self.detect,self.detect_group,self.render_through,self.start,self.end,self.regions):
+            for widget in (self.project_group,self.detect,self.detect_group):
                 self._render_disabled.append((widget,widget.isEnabled())); widget.setEnabled(False)
-            self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(False)
-            self.preview_view.setCurrentIndex(self.preview_view.findData('rendered'))
-            self.timeline.setValue(self.first_frame)
             self.preview_timer.start(); self.render_follow_timer.start(); self._anchor_details()
             self.model_memory.setEnabled(False)
-            self.status.setText(tr('Rendering saved masks. Stop keeps completed preview frames; editing resumes when rendering stops.'))
+            self._sync_marks(); self._update_render_progress()
+            self.status.setText(tr('Rendering frames {a}–{b} in the background from the masks as they are now. Keep editing; later edits need another render.',a=a,b=b))
             if self.render_warm: self._request_resident_render(args)
             else: self.render_worker.start(os.environ.get('KUKKIRI_WORKER_PYTHON',sys.executable),args)
         except Exception as error:
@@ -2060,6 +2146,44 @@ class MaskReviewDialog(QDialog):
 
     def _poll_render(self):
         self._load_preview_runs(preferred=getattr(self,'render_run_id',None))
+        self._update_render_progress()
+
+    def _render_done_frames(self):
+        """(done, total) processing frames of the running render, or None before its first frame."""
+        run=next((r for r in self.preview_runs if r['run']==getattr(self,'render_run_id',None)),None)
+        if run is None or run.get('first') is None or run['latest']<0: return None
+        a,b=self.render_range
+        total=max(1,math.ceil((b+1-a)/run['step']-1e-6))
+        return min(total,run['latest']-run['first']+1),total
+
+    def _update_render_progress(self):
+        if not hasattr(self,'render_bar'): return
+        if self.render_worker is None or self.render_range is None:
+            self.render_bar.setVisible(False); return
+        self.render_bar.setVisible(True); self.render_bar_stop.setEnabled(not self.render_stopping)
+        a,b=self.render_range
+        now=time.monotonic()
+        clock=lambda seconds:f'{int(seconds)//60}:{int(seconds)%60:02d}'
+        elapsed=clock(now-getattr(self,'render_started',now))
+        progress=self._render_done_frames()
+        head=tr('Stopping after the current AI batch') if self.render_stopping else tr('Rendering A–B {a}–{b}',a=a,b=b)
+        if progress is None:
+            self.render_progress.setRange(0,0)
+            text=tr('{head}: starting (models, cached AI clips) · {elapsed}',head=head,elapsed=elapsed)
+        else:
+            done,total=progress
+            self.render_samples.append((now,done))
+            # Rate over the last few seconds, like the export progress.
+            while len(self.render_samples)>2 and now-self.render_samples[1][0]>=8: self.render_samples.pop(0)
+            t0,d0=self.render_samples[0]
+            rate=(done-d0)/(now-t0) if now-t0>=1 else None
+            self.render_progress.setRange(0,total); self.render_progress.setValue(done)
+            text=tr('{head}: {done}/{total} frames ({percent}%) · {elapsed}',head=head,done=done,total=total,
+                    percent=round(100*done/total),elapsed=elapsed)
+            if rate:
+                text+=' · '+tr('{fps:.1f} fps',fps=rate)
+                if done<total: text+=' · '+tr('{eta} left',eta=clock((total-done)/rate))
+        self.render_progress_label.setText(text)
 
     def _advance_render_preview(self):
         run=self._selected_preview()
@@ -2070,9 +2194,9 @@ class MaskReviewDialog(QDialog):
             if frame<=latest: self.timeline.setValue(min(self.stop_frame-1,max(self.first_frame,frame)))
 
     def _stop_review_render(self):
-        if self.render_worker is None: return
+        if self.render_worker is None or self.render_stopping: return
         self.render_stop_path.touch(); self.render_stopping=True
-        self.render_stop.setEnabled(False)
+        self.render_stop.setEnabled(False); self._update_render_progress()
         self.status.setText(tr('Stopping after the current AI batch; completed preview frames and cache will be kept.'))
 
     def _render_finished(self,code,*unused):
@@ -2082,7 +2206,7 @@ class MaskReviewDialog(QDialog):
         if worker is not None and not self.render_warm: worker.deleteLater()
         if getattr(self,'render_log',None): self.render_log.close(); self.render_log=None
         if self.render_temp is not None: self.render_temp.cleanup(); self.render_temp=None
-        self.canvas.read_only=False; self.render_stop.setEnabled(False)
+        self.render_stop.setEnabled(False); self._update_render_progress()
         for widget,enabled in getattr(self,'_render_disabled',[]): widget.setEnabled(enabled)
         self._render_disabled=[]
         self.model_memory.setEnabled(True); self._model_memory_details()
@@ -2105,7 +2229,11 @@ class MaskReviewDialog(QDialog):
             message+='\n'+self.render_warnings[-1]
         self.status.setText(message+' '+str(getattr(self,'render_log_path','')))
         self.status.setToolTip('\n'.join(self.render_warnings))
+        self._sync_marks()
         self._queue_cache_timeline()
+        if self.close_after_render is not None:
+            result,self.close_after_render=self.close_after_render,None
+            QTimer.singleShot(0,lambda:self.done(result))
 
     def _region(self):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
@@ -2175,6 +2303,8 @@ class MaskReviewDialog(QDialog):
               (tr('Ctrl+click / Shift+click'),tr('Add or remove a frame / select a range from the last click')),
               (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
               ('Ctrl+wheel / Shift+wheel',tr('Zoom / scroll the timeline')),
+              ('I / O',tr('Set render mark A / B at the playhead')),
+              (tr('Right-click the ruler'),tr('Set, clear or zoom to A–B; render A–B')),
               (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
               ('Alt+'+tr('Right-drag'),tr('Erase temporarily')))
         dialog=QDialog(self); dialog.setWindowTitle(tr('Keyboard shortcuts'))
@@ -2631,7 +2761,12 @@ class MaskReviewDialog(QDialog):
 
     def _queue_cache_timeline(self):
         if self.continuity_closed or not hasattr(self,'cache_timeline_label'): return
-        if self.render_worker is not None: return
+        if self.render_worker is not None:
+            # The render is writing the cache; estimate again when it ends.
+            self.timeline.set_cache_spans([])
+            if self.render_options is not None:
+                self.cache_timeline_label.setText(tr('AI cache estimate resumes after rendering'))
+            return
         self.small_object_report=None
         self.small_object_error=None
         self._small_object_details()
@@ -2643,13 +2778,15 @@ class MaskReviewDialog(QDialog):
         if self.render_options is None:
             self.cache_timeline_label.setText('')
             return
-        self.cache_timeline_label.setText(tr('Estimating AI cache through frame {frame}…',frame=self.fi))
+        a,b=self._render_span()
+        self.cache_timeline_label.setText(tr('Estimating AI cache for frames {a}–{b}…',a=a,b=b))
         self.cache_timeline_timer.start(650)
 
     def _launch_cache_timeline(self):
         if self.continuity_closed or self.render_options is None: return
         if self.cache_timeline_worker is not None: return
-        if self._busy():
+        self.cache_timeline_timer.stop()
+        if self._busy() or self.render_worker is not None:
             self.cache_timeline_timer.start(650)
             return
         from kukkiri.cache_timeline import CacheTimelineWorker,settings
@@ -2657,7 +2794,8 @@ class MaskReviewDialog(QDialog):
             cfg,weights=settings(self.render_options,self.read_src,self.weights,self.model,self.mask_padding.value())
             snapshot=masks.project_without_original(self._snapshot())
             snapshot['cuts']=list(snapshot.get('cuts',[]))
-            worker=CacheTimelineWorker(snapshot,self.read_src,weights,cfg,self.first_frame,self.fi+1,
+            a,b=self._render_span()
+            worker=CacheTimelineWorker(snapshot,self.read_src,weights,cfg,a,b+1,
                                        self.cache_timeline_revision,self)
             self.cache_timeline_worker=worker
             worker.finished.connect(self._cache_timeline_done)
@@ -2677,8 +2815,8 @@ class MaskReviewDialog(QDialog):
                 self.small_object_report=(report,worker.first,worker.stop)
                 self._small_object_details()
                 self.timeline.set_cache_spans(spans)
-                text=tr('AI cache → {frame}: green {reuse} · red {new} · yellow {unknown} · gray {plain}',
-                        frame=worker.stop-1,reuse=report['estimated_reusable_frames'],
+                text=tr('AI cache {a}–{b}: green {reuse} · red {new} · yellow {unknown} · gray {plain}',
+                        a=worker.first,b=worker.stop-1,reuse=report['estimated_reusable_frames'],
                         new=report['estimated_new_frames'],unknown=report['unknown_frames'],plain=report['passthrough_frames'])
                 self.cache_timeline_label.setText(text)
                 self.cache_timeline_label.setToolTip(text+'\n\n'+self.cache_timeline_help)
@@ -2880,7 +3018,8 @@ class MaskReviewDialog(QDialog):
         self._set_continuity_hint(region.get('object_name',name)+" · "+summary,tag+"\n"+text)
 
     def _busy(self):
-        return self.worker is not None or self.propagation_worker is not None or self.render_worker is not None or self.memory_busy
+        # A review render runs from its own mask snapshot and does not block editing.
+        return self.worker is not None or self.propagation_worker is not None or self.memory_busy
 
     def _snapshot(self):
         # Compressed automatic samples are immutable in this editor; share them
@@ -3241,7 +3380,6 @@ class MaskReviewDialog(QDialog):
         self.position.setToolTip(self.position.text()+"\n\n"+self.review_period_help)
         self.object_hide_end.setMinimum(frame)
         self._refresh()
-        self._queue_cache_timeline()
 
     def _refresh(self):
         self._detection_details()
@@ -3456,6 +3594,8 @@ class MaskReviewDialog(QDialog):
         elif key==Qt.Key.Key_K:
             self._show_task('keys')
             self._motion_key()
+        elif key in (Qt.Key.Key_I,Qt.Key.Key_O):
+            self._mark_here('a' if key==Qt.Key.Key_I else 'b')
         elif key in TOOL_KEYS:
             self.tool.setCurrentIndex(self.tool.findData(TOOL_KEYS[key]))
         elif key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
@@ -4016,7 +4156,7 @@ class MaskReviewDialog(QDialog):
             progress.deleteLater()
 
     def _open(self):
-        if self._busy():
+        if self._busy() or self.render_worker is not None:
             return
         path, _ = QFileDialog.getOpenFileName(self, tr("Open mask project"), str(self.src.parent), "Mask projects (*.json)")
         if not path:
@@ -4024,7 +4164,7 @@ class MaskReviewDialog(QDialog):
         self._open_project_path(path)
 
     def _open_project_path(self,path):
-        if self._busy(): return
+        if self._busy() or self.render_worker is not None: return
         self.canvas.finish_stroke()
         try:
             if self.dirty and QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
@@ -4167,7 +4307,7 @@ class MaskReviewDialog(QDialog):
             self._warm_exit(process,1)
 
     def _start_detection(self, frame_only=False, interval=False, *, preserve=None,full_source=False):
-        if self._busy():
+        if self._busy() or self.render_worker is not None:
             return
         self.timer.stop()
         self.canvas.finish_stroke()
@@ -4501,7 +4641,14 @@ class MaskReviewDialog(QDialog):
     def done(self, result):
         self.canvas.cancel_move()
         if self.render_worker is not None:
+            # Close once the render has stopped; ask about unsaved edits first.
+            if result != QDialog.DialogCode.Accepted and self.dirty:
+                if QMessageBox.question(self, tr("Review and edit masks"), tr("Discard unsaved mask edits?")) != QMessageBox.StandardButton.Yes:
+                    return
+                self.dirty=False
+            self.close_after_render=result
             self._stop_review_render()
+            self.status.setText(tr('Closing after the render stops…'))
             return
         if self.propagation_worker is not None:
             self._cancel_propagation()

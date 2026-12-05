@@ -2177,29 +2177,35 @@ def test_review_render_uses_a_snapshot_follows_and_stops_without_saving(dialog,m
     masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
     d._list(); d._refresh(); d.dirty=True
     d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
-    d.render_through.setValue(2)
+    d._set_marks(None,2)
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append((program,args)))
     d._render_review()
-    assert d.render_worker is not None and d.canvas.read_only and d.dirty
+    assert d.render_worker is not None and not d.canvas.read_only and d.dirty
     assert (d.project_path.read_bytes() if d.project_path.exists() else None)==before
     args=calls[0][1]
     snapshot=Path(args[args.index('--mask-project')+1])
     assert snapshot!=d.project_path and masks.load(snapshot)['regions']
     assert float(args[args.index('--duration')+1])==.5
     assert float(args[args.index('--start')+1])==0.
-    assert '--mask-project' in args and not d.object_group.isEnabled()
+    # Rendering does not block editing; only detection and project switches wait.
+    assert '--mask-project' in args and d.object_group.isEnabled() and not d.detect.isEnabled()
+    assert d.render_bar.isVisibleTo(d) and 'starting' in d.render_progress_label.text()
     image=np.full((64,96,3),120,np.uint8)
     writer=render_preview.PreviewWriter(d.src,d.project,fps=6.,step=1,run_id=d.render_run_id)
     for fi in range(3): writer.put(fi,image+fi)
     writer.finish()
     d._poll_render(); d._advance_render_preview()
+    assert d.fi==0  # Follow is off by default: the playhead stays where you edit.
+    assert '3/3' in d.render_progress_label.text() and d.render_progress.value()==3
+    d.render_follow.setChecked(True); d.preview_view.setCurrentIndex(d.preview_view.findData('rendered'))
+    d._advance_render_preview()
     assert d.fi==1
     np.testing.assert_array_equal(d.canvas.display_frame,image+1)
     d.render_follow.setChecked(False); d._advance_render_preview(); assert d.fi==1
     d._stop_review_render()
     assert d.render_stop_path.exists() and d.render_stopping
     d._render_finished(1)
-    assert d.render_worker is None and not d.canvas.read_only and d.object_group.isEnabled()
+    assert d.render_worker is None and d.detect.isEnabled()==d.can_detect and not d.render_bar.isVisibleTo(d)
     assert render_preview.read_frame(d.src,d._selected_preview(),1) is not None
     assert d.render_log_path.exists()
 
@@ -2235,7 +2241,7 @@ def test_resident_render_reuses_worker_and_has_cpu_and_full_ejection_controls(di
     assert d.restoration_worker is None and d.resident_state=='released'
 
 
-def test_repeated_review_button_captures_current_cursor_and_keeps_warning(dialog,monkeypatch):
+def test_repeated_review_button_renders_a_to_b_and_keeps_warning(dialog,monkeypatch):
     from kukkiri import render_preview
     d=dialog; calls=[]
     masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
@@ -2243,8 +2249,9 @@ def test_repeated_review_button_captures_current_cursor_and_keeps_warning(dialog
     d.keep_restoration_warm.setChecked(False); d.render_start.setEnabled(True)
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
     monkeypatch.setattr(editor.QProcess,'readAllStandardOutput',lambda self:b'')
+    d.render_follow.setChecked(True); d.preview_view.setCurrentIndex(d.preview_view.findData('rendered'))
     for target in (2,5):
-        d.timeline.setValue(target); d.render_start.click()
+        d.timeline.setValue(target); d._mark_here('b'); d.timeline.setValue(0); d.render_start.click()
         assert d.render_target==target and d.fi==0
         assert float(calls[-1][calls[-1].index('--duration')+1])==(target+1)/6
         writer=render_preview.PreviewWriter(d.src,d.project,fps=6.,step=1,run_id=d.render_run_id)
@@ -2271,7 +2278,7 @@ def test_cache_colors_live_on_seek_slider_and_edits_invalidate_them(dialog,monke
                           {'spec':{'frames':[2,3]},'status':'new'}])
     monkeypatch.setattr(cache_preflight,'analyze',analyze)
     d.render_options=['--model','kiyo-v4','--weights','generated-fake-weights']
-    d.timeline.setValue(3); d._launch_cache_timeline()
+    d._set_marks(None,3); d._launch_cache_timeline()
     assert d.cache_timeline_worker.wait(5000)
     QApplication.instance().processEvents()
     assert calls[-1]['start_s']==0. and calls[-1]['duration_s']==4/6
@@ -2280,6 +2287,8 @@ def test_cache_colors_live_on_seek_slider_and_edits_invalidate_them(dialog,monke
     image=d.timeline.grab().toImage()
     colors={image.pixelColor(x,y).name() for x in range(image.width()) for y in range(image.height())}
     assert '#41b883' in colors and '#ee6262' in colors
+    d.timeline.setValue(1)  # Moving the playhead keeps the estimate; only edits redo it.
+    assert d.timeline.cache_spans and not d.cache_timeline_timer.isActive()
     d._remember()
     assert not d.timeline.cache_spans
 
@@ -2810,3 +2819,61 @@ def test_object_track_menu_offers_rename_on_the_lane_name(dialog):
     QTest.mouseClick(tracks,Qt.MouseButton.RightButton,Qt.KeyboardModifier.NoModifier,QPoint(40,y))
     assert seen==[editor.tr("Rename object")] and tracks.selection=={}
     assert dialog._region()["object_name"]=="A"
+
+
+def test_a_b_marks_from_keys_ruler_and_boxes_lock_while_rendering(dialog,monkeypatch):
+    from PySide6.QtCore import QPoint
+    d=dialog
+    d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
+    assert d._render_span()==(0,5) and editor.tr('Render review period (frames {a}–{b})',a=0,b=5)==d.render_start.text()
+    d.timeline.setValue(4); d._mark_here('a')
+    d.timeline.setValue(2); d._mark_here('b')  # B before A clears A.
+    assert (d.mark_a,d.mark_b)==(None,2) and d.tracks.marks==(None,2)
+    d.timeline.setValue(1); d._mark_here('a')
+    assert d._render_span()==(1,2) and d.mark_a_box.value()==1 and d.mark_b_box.value()==2
+    assert editor.tr('Render A–B (frames {a}–{b})',a=1,b=2)==d.render_start.text()
+    d.mark_b_box.setValue(4); assert d._render_span()==(1,4) and d.tracks.marks==(1,4)
+    d.tracks.marks_changed.emit(3,4); assert d._render_span()==(3,4)  # Dragged on the ruler.
+    calls=[]
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append(args))
+    d.keep_restoration_warm.setChecked(False); d.render_start.setEnabled(True); d.render_start.click()
+    args=calls[-1]
+    assert float(args[args.index('--start')+1])==.5 and float(args[args.index('--duration')+1])==2/6
+    assert d.tracks.marks_locked and not d.mark_a_box.isEnabled()
+    d._mark_here('a'); d._set_marks(None,None)
+    assert d._render_span()==(3,4) and 'locked' in d.status.text()
+    # Edits and frame steps keep working during the render.
+    d._step_frame(1); assert d.fi==2
+    region=masks.add_region(d.project,d.fi,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],d.fi,5)
+    d._list(); d._select_id(region['id']); d._delete_run()
+    assert not any(r['id']==region['id'] for r in d.project['regions'])
+    d._render_finished(1)
+    assert not d.tracks.marks_locked and d.mark_clear.isEnabled()
+    d.mark_clear.click(); assert (d.mark_a,d.mark_b)==(None,None) and d.tracks.marks==(None,None)
+
+
+def test_ruler_draws_a_b_and_dims_outside(dialog):
+    d=dialog
+    d.tracks.resize(600,d.tracks.height()); d._set_marks(2,3)
+    image=d.tracks.grab().toImage()
+    from kukkiri.ui_theme import color
+    accent=color('accent').name()
+    assert any(image.pixelColor(x,4).name()==accent for x in range(image.width()))
+    d.tracks.set_marks(2,3,True)
+    image=d.tracks.grab().toImage()
+    assert any(image.pixelColor(x,4).name()==color('warning').name() for x in range(image.width()))
+
+
+def test_closing_during_a_render_stops_it_then_closes(dialog,monkeypatch):
+    d=dialog
+    d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
+    monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:None)
+    d.keep_restoration_warm.setChecked(False); d._render_review()
+    d.done(editor.QDialog.DialogCode.Rejected)
+    assert d.isVisible() and d.render_stopping and d.close_after_render is not None
+    closed=[]
+    monkeypatch.setattr(editor.QDialog,'done',lambda self,result:closed.append(result))
+    d._render_finished(130)
+    from PySide6.QtWidgets import QApplication
+    for _ in range(5): QApplication.instance().processEvents()
+    assert closed
