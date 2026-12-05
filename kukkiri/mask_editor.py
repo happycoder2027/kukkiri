@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import uuid
 
 import cv2
@@ -204,17 +205,26 @@ class MaskCanvas(QWidget):
         painter.drawImage(self.image_rect, QImage(source.data, iw, ih, source.strides[0], QImage.Format.Format_BGR888))
         if self.overlays or self.stroke is not None:
             layers=None
-            if self.layer_lookup is not None and self.overlays and self.stroke is None and self.move_drag is None:
+            if (self.layer_lookup is not None and self.overlays and self.stroke is None
+                    and self.move_drag is None and not self.preview_export):
                 layers=self.layer_lookup(self.fi,(h,w),self._overlay_shape((h,w)))
-            rgba, enabled, overlap, outlines = layers or self.coverage_layer((h, w))
+            if layers is None:
+                rgba, enabled, overlap, outlines = self.coverage_layer((h, w))
+                (ox, oy), (mh, mw) = (0, 0), rgba.shape[:2]
+            else:
+                rgba, (ox, oy), (mh, mw), overlap, outlines = layers
+                enabled = None
             if self.preview_export and self.stroke is None and self.move_drag is None:
                 coverage=self.export_coverage(enabled.shape)
                 orange=np.zeros((*coverage.shape,4),np.uint8)
                 orange[...,:3]=(255,174,45)
                 orange[...,3]=np.rint(coverage*(~enabled)*150).astype(np.uint8)
                 painter.drawImage(self.image_rect,QImage(orange.data,coverage.shape[1],coverage.shape[0],coverage.shape[1]*4,QImage.Format.Format_RGBA8888))
-            mh, mw = rgba.shape[:2]
-            painter.drawImage(self.image_rect, QImage(rgba.data, mw, mh, mw * 4, QImage.Format.Format_RGBA8888))
+            if rgba is not None:
+                ir, ch, cw = self.image_rect, rgba.shape[0], rgba.shape[1]
+                sx, sy = ir.width() / mw, ir.height() / mh
+                painter.drawImage(QRectF(ir.x() + ox * sx, ir.y() + oy * sy, cw * sx, ch * sy),
+                                  QImage(rgba.data, cw, ch, rgba.strides[0], QImage.Format.Format_RGBA8888))
             annotation_boxes=[]
             for region, d in outlines:
                 color = (QColor(*region.get("object_color",[80,170,255])) if region.get("object_track") and region["enabled"] else
@@ -358,6 +368,19 @@ class MaskCanvas(QWidget):
             if stroke is not None and stroke.get("object_color") is not None:
                 rgba[self._stroke_preview((mh,mw)) & enabled,:3]=stroke["object_color"]
         return rgba, enabled, overlap, outlines
+
+    @staticmethod
+    def cropped_layer(layers):
+        """``coverage_layer`` output kept small for the playback buffer: only the
+        part with coverage, with its offset and the full overlay size."""
+        rgba, _, overlap, outlines = layers
+        alpha = rgba[..., 3]
+        rows = np.flatnonzero(alpha.any(1))
+        if not rows.size:
+            return None, (0, 0), rgba.shape[:2], overlap, outlines
+        cols = np.flatnonzero(alpha.any(0))
+        y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+        return np.ascontiguousarray(rgba[y0:y1, x0:x1]), (int(x0), int(y0)), rgba.shape[:2], overlap, outlines
 
     def overlay_layers(self, hw, project=None, fi=None, shape=None):
         """One green coverage layer: overlapping masks never imply extra strength."""
@@ -980,7 +1003,19 @@ class MaskReviewDialog(QDialog):
         self.position.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.play = QPushButton(tr("Play / pause"))
         self.timer = QTimer(self)
-        self.timer.setInterval(max(1, round(1000 / self.project["fps"])))
+        # Coarse timers snap to the ~16 ms system tick on Windows (33 ms
+        # became ~47 ms: 30 fps video played at about 21 fps). Frames follow a
+        # wall clock instead, so speed and timing never drift.
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.play_speed, self.play_origin = 1., None
+        self.speed = QComboBox()
+        for speed in (.5, 1., 2., 4.):
+            self.speed.addItem(f"{speed:g}×", speed)
+        self.speed.setCurrentIndex(1)
+        self.speed.setToolTip(tr("Playback speed. Faster than the screen can show, frames are skipped to keep time; masks always match the frame shown."))
+        self.speed.setAccessibleName(tr("Playback speed"))
+        self.speed.currentIndexChanged.connect(self._speed_changed)
+        self._set_play_interval()
         self.timer.timeout.connect(self._next_frame)
         self.canvas.interaction.connect(self.timer.stop)
         self.play.clicked.connect(self._toggle_play)
@@ -1560,7 +1595,7 @@ class MaskReviewDialog(QDialog):
         nxt.setText(''); nxt.setIcon(icon('next')); nxt.setObjectName('ghost')
         self.play.setText(''); self.play.setIcon(icon('play')); self.play.setToolTip(tr("Play / pause")+" (Space)")
         self.play.setAccessibleName(tr("Play / pause"))
-        for widget in (prev, self.play, nxt, self.frame_box):
+        for widget in (prev, self.play, nxt, self.speed, self.frame_box):
             transport.addWidget(widget)
         transport.addStretch(1)
         set_role(self.position,'mono')
@@ -3175,6 +3210,8 @@ class MaskReviewDialog(QDialog):
             return
         self.fi, self.frame = frame, value
         self.frames.around(frame)
+        if self.timer.isActive() and not getattr(self, "_clock_seek", False):
+            self.play_origin = (time.perf_counter(), frame)  # Moved by hand while playing.
         self._follow_playback(frame)
         self._update_frame_states()
         if hasattr(self,'tracks'): self.tracks.set_frame(frame)
@@ -3214,30 +3251,70 @@ class MaskReviewDialog(QDialog):
         self.brush_size.setToolTip(self.brush_size_help+"\n\n"+brush_help)
         self._update_rendered_view()
 
+    def _set_play_interval(self):
+        # Tick at twice the shown frame rate (at most ~60 shown per second).
+        rate = min(self.project["fps"] * self.play_speed, 60.)
+        self.timer.setInterval(max(4, min(50, round(500 / rate))))
+
+    def _speed_changed(self):
+        self.play_speed = float(self.speed.currentData())
+        self._set_play_interval()
+        if self.timer.isActive():
+            self.play_origin = (time.perf_counter(), self.fi)
+            self._follow_playback(self.fi + 1)
+
     def _next_frame(self):
+        """Show the frame the playback clock has reached: the newest decoded one
+        up to it. Waiting for the decoder never blocks the window, and frames
+        are skipped only to keep time."""
         if self._busy():
             self.timer.stop()
             return
-        if self.fi >= self.timeline.maximum():
-            self.timer.stop()
-        else:
-            self.timeline.setValue(self.fi + 1)
+        last = self.timeline.maximum()
+        if self.play_origin is None:
+            self.play_origin = (time.perf_counter(), self.fi)
+        started, origin = self.play_origin
+        target = min(last, origin + int((time.perf_counter() - started) * self.project["fps"] * self.play_speed + 1e-6))
+        if target <= self.fi:
+            if self.fi >= last:
+                self._toggle_play()
+            return
+        frame = next((f for f in range(target, self.fi, -1) if self.frames.peek(f) is not None), None)
+        if frame is None:
+            if self.frames.thread is None:  # No background decoder: read it here.
+                frame = self.fi + 1
+            else:
+                return
+        self._clock_seek = True
+        try:
+            self.timeline.setValue(frame)
+        finally:
+            self._clock_seek = False
 
     def _toggle_play(self):
         if self.timer.isActive():
             self.timer.stop()
             self._stop_playback_buffer()
         else:
+            if self.fi >= self.timeline.maximum():
+                self.timeline.setValue(self.timeline.minimum())  # Play again from the start.
+            self.play_origin = (time.perf_counter(), self.fi)
             self.timer.start()
             self._follow_playback(self.fi + 1)  # Start preparing before the first tick.
 
     def _playback_key(self, hw, shape):
         return id(self.project), self.edit_revision, hw, shape
 
+    # Mask layers are prepared this far ahead while playing, within a memory
+    # cap (layers are stored cropped to their masks, usually small).
+    PREPARE_SECONDS, PREPARE_BYTES = 8, 384 * 2**20
+
     def _follow_playback(self, frame):
         """While playing, prepare mask layers for the frames ahead on a worker
         thread so painting keeps up with the frame rate; stop when paused."""
-        if not self.timer.isActive() or not self.canvas.overlays or self.frame is None:
+        playing=self.timer.isActive()
+        self.frames.set_playing(playing)
+        if not playing or not self.canvas.overlays or self.frame is None:
             self._stop_playback_buffer()
             return
         if self.playback_buffer is None:
@@ -3245,13 +3322,18 @@ class MaskReviewDialog(QDialog):
             canvas=self.canvas
             def layers(state,f):
                 with masks.reuse_unpacked():
-                    return canvas.coverage_layer(state[1],state[0],f,state[2])
-            self.playback_buffer=AheadBuffer(layers)
+                    return canvas.cropped_layer(canvas.coverage_layer(state[1],state[0],f,state[2]))
+            self.playback_buffer=AheadBuffer(layers,size=lambda v:v[0].nbytes if v[0] is not None else 0,
+                                             max_bytes=self.PREPARE_BYTES)
             canvas.layer_lookup=self._playback_layers
         hw=self.frame.shape[:2]
         shape=self.canvas._overlay_shape(hw)
+        # Above ~60 shown frames per second only every step-th frame is shown.
+        rate=self.project["fps"]*self.play_speed
+        step=max(1,round(rate/60))
         self.playback_buffer.follow(frame,self.stop_frame,self._playback_key(hw,shape),
-                                    lambda:(self._snapshot(),hw,shape))
+                                    lambda:(self._snapshot(),hw,shape),step=step,
+                                    depth=math.ceil(self.PREPARE_SECONDS*rate/step))
 
     def _playback_layers(self, fi, hw, shape):
         if self.playback_buffer is None or not self.timer.isActive():

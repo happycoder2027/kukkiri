@@ -2679,3 +2679,30 @@ def test_timeline_double_click_selects_the_run_and_menu_lists_actions(dialog):
     QTest.mouseClick(tracks, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint(round(tracks._x(1)), y))
     assert editor.tr("Delete selected frames and their connected runs (Shift+Delete)") in seen
     assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [4, 5]
+
+
+def test_playback_follows_a_wall_clock_at_the_chosen_speed(dialog, monkeypatch):
+    from PySide6.QtCore import Qt
+    assert dialog.timer.timerType() == Qt.TimerType.PreciseTimer
+    for f in range(dialog.first_frame, dialog.stop_frame): dialog.frames.get(f)
+    clock = [100.]
+    monkeypatch.setattr(editor.time, "perf_counter", lambda: clock[0])
+    dialog.speed.setCurrentIndex(dialog.speed.findData(2.))
+    dialog.timeline.setValue(0)
+    dialog._toggle_play()
+    try:
+        clock[0] += 1 / 6  # Two frames at 2x of a 6 fps video.
+        dialog._next_frame()
+        assert dialog.fi == 2
+        clock[0] += .01  # Not yet time for the next frame.
+        dialog._next_frame()
+        assert dialog.fi == 2
+        dialog.timeline.setValue(1)  # A seek by hand restarts the clock there.
+        clock[0] += 1 / 12
+        dialog._next_frame()
+        assert dialog.fi == 2
+        clock[0] += 10
+        dialog._next_frame(); dialog._next_frame()
+        assert dialog.fi == dialog.stop_frame - 1 and not dialog.timer.isActive()
+    finally:
+        if dialog.timer.isActive(): dialog._toggle_play()

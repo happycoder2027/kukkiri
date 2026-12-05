@@ -1451,6 +1451,8 @@ _STRINGS = {
     'Zoom / scroll the timeline': ('타임라인 확대·축소 / 스크롤', '缩放 / 滚动时间轴', '縮放 / 捲動時間軸'),
     'Zoomed · double-click ruler for all': ('확대됨 · 눈금자 더블클릭 시 전체', '已缩放 · 双击标尺看全部', '已縮放 · 雙擊尺規看全部'),
     'Click or drag to move the playhead. Double-click to show the whole timeline.': ('클릭하거나 드래그해 재생 헤드를 이동합니다. 더블클릭하면 전체 타임라인을 봅니다.', '单击或拖动以移动播放头。双击显示整个时间轴。', '單擊或拖曳以移動播放頭。雙擊顯示整個時間軸。'),
+    'Playback speed. Faster than the screen can show, frames are skipped to keep time; masks always match the frame shown.': ('재생 속도. 화면이 표시할 수 있는 것보다 빠르면 시간을 맞추기 위해 프레임을 건너뜁니다. 마스크는 항상 표시된 프레임과 일치합니다.', '播放速度。超出屏幕能显示的速度时会跳帧以保持时间；蒙版始终与显示的帧一致。', '播放速度。超出螢幕能顯示的速度時會跳格以保持時間；遮罩始終與顯示的影格一致。'),
+    'Playback speed': ('재생 속도', '播放速度', '播放速度'),
 }
 _COLUMN = {"ko": 0, "zh_CN": 1, "zh_TW": 2}
 _lang = "en"

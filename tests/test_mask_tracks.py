@@ -128,3 +128,21 @@ def test_track_view_zoom_keeps_the_frame_under_the_cursor_and_follows_the_playhe
     assert view.view0 <= 900 <= view.view1
     view.show_all()
     assert not view.zoomed()
+
+
+def test_track_view_redraws_lanes_only_when_they_change():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    view = mt.TrackView()
+    view.resize(400, 60)
+    view.set_lanes([{"key": "a", "region_ids": [], "name": "A", "color": (1, 2, 3), "enabled": True,
+                     "runs": [[0, 50]], "hidden": [], "keys": [], "flags": [("blip", f, f) for f in range(0, 99, 2)]}], 0, 100, 25)
+    view.show(); QApplication.processEvents()  # Pending resize events first.
+    view.grab()
+    cached = view._static
+    assert cached is not None
+    view.set_frame(40)
+    view.grab()
+    assert view._static is cached
+    view.set_selection({"a": [[3, 4]]})
+    assert view._static is None

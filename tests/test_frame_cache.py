@@ -67,3 +67,22 @@ def test_memory_is_bounded_and_recent_visits_survive(clip):
         assert len(cache.frames) <= 8 and {3, 20} <= set(cache.frames)
     finally:
         cache.close()
+
+
+def test_playing_fills_mostly_ahead_and_peek_never_decodes(clip):
+    budget = 32 * 24 * 3 * 16  # 16 frames.
+    cache = FrameCache(clip, budget=budget)
+    try:
+        assert cache.peek(5) is None and cache.misses == 0
+        cache.get(10)
+        cache.set_playing(True)
+        cache.around(10)
+        assert wait_for(lambda: cache.ahead(10) >= 12)
+        assert level(cache.peek(11)) == 11 and cache.misses == 1
+        lo, hi = cache._window(10)
+        assert hi - 10 > 10 - lo  # The buffer is ahead of the playhead.
+        cache.set_playing(False)
+        lo, hi = cache._window(10)
+        assert 10 - lo > hi - 10
+    finally:
+        cache.close()

@@ -45,19 +45,45 @@ class FrameCache:
         # so jumping back to a recent frame is instant.
         self.visited: OrderedDict[int, None] = OrderedDict()
         self.foreground = 0
+        self.playing = False
         self.thread = None
         if prefetch:
             self.thread = threading.Thread(target=self._prefetch, name="review-frame-prefetch", daemon=True)
             self.thread.start()
 
-    # Window sized to the memory budget: two thirds behind, one third ahead.
+    # Window sized to the memory budget: two thirds behind, one third ahead
+    # while stepping (backward steps are the expensive ones); while playing,
+    # most of it ahead, as a playback buffer.
     def capacity(self):
         return max(8, int(self.budget // self.frame_bytes)) if self.frame_bytes else 8
 
     def _window(self, center):
         n = self.capacity()
-        behind, ahead = (2 * n) // 3, n - (2 * n) // 3 - 1
-        return max(self.first, center - behind), min(self.stop - 1, center + ahead)
+        behind = n // 8 if self.playing else (2 * n) // 3
+        return max(self.first, center - behind), min(self.stop - 1, center + n - behind - 1)
+
+    def set_playing(self, playing):
+        """Keep the window mostly ahead of the playhead while playing."""
+        with self.wake:
+            if self.playing != playing:
+                self.playing = playing
+                self.wake.notify()
+
+    def peek(self, i):
+        """The cached frame ``i`` or None, without decoding."""
+        with self.lock:
+            frame = self.frames.get(i)
+            if frame is not None:
+                self.frames.move_to_end(i)
+            return frame
+
+    def ahead(self, i):
+        """How many consecutive frames after ``i`` are decoded."""
+        with self.lock:
+            n = 0
+            while i + n + 1 in self.frames:
+                n += 1
+            return n
 
     def _store(self, i, frame):
         frame.setflags(write=False)
@@ -70,7 +96,10 @@ class FrameCache:
                 lo, hi = self._window(self.center if self.center is not None else i)
                 # Evict frames outside the wanted window first, oldest use first,
                 # keeping recently visited ones.
-                for k in [k for k in self.frames if not lo <= k <= hi and k != i and k not in self.visited]:
+                # (While playing, frames already shown go first: the ones ahead
+                # are the buffer.)
+                for k in [k for k in self.frames if not lo <= k <= hi and k != i
+                          and (self.playing or k not in self.visited)]:
                     if len(self.frames) <= limit: break
                     del self.frames[k]
                 for k in [k for k in self.frames if k != i and k not in self.visited]:
@@ -128,11 +157,13 @@ class FrameCache:
         c = self.center
         lo, hi = self._window(c)
         have = self.frames.keys()
-        behind = next((f for f in range(c - 1, lo - 1, -1) if f not in have), None)
-        if behind is not None and c - behind <= max(1, (c - lo) // 2):
-            return lo, behind
+        if not self.playing:
+            behind = next((f for f in range(c - 1, lo - 1, -1) if f not in have), None)
+            if behind is not None and c - behind <= max(1, (c - lo) // 2):
+                return lo, behind
         ahead = next((f for f in range(c + 1, hi + 1) if f not in have), None)
-        if ahead is not None and ahead - c <= max(1, (hi - c) // 2):
+        # While playing keep the whole window ahead filled.
+        if ahead is not None and (self.playing or ahead - c <= max(1, (hi - c) // 2)):
             return ahead, hi
         return None
 

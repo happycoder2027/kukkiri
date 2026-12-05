@@ -299,7 +299,7 @@ class TrackView(QWidget):
             self.selection_changed.emit()
         self._clamp_view()
         self._height()
-        self.update()
+        self._invalidate()
 
     def set_frame(self, frame):
         if frame != self.frame:
@@ -308,14 +308,16 @@ class TrackView(QWidget):
             span = self.view1 - self.view0
             if frame > self.view1:
                 self.view0 = frame - .1 * span; self.view1 = self.view0 + span; self._clamp_view()
+                self._static = None
             elif frame < self.view0:
                 self.view1 = frame + .1 * span; self.view0 = self.view1 - span; self._clamp_view()
+                self._static = None
             self.update()
 
     def set_selected(self, key):
         if key != self.selected:
             self.selected = key
-            self.update()
+            self._invalidate()
 
     # selection
     def set_selection(self, selection, anchor=None):
@@ -323,7 +325,7 @@ class TrackView(QWidget):
         if anchor is not None:
             self.anchor = anchor
         self.selection_changed.emit()
-        self.update()
+        self._invalidate()
 
     def clear_selection(self):
         if self.selection:
@@ -347,13 +349,13 @@ class TrackView(QWidget):
 
     def show_all(self):
         self.view0, self.view1 = self._full()
-        self.update()
+        self._invalidate()
 
     def show_range(self, a, b):
         pad = max(2, (b - a) * .05)
         self.view0, self.view1 = a - pad, b + pad
         self._clamp_view()
-        self.update()
+        self._invalidate()
 
     def zoom_at(self, factor, x):
         anchor = self.view0 + (x - self.HEADER - self.INSET) / self._scale()
@@ -362,12 +364,12 @@ class TrackView(QWidget):
         self.view0 = anchor - fraction * span
         self.view1 = self.view0 + span
         self._clamp_view()
-        self.update()
+        self._invalidate()
 
     def pan(self, frames):
         self.view0 += frames; self.view1 += frames
         self._clamp_view()
-        self.update()
+        self._invalidate()
 
     def _height(self):
         rows = max(1, len(self.data))
@@ -406,10 +408,45 @@ class TrackView(QWidget):
                 return step
         return 3600
 
+    def _invalidate(self):
+        """Lanes changed: draw them again on the next paint."""
+        self._static = None
+        self.update()
+
+    def resizeEvent(self, event):
+        self._static = None
+        super().resizeEvent(event)
+
+    def changeEvent(self, event):
+        from PySide6.QtCore import QEvent
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange, QEvent.Type.FontChange,
+                            QEvent.Type.LanguageChange, QEvent.Type.EnabledChange):
+            self._static = None  # Theme, font or language changes.
+        super().changeEvent(event)
+
     def paintEvent(self, _event):
+        from PySide6.QtGui import QPixmap
         from kukkiri.ui_theme import color
 
+        # Lanes are drawn once into a pixmap; moving the playhead only redraws it.
+        ratio = self.devicePixelRatioF()
+        if getattr(self, "_static", None) is None or self._static.size() != self.size() * ratio:
+            self._static = QPixmap(self.size() * ratio)
+            self._static.setDevicePixelRatio(ratio)
+            self._static.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(self._static)
+            self._paint_lanes(painter)
+            painter.end()
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._static)
+        x = self._x(self.frame)
+        if self.HEADER <= x <= self.width():
+            p.setPen(QPen(color("text"), 2))
+            p.drawLine(QPointF(x, 2), QPointF(x, self.height()))
+
+    def _paint_lanes(self, p):
+        from kukkiri.ui_theme import color
+
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         small = QFont(self.font())
         small.setPointSizeF(max(7., small.pointSizeF() - 1.5))
@@ -464,20 +501,22 @@ class TrackView(QWidget):
             p.fillRect(track, color("surface"))
             fill = QColor(swatch)
             fill.setAlphaF(.85 if lane["enabled"] else .3)
-            for a, b in lane["runs"]:
-                if b < self.view0 - 1 or a > self.view1 + 1: continue
-                x0, x1 = self._x(a) - half, self._x(b) + half
+            for x0, x1 in self._spans(lane["runs"], half):
                 p.fillRect(QRectF(x0, top + 4, max(1.5, x1 - x0), self.LANE - 8), fill)
             hatch = QColor(swatch)
             hatch.setAlphaF(.45)
-            for a, b in lane["hidden"]:
-                x0, x1 = self._x(a) - half, self._x(b) + half
+            for x0, x1 in self._spans(lane["hidden"], half):
                 p.fillRect(QRectF(x0, top + 4, max(1.5, x1 - x0), self.LANE - 8), QBrush(hatch, Qt.BrushStyle.BDiagPattern))
             warn = color("danger")
+            shown = set()
             for kind, a, b in lane.get("flags", []):
                 # A small red marker above the span (visible even for one
                 # frame); gaps also get a dashed line where the mask is missing.
+                # Off-screen spans and repeats on the same pixel are skipped.
+                if b < self.view0 - 1 or a > self.view1 + 1: continue
                 x0, x1 = self._x(a) - half, self._x(b) + half
+                if (kind, round((x0 + x1) / 2)) in shown: continue
+                shown.add((kind, round((x0 + x1) / 2)))
                 if kind == "gap":
                     p.setPen(QPen(warn, 1.5, Qt.PenStyle.DashLine))
                     p.drawLine(QPointF(x0, top + self.LANE / 2), QPointF(x1, top + self.LANE / 2))
@@ -486,8 +525,12 @@ class TrackView(QWidget):
                 marker.moveTo(mid - 3.5, top); marker.lineTo(mid + 3.5, top); marker.lineTo(mid, top + 5); marker.closeSubpath()
                 p.fillPath(marker, warn)
             p.setPen(QPen(color("bg"), 1))
+            shown = set()
             for frame, kind in lane["keys"]:
+                if not self.view0 - 1 <= frame <= self.view1 + 1: continue
                 x, y, r = self._x(frame), top + self.LANE / 2, 4.5 if kind != "brush" else 3.
+                if (round(x), kind) in shown: continue
+                shown.add((round(x), kind))
                 path = QPainterPath()
                 path.moveTo(x, y - r); path.lineTo(x + r, y); path.lineTo(x, y + r); path.lineTo(x - r, y); path.closeSubpath()
                 p.fillPath(path, QColor("#FFFFFF") if kind == "motion" else QColor("#F2B865") if kind == "shape" else color("text2"))
@@ -502,11 +545,19 @@ class TrackView(QWidget):
                 p.setPen(QPen(mark, 1.2))
                 p.drawRect(band)
             p.restore()
-        # Playhead across ruler and lanes
-        x = self._x(self.frame)
-        if self.HEADER <= x <= self.width():
-            p.setPen(QPen(color("text"), 2))
-            p.drawLine(QPointF(x, 2), QPointF(x, self.height()))
+
+    def _spans(self, runs, half):
+        """Screen spans of the visible ``runs``, joined where they touch on screen."""
+        spans = []
+        scale, base = self._scale(), self.HEADER + self.INSET - self.view0 * self._scale()
+        for a, b in runs:
+            if b < self.view0 - 1 or a > self.view1 + 1: continue
+            x0, x1 = base + a * scale - half, base + b * scale + half
+            if spans and x0 <= spans[-1][1] + 1:
+                spans[-1][1] = max(spans[-1][1], x1)
+            else:
+                spans.append([x0, x1])
+        return spans
 
     def _key_near(self, lane, x):
         best = None
