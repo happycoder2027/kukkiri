@@ -1586,12 +1586,14 @@ class MaskReviewDialog(QDialog):
         self.tracks=mask_tracks.TrackView()
         self.tracks.seek.connect(self.timeline.setValue)
         self.tracks.select.connect(self._track_selected)
+        self.tracks.menu_requested.connect(self._track_menu)
         self.track_scroll=QScrollArea(); self.track_scroll.setWidgetResizable(True)
         self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.track_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.track_scroll.setWidget(self.tracks)
         self.track_maximum=mask_tracks.TrackView.RULER+5*(mask_tracks.TrackView.LANE+mask_tracks.TrackView.GAP)+4
-        self.track_scroll.setToolTip(tr('Object tracks: bars show where each object has a mask, hatching where it is hidden, diamonds its keys. Click a lane to select the object and jump there.'))
+        self.track_scroll.setToolTip(tr('Object tracks: bars show where each object has a mask, hatching where it is hidden, diamonds its keys. Click a lane to select the object and jump there.')
+                                     +'\n\n'+tr('Select frames: click, drag, Ctrl+click to add, Shift+click for a range, double-click for a whole run. Right-click for actions. Ctrl+wheel zooms, Shift+wheel scrolls, double-click the ruler to show everything.'))
         def indented(widget):
             # Line the slider and strips up with the lanes, which start after the name column.
             row=QHBoxLayout(); row.setContentsMargins(0,0,0,0); row.setSpacing(0)
@@ -2125,8 +2127,13 @@ class MaskReviewDialog(QDialog):
               ('R',tr('Draw rectangle')),('P',tr('Draw polygon')),('B',tr('Paint mask')),('E',tr('Erase mask')),('[ / ]',tr('Smaller / larger brush')),
               ('Ctrl+Wheel',tr('Brush diameter')),
               (tr('Editing'),None),('K',tr('Add or update a motion key')),('F',tr('Carry forward')),('Shift+F',tr('Carry back')),
-              ('Delete',tr('Delete the selected keyframe or region')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
-              ('Esc',tr('Cancel the current drag')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
+              ('Delete',tr("Delete the selected key, the selected timeline frames, or the selected object's masks in the run at the playhead")),
+              ('Shift+Delete',tr('Delete the runs connected to the selected timeline frames, or the whole selected object')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
+              ('Esc',tr('Cancel the current drag, or clear the timeline selection')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
+              (tr('Object tracks'),None),(tr('Click / drag'),tr('Select a frame / a range and move the playhead')),
+              (tr('Ctrl+click / Shift+click'),tr('Add or remove a frame / select a range from the last click')),
+              (tr('Double-click'),tr('Select the connected run; on the ruler, show the whole timeline')),
+              ('Ctrl+wheel / Shift+wheel',tr('Zoom / scroll the timeline')),
               (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
               ('Alt+'+tr('Right-drag'),tr('Erase temporarily')))
         dialog=QDialog(self); dialog.setWindowTitle(tr('Keyboard shortcuts'))
@@ -2440,7 +2447,9 @@ class MaskReviewDialog(QDialog):
         if self._region().get("object_track"):
             action=menu.addAction(tr("Rename object"))
             action.triggered.connect(self._rename_from_menu)
-        action=menu.addAction(tr("Delete object / region (Delete)"))
+        action=menu.addAction(tr("Delete masks in this run (Delete)"))
+        action.triggered.connect(self._delete_run)
+        action=menu.addAction(tr("Delete whole object / region (Shift+Delete)"))
         action.triggered.connect(self._confirm_delete_region)
         menu.exec(position)
         menu.deleteLater()
@@ -3308,15 +3317,21 @@ class MaskReviewDialog(QDialog):
         if key==Qt.Key.Key_Escape and self.canvas.move_drag is not None:
             self.canvas.cancel_move()
             return True
+        if key==Qt.Key.Key_Escape and self.tracks.selection and modifiers==Qt.KeyboardModifier.NoModifier:
+            self.tracks.clear_selection()
+            return True
         control = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         if control and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self._step_frame(-1 if key == Qt.Key.Key_Left else 1)
             return True
         if isinstance(watched, (QLineEdit, QAbstractSpinBox)):
             return False  # Keep text and numeric-field editing intact.
-        if key==Qt.Key.Key_Delete and modifiers==Qt.KeyboardModifier.NoModifier:
-            if watched is self.keys: self._delete_key()
-            else: self._delete_region()
+        if key==Qt.Key.Key_Delete and modifiers in (Qt.KeyboardModifier.NoModifier,Qt.KeyboardModifier.ShiftModifier):
+            wider=modifiers==Qt.KeyboardModifier.ShiftModifier
+            if watched is self.keys and not wider: self._delete_key()
+            elif self.tracks.selection: self._delete_track_selection(connected=wider)
+            elif wider: self._confirm_delete_region()
+            else: self._delete_run()
             return True
         if control and key in (Qt.Key.Key_Z, Qt.Key.Key_Y):
             if key == Qt.Key.Key_Y or modifiers & Qt.KeyboardModifier.ShiftModifier:
@@ -3716,6 +3731,109 @@ class MaskReviewDialog(QDialog):
             self.dirty = True
             self._list()
             self._refresh()
+
+    def _lane_parts(self,key):
+        lane=next((l for l in self.tracks.data if l["key"]==key),None)
+        return mask_tracks.lane_parts(self.project,key,lane["region_ids"] if lane else None)
+
+    def _delete_ranges(self,targets,label):
+        """Delete masks of ``targets`` [(name, parts, ranges)]; one undo step."""
+        targets=[(name,parts,ranges) for name,parts,ranges in targets
+                 if mask_tracks.connected_runs(parts,ranges,self.first_frame,self.stop_frame)]
+        if not targets:
+            self.status.setText(tr("No masks on the selected frames"))
+            return False
+        self.timer.stop()
+        self.canvas.cancel_move()
+        self.canvas.finish_stroke()
+        self._remember(label)
+        for _,parts,ranges in targets:
+            masks.remove_frames(self.project,[r["id"] for r in parts],ranges)
+        if self._region() is None: self.current_id=None
+        self.dirty=True
+        self._list()
+        self._refresh()
+        spans=", ".join(f"{a}–{b}" if a!=b else str(a) for _,_,ranges in targets for a,b in ranges[:3])
+        names=", ".join(dict.fromkeys(name for name,_,_ in targets))
+        self.status.setText(tr("Deleted masks of {names} on frames {frames}. Undo with Ctrl+Z.",names=names,frames=spans))
+        return True
+
+    def _delete_run(self):
+        """Delete the selected object's (or region's) masks on the run of
+        consecutive frames around the playhead; the rest of it stays."""
+        if self._busy(): return
+        region=self._region()
+        if region is None: return
+        parts=([r for r in self.project["regions"] if r.get("object_id")==region["object_id"]]
+               if region.get("object_track") else [region])
+        runs=mask_tracks.connected_runs(parts,[[self.fi,self.fi]],self.first_frame,self.stop_frame)
+        if not runs:
+            self.status.setText(tr("The selected object has no mask on this frame"))
+            return
+        name=region["object_name"] if region.get("object_track") else tr("region")
+        self._delete_ranges([(name,parts,runs)],'Delete run')
+
+    def _delete_track_selection(self,connected=False):
+        """Delete masks on the frames selected in the object tracks, or on the
+        whole runs those frames belong to."""
+        if self._busy() or not self.tracks.selection: return
+        targets=[]
+        for key,ranges in self.tracks.selection.items():
+            lane=next((l for l in self.tracks.data if l["key"]==key),None)
+            if lane is None: continue
+            parts=self._lane_parts(key)
+            if connected: ranges=mask_tracks.connected_runs(parts,ranges,self.first_frame,self.stop_frame)
+            targets.append((lane["name"],parts,[list(r) for r in ranges]))
+        if self._delete_ranges(targets,'Delete connected runs' if connected else 'Delete selected frames'):
+            self.tracks.clear_selection()
+
+    def _hide_track_selection(self):
+        from kukkiri.mask_objects import set_hidden
+        objects=[(key,ranges) for key,ranges in self.tracks.selection.items() if key!=mask_tracks.UNASSIGNED]
+        if self._busy() or not objects: return
+        self._remember('Hide selected frames')
+        for key,ranges in objects:
+            for a,b in ranges: set_hidden(self.project,key,a,b+1,True)
+        self.dirty=True
+        self._list(); self._refresh()
+
+    def _select_track_runs(self):
+        selection={}
+        for key,ranges in self.tracks.selection.items():
+            runs=mask_tracks.connected_runs(self._lane_parts(key),ranges,self.first_frame,self.stop_frame)
+            if runs: selection[key]=mask_tracks._merge(ranges+runs)
+        self.tracks.set_selection(selection)
+
+    def _zoom_to_track_selection(self):
+        ranges=[r for runs in self.tracks.selection.values() for r in runs]
+        if ranges: self.tracks.show_range(min(a for a,_ in ranges),max(b for _,b in ranges))
+
+    def _track_menu(self,position,key,frame):
+        if self._busy(): return
+        menu=QMenu(self)
+        count=self.tracks.selected_frames()
+        title=menu.addAction(tr("{count} frames selected",count=count) if count!=1 else tr("Frame {frame} selected",frame=frame))
+        title.setEnabled(False)
+        menu.addSeparator()
+        action=menu.addAction(tr("Delete masks on selected frames (Delete)"))
+        action.triggered.connect(lambda:self._delete_track_selection(False))
+        action=menu.addAction(tr("Delete selected frames and their connected runs (Shift+Delete)"))
+        action.triggered.connect(lambda:self._delete_track_selection(True))
+        if any(k!=mask_tracks.UNASSIGNED for k in self.tracks.selection):
+            action=menu.addAction(tr("Hide object on selected frames"))
+            action.triggered.connect(self._hide_track_selection)
+        menu.addSeparator()
+        action=menu.addAction(tr("Select connected runs"))
+        action.triggered.connect(self._select_track_runs)
+        action=menu.addAction(tr("Zoom to selection"))
+        action.triggered.connect(self._zoom_to_track_selection)
+        if self.tracks.zoomed():
+            action=menu.addAction(tr("Show whole timeline"))
+            action.triggered.connect(self.tracks.show_all)
+        action=menu.addAction(tr("Clear selection (Esc)"))
+        action.triggered.connect(self.tracks.clear_selection)
+        menu.exec(position)
+        menu.deleteLater()
 
     def _delete_region(self):
         if self._busy():

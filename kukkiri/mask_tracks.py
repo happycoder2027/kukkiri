@@ -12,6 +12,8 @@ worked out from the project's records, never by decoding masks:
 
 from __future__ import annotations
 
+import math
+
 from kukkiri.i18n import tr
 
 UNASSIGNED = "unassigned"
@@ -112,6 +114,21 @@ def _subtract(runs, cuts) -> list[list[int]]:
 
 def _clip(runs, first, stop):
     return [[max(a, first), min(b, stop - 1)] for a, b in runs if b >= first and a < stop]
+
+
+def lane_parts(project, key, region_ids=None) -> list[dict]:
+    """The regions behind a lane: an object's parts, or the given unassigned regions."""
+    if key == UNASSIGNED:
+        wanted = set(region_ids or ())
+        return [r for r in project["regions"] if not r.get("object_track") and (not wanted or r["id"] in wanted)]
+    return [r for r in project["regions"] if r.get("object_id") == key]
+
+
+def connected_runs(parts, ranges, first, stop) -> list[list[int]]:
+    """The runs of consecutive frames with a mask (any part, hidden or not)
+    that touch the inclusive frame ``ranges``: what "connected" means for deleting."""
+    runs = _merge([run for r in parts for run in presence_runs(r, first, stop)])
+    return [run for run in runs if any(a <= run[1] and b >= run[0] for a, b in ranges)]
 
 
 def key_frames(region, first, stop) -> list[tuple[int, str]]:
@@ -222,44 +239,135 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen  #
 from PySide6.QtWidgets import QSizePolicy, QWidget  # noqa: E402
 
 
+def _add_range(runs, a, b):
+    return _merge(runs + [[min(a, b), max(a, b)]])
+
+
+def _toggle_frame(runs, frame):
+    if any(a <= frame <= b for a, b in runs):
+        return _subtract(runs, [[frame, frame]])
+    return _add_range(runs, frame, frame)
+
+
 class TrackView(QWidget):
     """Lanes of object presence and keys under a time ruler, with a playhead.
 
-    Click a lane to select that object and move the playhead there; click a
-    key diamond to jump to it exactly.
+    Like a video editor's timeline: click a lane to select that object and a
+    frame (moving the playhead), drag to select a range, Ctrl+click to add or
+    remove frames, Shift+click to select a range from the last click, and
+    double-click to select the connected run. Right-click opens actions for the
+    selection. Ctrl+wheel zooms around the cursor, Shift+wheel scrolls, and
+    double-clicking the ruler shows the whole timeline. Click a key diamond to
+    jump to it exactly; click or drag the ruler to move only the playhead.
     """
 
     seek = Signal(int)
     select = Signal(str, int)  # lane key, frame
+    selection_changed = Signal()
+    menu_requested = Signal(object, str, int)  # global position, lane key, frame
 
     # INSET matches half the seek slider's handle, so a frame sits at the same
-    # x here as on the slider placed HEADER pixels in from the same left edge.
+    # x here as on the slider placed HEADER pixels in from the same left edge
+    # (when the whole timeline is shown).
     HEADER, RULER, LANE, GAP, INSET = 132, 18, 20, 3, 6
+    MIN_SPAN = 20  # Zooming stops when this many frames fill the lanes.
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.data: list[dict] = []
         self.first, self.stop, self.frame, self.fps = 0, 1, 0, 30.
+        self.view0, self.view1 = 0., 0.
         self.selected: str | None = None
+        self.selection: dict[str, list[list[int]]] = {}
+        self.anchor: tuple[str, int] | None = None
+        self._dragging = None
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._height()
 
     def set_lanes(self, data, first, stop, fps):
-        self.data, self.first, self.stop, self.fps = data, first, max(first + 1, stop), fps or 30.
+        stop = max(first + 1, stop)
+        if (first, stop) != (self.first, self.stop):
+            self.view0, self.view1 = float(first), float(stop - 1)
+            self.selection, self.anchor = {}, None
+        self.data, self.first, self.stop, self.fps = data, first, stop, fps or 30.
+        keys = {lane["key"] for lane in data}
+        if any(key not in keys for key in self.selection):
+            self.selection = {k: v for k, v in self.selection.items() if k in keys}
+            self.selection_changed.emit()
+        self._clamp_view()
         self._height()
         self.update()
 
     def set_frame(self, frame):
         if frame != self.frame:
             self.frame = frame
+            # Page the view along when the playhead leaves it.
+            span = self.view1 - self.view0
+            if frame > self.view1:
+                self.view0 = frame - .1 * span; self.view1 = self.view0 + span; self._clamp_view()
+            elif frame < self.view0:
+                self.view1 = frame + .1 * span; self.view0 = self.view1 - span; self._clamp_view()
             self.update()
 
     def set_selected(self, key):
         if key != self.selected:
             self.selected = key
             self.update()
+
+    # selection
+    def set_selection(self, selection, anchor=None):
+        self.selection = {k: v for k, v in selection.items() if v}
+        if anchor is not None:
+            self.anchor = anchor
+        self.selection_changed.emit()
+        self.update()
+
+    def clear_selection(self):
+        if self.selection:
+            self.set_selection({})
+
+    def selected_frames(self) -> int:
+        return sum(b - a + 1 for runs in self.selection.values() for a, b in runs)
+
+    # zoom and scrolling
+    def _full(self):
+        return float(self.first), float(max(self.first, self.stop - 1))
+
+    def _clamp_view(self):
+        lo, hi = self._full()
+        span = min(max(self.view1 - self.view0, min(self.MIN_SPAN, hi - lo)), hi - lo)
+        self.view0 = min(max(self.view0, lo), hi - span)
+        self.view1 = self.view0 + span
+
+    def zoomed(self):
+        return (self.view0, self.view1) != self._full()
+
+    def show_all(self):
+        self.view0, self.view1 = self._full()
+        self.update()
+
+    def show_range(self, a, b):
+        pad = max(2, (b - a) * .05)
+        self.view0, self.view1 = a - pad, b + pad
+        self._clamp_view()
+        self.update()
+
+    def zoom_at(self, factor, x):
+        anchor = self.view0 + (x - self.HEADER - self.INSET) / self._scale()
+        span = (self.view1 - self.view0) / factor
+        fraction = (anchor - self.view0) / max(1e-9, self.view1 - self.view0)
+        self.view0 = anchor - fraction * span
+        self.view1 = self.view0 + span
+        self._clamp_view()
+        self.update()
+
+    def pan(self, frames):
+        self.view0 += frames; self.view1 += frames
+        self._clamp_view()
+        self.update()
 
     def _height(self):
         rows = max(1, len(self.data))
@@ -270,13 +378,13 @@ class TrackView(QWidget):
 
     # geometry
     def _scale(self):
-        return max(1, self.width() - self.HEADER - 2 * self.INSET) / max(1, self.stop - 1 - self.first)
+        return max(1, self.width() - self.HEADER - 2 * self.INSET) / max(1e-9, self.view1 - self.view0 or 1)
 
     def _x(self, frame):
-        return self.HEADER + self.INSET + (frame - self.first) * self._scale()
+        return self.HEADER + self.INSET + (frame - self.view0) * self._scale()
 
     def _frame_at(self, x):
-        frame = self.first + round((x - self.HEADER - self.INSET) / self._scale())
+        frame = round(self.view0 + (x - self.HEADER - self.INSET) / self._scale())
         return max(self.first, min(self.stop - 1, frame))
 
     def _lane_at(self, y):
@@ -291,9 +399,9 @@ class TrackView(QWidget):
         return f"{int(seconds // 60)}:{seconds % 60:04.1f}" if seconds < 60 else f"{int(seconds // 60)}:{int(seconds % 60):02d}"
 
     def _step(self):
-        seconds = (self.stop - self.first) / self.fps
+        seconds = (self.view1 - self.view0 + 1) / self.fps
         width = max(1, self.width() - self.HEADER)
-        for step in (.1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600):
+        for step in (1 / self.fps, .1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600):
             if step * width / max(seconds, 1e-6) >= 70:
                 return step
         return 3600
@@ -307,21 +415,36 @@ class TrackView(QWidget):
         small.setPointSizeF(max(7., small.pointSizeF() - 1.5))
         p.setFont(small)
         muted, text, faint = color("muted"), color("text"), color("faint")
+        lanes_area = QRectF(self.HEADER, 0, self.width() - self.HEADER, self.height())
         # Ruler
         step = self._step()
+        p.save(); p.setClipRect(lanes_area)
         p.setPen(faint)
-        seconds = self.first / self.fps
-        tick = (int(seconds / step) + 1) * step if seconds % step else seconds
-        while tick * self.fps < self.stop:
+        tick = math.ceil(self.view0 / self.fps / step - 1e-9) * step
+        while tick * self.fps <= self.view1 + 1e-6:
             x = self._x(tick * self.fps)
             p.drawLine(QPointF(x, self.RULER - 4), QPointF(x, self.RULER))
-            p.drawText(QRectF(x + 3, 0, 80, self.RULER - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       self._clock(tick * self.fps))
+            label = self._clock(tick * self.fps) if step >= .1 else f"{round(tick * self.fps)}"
+            p.drawText(QRectF(x + 3, 0, 80, self.RULER - 2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
             tick += step
+        p.restore()
+        if self.zoomed():
+            # Where the visible part sits in the whole timeline.
+            lo, hi = self._full()
+            full = max(1., hi - lo)
+            bar = QRectF(self.HEADER, self.RULER - 2, self.width() - self.HEADER, 2)
+            p.fillRect(bar, color("surface"))
+            p.fillRect(QRectF(bar.x() + bar.width() * (self.view0 - lo) / full, bar.y(),
+                              max(3., bar.width() * (self.view1 - self.view0) / full), 2), muted)
+            p.setPen(muted)
+            p.drawText(QRectF(4, 0, self.HEADER - 8, self.RULER - 2), Qt.AlignmentFlag.AlignVCenter,
+                       tr("Zoomed · double-click ruler for all"))
         if not self.data:
             p.setPen(muted)
             p.drawText(QRectF(self.HEADER, self.RULER, self.width() - self.HEADER, self.LANE),
                        Qt.AlignmentFlag.AlignVCenter, tr("No masks yet. Detect mosaics or add a region."))
+        half = self._scale() / 2
+        mark = QColor("#ffdc57")
         for index, lane in enumerate(self.data):
             top = self._lane_top(index)
             selected = lane["key"] == self.selected
@@ -336,12 +459,13 @@ class TrackView(QWidget):
             name = p.fontMetrics().elidedText(lane["name"], Qt.TextElideMode.ElideRight, self.HEADER - 24)
             p.drawText(QRectF(18, top, self.HEADER - 20, self.LANE), Qt.AlignmentFlag.AlignVCenter, name)
             p.setFont(small)
+            p.save(); p.setClipRect(lanes_area)
             track = QRectF(self.HEADER, top + 2, self.width() - self.HEADER, self.LANE - 4)
             p.fillRect(track, color("surface"))
             fill = QColor(swatch)
             fill.setAlphaF(.85 if lane["enabled"] else .3)
-            half = self._scale() / 2
             for a, b in lane["runs"]:
+                if b < self.view0 - 1 or a > self.view1 + 1: continue
                 x0, x1 = self._x(a) - half, self._x(b) + half
                 p.fillRect(QRectF(x0, top + 4, max(1.5, x1 - x0), self.LANE - 8), fill)
             hatch = QColor(swatch)
@@ -368,10 +492,21 @@ class TrackView(QWidget):
                 path.moveTo(x, y - r); path.lineTo(x + r, y); path.lineTo(x, y + r); path.lineTo(x - r, y); path.closeSubpath()
                 p.fillPath(path, QColor("#FFFFFF") if kind == "motion" else QColor("#F2B865") if kind == "shape" else color("text2"))
                 p.drawPath(path)
+            # Selected frames: a light band with a yellow outline, like the
+            # selected mask outline on the canvas.
+            for a, b in self.selection.get(lane["key"], []):
+                if b < self.view0 - 1 or a > self.view1 + 1: continue
+                band = QRectF(self._x(a) - half, top + 1, max(2., self._x(b) - self._x(a) + 2 * half), self.LANE - 2)
+                shade = QColor(mark); shade.setAlphaF(.28)
+                p.fillRect(band, shade)
+                p.setPen(QPen(mark, 1.2))
+                p.drawRect(band)
+            p.restore()
         # Playhead across ruler and lanes
         x = self._x(self.frame)
-        p.setPen(QPen(color("text"), 2))
-        p.drawLine(QPointF(x, 2), QPointF(x, self.height()))
+        if self.HEADER <= x <= self.width():
+            p.setPen(QPen(color("text"), 2))
+            p.drawLine(QPointF(x, 2), QPointF(x, self.height()))
 
     def _key_near(self, lane, x):
         best = None
@@ -381,29 +516,85 @@ class TrackView(QWidget):
                 best = (distance, frame)
         return None if best is None else best[1]
 
+    def _target(self, pos):
+        """(lane index, frame) under ``pos``; a key diamond snaps the frame."""
+        index = self._lane_at(pos.y())
+        frame = self._frame_at(pos.x())
+        if index is not None:
+            key = self._key_near(self.data[index], pos.x())
+            frame = key if key is not None else frame
+        return index, frame
+
     def mousePressEvent(self, event):
+        pos = event.position()
+        index, frame = self._target(pos)
+        modifiers = event.modifiers()
+        ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        if event.button() == Qt.MouseButton.RightButton:
+            if index is not None and pos.x() >= self.HEADER:
+                key = self.data[index]["key"]
+                if not any(a <= frame <= b for a, b in self.selection.get(key, [])):
+                    self.set_selection({key: [[frame, frame]]}, (key, frame))
+                self.select.emit(key, frame)
+                self.menu_requested.emit(event.globalPosition().toPoint(), key, frame)
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        pos = event.position()
-        index = self._lane_at(pos.y())
-        frame = self._frame_at(pos.x()) if pos.x() >= self.HEADER else self.frame
-        if index is not None:
-            lane = self.data[index]
-            key = self._key_near(lane, pos.x()) if pos.x() >= self.HEADER else None
-            frame = key if key is not None else frame
-            self.select.emit(lane["key"], frame)
-        if pos.x() >= self.HEADER:
+        self._dragging = None
+        if pos.x() < self.HEADER:
+            if index is not None:
+                self.select.emit(self.data[index]["key"], self.frame)
+            return
+        if index is None:  # The ruler: move only the playhead.
             self.seek.emit(frame)
-        self._dragging = pos.x() >= self.HEADER
+            self._dragging = "scrub"
+            return
+        key = self.data[index]["key"]
+        if shift and self.anchor is not None:
+            start = self.anchor[1]
+            runs = self.selection.get(key, []) if ctrl else []
+            selection = dict(self.selection) if ctrl else {}
+            selection[key] = _add_range(runs, start, frame)
+            self.set_selection(selection)
+        elif ctrl:
+            selection = dict(self.selection)
+            selection[key] = _toggle_frame(selection.get(key, []), frame)
+            self.set_selection(selection, (key, frame))
+        else:
+            self.set_selection({key: [[frame, frame]]}, (key, frame))
+            self.select.emit(key, frame)
+            self.seek.emit(frame)
+            self._dragging = "select"
+
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position()
+        if event.button() != Qt.MouseButton.LeftButton or pos.x() < self.HEADER:
+            return
+        index, frame = self._target(pos)
+        if index is None:
+            self.show_all()
+            return
+        lane = self.data[index]
+        run = next(([a, b] for a, b in _merge(lane["runs"] + lane["hidden"]) if a <= frame <= b), None)
+        if run is not None:
+            selection = dict(self.selection) if event.modifiers() & Qt.KeyboardModifier.ControlModifier else {}
+            selection[lane["key"]] = _add_range(selection.get(lane["key"], []), *run)
+            self.set_selection(selection, (lane["key"], run[0]))
 
     def mouseMoveEvent(self, event):
         pos = event.position()
-        if getattr(self, "_dragging", False) and event.buttons() & Qt.MouseButton.LeftButton:
-            self.seek.emit(self._frame_at(pos.x()))
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
+            frame = self._frame_at(pos.x())
+            if self._dragging == "select" and self.anchor is not None:
+                key, start = self.anchor
+                self.set_selection({key: [[min(start, frame), max(start, frame)]]})
+            self.seek.emit(frame)
             return
         index = self._lane_at(pos.y())
         if index is None:
-            self.setToolTip("")
+            self.setToolTip(tr("Click or drag to move the playhead. Double-click to show the whole timeline.")
+                            if pos.x() >= self.HEADER else "")
             return
         lane = self.data[index]
         frame = self._frame_at(pos.x()) if pos.x() >= self.HEADER else None
@@ -424,7 +615,20 @@ class TrackView(QWidget):
         self.setToolTip(tip)
 
     def mouseReleaseEvent(self, _event):
-        self._dragging = False
+        self._dragging = None
+
+    def wheelEvent(self, event):
+        modifiers = event.modifiers()
+        delta = event.angleDelta()
+        if modifiers & Qt.KeyboardModifier.ControlModifier and delta.y():
+            self.zoom_at(1.25 ** (delta.y() / 120), event.position().x())
+            event.accept()
+        elif (modifiers & Qt.KeyboardModifier.ShiftModifier and delta.y()) or delta.x():
+            amount = delta.x() or delta.y()
+            self.pan(-amount / 120 * .15 * (self.view1 - self.view0))
+            event.accept()
+        else:
+            event.ignore()  # Plain wheel scrolls the lanes.
 
 
 _ICONS: dict = {}

@@ -1,7 +1,8 @@
 
 from __future__ import annotations
 
-import torch
+# torch is imported where it is used: the mask reviewer imports this module
+# (through ``detector.Detection``) and must not pay for loading torch.
 
 
 def trt_major(trt) -> int:
@@ -43,7 +44,9 @@ def configure_fp16(trt, config) -> None:
         config.set_flag(trt.BuilderFlag.FP16)
 
 
-def io_buffers(trt, engine, device) -> dict[str, torch.Tensor]:
+def io_buffers(trt, engine, device) -> dict[str, "torch.Tensor"]:
+    import torch
+
     out = {}
     for i in range(engine.num_io_tensors):
         n = engine.get_tensor_name(i)

@@ -76,3 +76,55 @@ def test_lanes_carry_flags():
     o = obj("o1", "o", 0, 60, samples={str(f): {} for f in list(range(0, 20)) + [25] + list(range(28, 61))})
     (lane,) = mt.lanes(project(o), 0, 100)
     assert lane["flags"] == [("blip", 25, 25), ("gap", 26, 27)]  # 10 fps: limit 3, so the 5-frame gap is fine
+
+
+def test_remove_frames_splits_regions_and_drops_empty_pieces():
+    from kukkiri import mask_review as masks
+    sample = {"box": [.1, .1, .5, .5], "mask": None}
+    region = {"id": "r", "enabled": True, "start": 0, "end": 9, "keyframes": [],
+              "samples": {str(f): dict(sample) for f in range(10)},
+              "brushes": {"7": {"add": None, "erase": None}}, "motion_keys": {}}
+    other = {"id": "o", "enabled": True, "start": 0, "end": 9, "keyframes": [], "samples": {"3": dict(sample)}}
+    project = {"regions": [region, other], "original_masks": {"regions": [dict(region)]}}
+    assert masks.remove_frames(project, ["r"], [[3, 4]]) == 1
+    first, second = [r for r in project["regions"] if r["id"].startswith("r")]
+    assert (first["id"], first["start"], first["end"], sorted(first["samples"], key=int)) == ("r", 0, 2, ["0", "1", "2"])
+    assert (second["start"], second["end"], list(second["brushes"])) == (5, 9, ["7"])
+    assert first["motion_keys"] is not second["motion_keys"]
+    assert project["regions"][-1] is other  # Other regions are untouched.
+    assert len(project["original_masks"]["regions"][0]["samples"]) == 10
+    masks.remove_frames(project, ["o"], [[0, 9]])
+    assert all(r["id"] != "o" for r in project["regions"])
+
+
+def test_connected_runs_follow_consecutive_masks_across_parts():
+    a = {"id": "a", "start": 0, "end": 4, "object_track": True, "object_id": "x", "samples": {str(f): {} for f in (0, 1, 2)}}
+    b = {"id": "b", "start": 3, "end": 9, "object_track": True, "object_id": "x", "samples": {str(f): {} for f in (3, 4, 7, 8)}}
+    loose = {"id": "c", "start": 0, "end": 9, "samples": {"5": {}}}
+    project = {"regions": [a, b, loose]}
+    parts = mt.lane_parts(project, "x")
+    assert parts == [a, b]
+    assert mt.connected_runs(parts, [[1, 1]], 0, 10) == [[0, 4]]
+    assert mt.connected_runs(parts, [[5, 7]], 0, 10) == [[7, 8]]
+    assert mt.connected_runs(parts, [[5, 6]], 0, 10) == []
+    assert mt.lane_parts(project, mt.UNASSIGNED, ["c"]) == [loose]
+
+
+def test_track_view_zoom_keeps_the_frame_under_the_cursor_and_follows_the_playhead():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    view = mt.TrackView()
+    view.resize(132 + 12 + 1000, 60)
+    view.set_lanes([], 0, 1001, 25)
+    x = view._x(400)
+    view.zoom_at(4, x)
+    assert view.zoomed() and abs(view.view1 - view.view0 - 250) < 1e-6
+    assert view._frame_at(x) == 400
+    view.zoom_at(1000, x)
+    assert view.view1 - view.view0 == view.MIN_SPAN
+    view.show_all()
+    view.show_range(100, 199)
+    view.set_frame(900)  # Pages the view so the playhead stays visible.
+    assert view.view0 <= 900 <= view.view1
+    view.show_all()
+    assert not view.zoomed()

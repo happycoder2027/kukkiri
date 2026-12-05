@@ -519,7 +519,7 @@ def test_rightclick_menu_deletes_selected_object_from_either_surface(dialog,surf
             assert isinstance(menu,editor.QMenu)
             texts=[a.text() for a in menu.actions()]
             assert editor.tr("Rename object") in texts
-            next(a for a in menu.actions() if a.text()==editor.tr("Delete object / region (Delete)")).trigger()
+            next(a for a in menu.actions() if a.text()==editor.tr("Delete whole object / region (Shift+Delete)")).trigger()
         except Exception as error: errors.append(error)
         finally:
             if menu is not None: menu.close()
@@ -2595,3 +2595,87 @@ def test_playback_buffer_layers_match_live_painting_and_follow_edits(dialog):
     finally:
         dialog._toggle_play()
     assert dialog.playback_buffer is None and dialog.canvas.layer_lookup is None
+
+
+def add_two_runs(dialog):
+    region, original = add_segmented_region(dialog)
+    del region["samples"]["3"]  # Runs 0–2 and 4–5.
+    dialog._list(); dialog._refresh()
+    return region
+
+
+def press(dialog, key, modifier=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    QTest.keyClick(dialog.canvas, key, modifier or Qt.KeyboardModifier.NoModifier)
+
+
+def test_delete_removes_only_the_connected_run_at_the_playhead_and_undoes(dialog):
+    from PySide6.QtCore import Qt
+    add_two_runs(dialog)
+    dialog.timeline.setValue(1)
+    press(dialog, Qt.Key.Key_Delete)
+    frames = sorted(int(f) for r in dialog.project["regions"] for f in r["samples"])
+    assert frames == [4, 5]
+    dialog._undo()
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0, 1, 2, 4, 5]
+    dialog.timeline.setValue(3)  # No mask here: nothing changes.
+    press(dialog, Qt.Key.Key_Delete)
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0, 1, 2, 4, 5]
+    dialog.timeline.setValue(4)
+    press(dialog, Qt.Key.Key_Delete, Qt.KeyboardModifier.ShiftModifier)  # The whole region.
+    assert dialog.project["regions"] == []
+
+
+def test_timeline_selection_clicks_and_delete_selected_frames(dialog):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    add_two_runs(dialog)
+    tracks = dialog.tracks
+    tracks.resize(tracks.HEADER + 600, tracks.height())
+    def click(frame, modifier=Qt.KeyboardModifier.NoModifier):
+        y = round(tracks._lane_top(0) + tracks.LANE / 2)
+        QTest.mouseClick(tracks, Qt.MouseButton.LeftButton, modifier, QPoint(round(tracks._x(frame)), y))
+    key = tracks.data[0]["key"]
+    click(1)
+    assert tracks.selection == {key: [[1, 1]]} and dialog.fi == 1
+    click(4, Qt.KeyboardModifier.ControlModifier)
+    assert tracks.selection == {key: [[1, 1], [4, 4]]} and dialog.fi == 1
+    click(4, Qt.KeyboardModifier.ControlModifier)
+    assert tracks.selection == {key: [[1, 1]]}
+    click(5, Qt.KeyboardModifier.ShiftModifier)  # From the last click (frame 4), like a file list.
+    assert tracks.selection == {key: [[4, 5]]}
+    click(1, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+    assert tracks.selection == {key: [[1, 5]]}
+    press(dialog, Qt.Key.Key_Escape)
+    assert tracks.selection == {}
+    click(1); click(2, Qt.KeyboardModifier.ShiftModifier)
+    press(dialog, Qt.Key.Key_Delete)
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0, 4, 5]
+    assert tracks.selection == {}
+    click(5)
+    press(dialog, Qt.Key.Key_Delete, Qt.KeyboardModifier.ShiftModifier)  # Its connected run 4–5.
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [0]
+
+
+def test_timeline_double_click_selects_the_run_and_menu_lists_actions(dialog):
+    from PySide6.QtCore import QPoint, Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    add_two_runs(dialog)
+    tracks = dialog.tracks
+    tracks.resize(tracks.HEADER + 600, tracks.height())
+    y = round(tracks._lane_top(0) + tracks.LANE / 2)
+    QTest.mouseDClick(tracks, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(tracks._x(1)), y))
+    key = tracks.data[0]["key"]
+    assert tracks.selection == {key: [[0, 2]]}
+    seen = []
+    def choose():
+        menu = QApplication.activePopupWidget()
+        seen.extend(a.text() for a in menu.actions())
+        next(a for a in menu.actions() if a.text() == editor.tr("Delete masks on selected frames (Delete)")).trigger()
+        menu.close()
+    QTimer.singleShot(0, choose)
+    QTest.mouseClick(tracks, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint(round(tracks._x(1)), y))
+    assert editor.tr("Delete selected frames and their connected runs (Shift+Delete)") in seen
+    assert sorted(int(f) for r in dialog.project["regions"] for f in r["samples"]) == [4, 5]

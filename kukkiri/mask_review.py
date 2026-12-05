@@ -153,6 +153,13 @@ def _mask_shape(value,checked=None):
     baseline. Edited/corrupt payloads are checked afresh on the next call.
     """
     if value is None: return None
+    if checked:
+        # Only checked payloads are stored, so a hit needs no further checks
+        # (bool dimensions would hash like ints, so they take the full path).
+        dims=value.get("shape") if isinstance(value,dict) else None
+        if isinstance(dims,list) and len(dims)==2 and type(dims[0]) is int and type(dims[1]) is int:
+            shape=checked.get((dims[0],dims[1],value.get("data")))
+            if shape is not None: return shape
     h,w=_mask_dimensions(value)
     key=(h,w,value["data"])
     if checked is not None and key in checked: return checked[key]
@@ -269,11 +276,58 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
         validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])),_checked_masks=checked)
 
 
+def _precheck_masks(project, checked):
+    """Decompress every distinct stored mask once, on several threads (zlib
+    releases the GIL), and record the good ones in ``checked``.
+
+    ``validate`` then finds them already checked. Anything malformed is left
+    out, so ``validate`` reports it exactly as before.
+    """
+    values = {}
+    try:
+        for regions in (project["regions"], project.get("original_masks", {}).get("regions", [])):
+            for r in regions:
+                for sample in r.get("samples", {}).values():
+                    for value in (sample.get("mask"), sample.get("erase_mask")):
+                        if value is not None:
+                            values[(*value["shape"], value["data"])] = value
+                for edit in r.get("brushes", {}).values():
+                    for value in (edit.get("add"), edit.get("erase")):
+                        if value is not None:
+                            values[(*value["shape"], value["data"])] = value
+    except Exception:
+        return  # Structural problems: validate explains them.
+    todo = [(key, value) for key, value in values.items() if key not in checked]
+    workers = min(8, os.cpu_count() or 1)
+    if len(todo) < 256 or workers < 2:
+        return
+
+    def check(part):
+        good = {}
+        for key, value in part:
+            try:
+                h, w, _ = _mask_payload(value)
+            except Exception:
+                continue
+            if key == (h, w, value["data"]):  # Same key validate builds.
+                good[key] = (h, w)
+        return good
+
+    from concurrent.futures import ThreadPoolExecutor
+    parts = [todo[i::workers * 4] for i in range(workers * 4)]
+    with ThreadPoolExecutor(workers, thread_name_prefix="mask-check") as pool:
+        for good in pool.map(check, parts):
+            checked.update(good)
+
+
 def load(path: Path, src: Path | None = None, *, _checked_masks=None) -> dict:
     """``_checked_masks`` lets a following merge skip re-checking these payloads."""
+    checked = {} if _checked_masks is None else _checked_masks
     with open(path, encoding="utf-8") as f:
         project = json.load(f)
-    validate(project, src, _checked_masks=_checked_masks)
+    if isinstance(project, dict) and isinstance(project.get("regions"), list):
+        _precheck_masks(project, checked)
+    validate(project, src, _checked_masks=checked)
     return project
 
 
@@ -974,6 +1028,49 @@ def replace_period(previous, replacement, first, stop, *, _checked_masks=None):
                               | set(c for c in replacement.get("cuts", []) if first <= c < stop)))
     validate(result, _checked_masks=_checked_masks)
     return result
+
+
+def remove_frames(project, region_ids, ranges):
+    """Delete the masks of ``region_ids`` on the inclusive frame ``ranges``.
+
+    A region loses its records there and is split around them; pieces left
+    without any mask are dropped. The first piece keeps the region's ID.
+    Returns the number of regions changed. The detector baseline
+    (``original_masks``) is untouched, so Reset still restores it.
+    """
+    from kukkiri.mask_tracks import presence_runs
+    cuts = sorted([int(a), int(b)] for a, b in ranges)
+    ids, regions, changed = set(region_ids), [], 0
+    for r in project["regions"]:
+        if r["id"] not in ids or not any(a <= r["end"] and b >= r["start"] for a, b in cuts):
+            regions.append(r)
+            continue
+        changed += 1
+        keep, start = [], r["start"]
+        for a, b in cuts:
+            if b < start:
+                continue
+            if a > start:
+                keep.append((start, min(a - 1, r["end"])))
+            start = max(start, b + 1)
+            if start > r["end"]:
+                break
+        if start <= r["end"]:
+            keep.append((start, r["end"]))
+        first = True
+        for a, b in keep:
+            piece = dict(r, id=r["id"] if first else r["id"] + "-" + uuid.uuid4().hex[:8], start=a, end=b,
+                         samples={f: v for f, v in r.get("samples", {}).items() if a <= int(f) <= b},
+                         frame_shapes={f: v for f, v in r.get("frame_shapes", {}).items() if a <= int(f) <= b},
+                         brushes={f: v for f, v in r.get("brushes", {}).items() if a <= int(f) <= b})
+            for key in ("keyframes", "motion_keys", "hidden_ranges", "history_breaks", "object_zoom_ranges"):
+                if key in r:
+                    piece[key] = copy.deepcopy(r[key])  # Pieces never share mutable records.
+            if presence_runs(piece, a, b + 1):
+                regions.append(piece)
+                first = False
+    project["regions"] = regions
+    return changed
 
 
 def apply_frame_detection(project, detected, frame):
