@@ -34,6 +34,7 @@ class Health:
     frames: int = 0                   # video packets read
     declared_frames: int = 0          # container frame count (0: none)
     expected_frames: int = 0          # OpenCV's count, which projects and the editor use
+    gpu_frames: int = 0               # NVDEC's count (detection and restoration readers)
     fps: float = 0.
     gaps: int = 0                     # timestamp jumps longer than 1.5 frames
     missing: int = 0                  # frame slots inside those jumps
@@ -107,6 +108,11 @@ def check(source) -> Health:
     health.expected_frames = _opencv_frames(source)
     if health.expected_frames and abs(health.expected_frames-health.frames) > 2 and not reasons:
         reasons.append(f'{health.expected_frames} frames expected, {health.frames} present')
+    # Undecodable frames can still be packets; the GPU decoder's own count then
+    # differs, and it numbers frames differently from the editor.
+    health.gpu_frames = _nvdec_frames(source)
+    if health.gpu_frames and health.expected_frames and health.gpu_frames != health.expected_frames and not reasons:
+        reasons.append(f'{health.expected_frames} frames expected, GPU decoder reports {health.gpu_frames}')
     if health.codec not in _CODECS or health.pix_fmt not in _PIX_FMTS:
         # Not damage: restoration converts these itself, and a copy would
         # lose quality (e.g. 10-bit). Detection then keeps the CPU decoder.
@@ -121,6 +127,23 @@ def _opencv_frames(source):
         return max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT))) if capture.isOpened() else 0
     finally:
         capture.release()
+
+
+def _nvdec_frames(source):
+    """NVDEC's frame count (0 without CUDA or when it cannot open the file)."""
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return 0
+        import PyNvVideoCodec as nvc
+        from PyNvVideoCodec.decoders.SimpleDecoder import SimpleDecoder
+        from kukkiri.video_io_gpu import _NVC_LOCK
+        with _NVC_LOCK:
+            decoder = SimpleDecoder(str(source), 0, 0, 0, True, 0, 0, 0, 4, nvc.OutputColorType.NATIVE)
+            try: return max(0, int(decoder.get_stream_metadata().num_frames))
+            finally: del decoder
+    except Exception:
+        return 0
 
 
 def _encoders():

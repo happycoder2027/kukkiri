@@ -102,6 +102,15 @@ def test_frame_count_disagreeing_with_the_projects_count_needs_a_copy(clean, mon
     assert health.needs_copy and health.summary() == f'{FRAMES+30} frames expected, {FRAMES} present'
 
 
+def test_gpu_decoder_count_disagreeing_with_the_project_needs_a_copy(clean, monkeypatch):
+    # Undecodable frames can remain packets; NVDEC's own count exposes them.
+    monkeypatch.setattr(working_source, '_nvdec_frames', lambda source: FRAMES-7)
+    health = working_source.check(clean)
+    assert health.needs_copy and health.summary() == f'{FRAMES} frames expected, GPU decoder reports {FRAMES-7}'
+    monkeypatch.setattr(working_source, '_nvdec_frames', lambda source: 0)  # no CUDA: no opinion
+    assert not working_source.check(clean).needs_copy
+
+
 def test_mp4_without_its_index_is_reported_unreadable(tmp_path):
     clip = tmp_path/'clip.mp4'
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=2",

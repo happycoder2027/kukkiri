@@ -4,17 +4,17 @@ LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW
 
 _STRINGS = {
     'Finalizing and saving detection results…': ('탐지 결과 정리 및 저장 중…', '正在整理并保存检测结果…', '正在整理並儲存偵測結果…'),
-    'Average detection speed {fps} fps · elapsed {elapsed} · restored {cached} frames': ('평균 탐지 속도 {fps} fps · 경과 {elapsed} · 복원 {cached}프레임', '平均检测速度 {fps} fps · 已用 {elapsed} · 恢复 {cached} 帧', '平均偵測速度 {fps} fps · 已用 {elapsed} · 恢復 {cached} 影格'),
+    'Average detection speed {fps} fps · elapsed {elapsed} · resumed {cached} saved frames': ('평균 탐지 속도 {fps} fps · 경과 {elapsed} · 저장된 {cached}프레임 재개', '平均检测速度 {fps} fps · 已用 {elapsed} · 续用已保存的 {cached} 帧', '平均偵測速度 {fps} fps · 已用 {elapsed} · 續用已儲存的 {cached} 影格'),
     'Resume saved detection progress': ('저장된 탐지 진행 상태 이어가기', '从已保存的检测进度继续', '從已儲存的偵測進度繼續'),
     'Completed batches are saved beside the source video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.': (
         '빈 결과를 포함한 완료 배치를 원본 동영상 옆에 저장합니다. 중단 후 저장된 결과로 추적을 복원하고 나머지만 탐지합니다. 해제하면 처음부터 다시 시작합니다.',
         '每个完成批次都会保存到源视频旁，包含没有检测到对象的帧。中断后先恢复已保存结果和跟踪状态，再检测剩余帧。取消勾选则清除本次对应的进度，从头检测。',
         '每個完成批次都會儲存到來源影片旁，包含沒有偵測到物件的影格。中斷後先恢復已儲存結果和追蹤狀態，再偵測剩餘影格。取消勾選則清除此工作對應的進度，從頭偵測。'),
     'Estimating…': ('계산 중…', '估算中…', '估算中…'),
-    'Detection {percent:.1f}% ({done}/{total}) · recent {fps} fps · elapsed {elapsed} · remaining {eta} · restored {cached} frames': (
-        '탐지 {percent:.1f}% ({done}/{total}) · 최근 {fps} fps · 경과 {elapsed} · 남은 시간 {eta} · 복원 {cached}프레임',
-        '检测 {percent:.1f}%（{done}/{total}）· 近 1 秒 {fps} fps · 已用 {elapsed} · 预计剩余 {eta} · 恢复 {cached} 帧',
-        '偵測 {percent:.1f}%（{done}/{total}）· 近 1 秒 {fps} fps · 已用 {elapsed} · 預計剩餘 {eta} · 恢復 {cached} 影格'),
+    'Detection {percent:.1f}% ({done}/{total}) · recent {fps} fps · elapsed {elapsed} · remaining {eta} · resumed {cached} saved frames': (
+        '탐지 {percent:.1f}% ({done}/{total}) · 최근 {fps} fps · 경과 {elapsed} · 남은 시간 {eta} · 저장된 {cached}프레임 재개',
+        '检测 {percent:.1f}%（{done}/{total}）· 近 1 秒 {fps} fps · 已用 {elapsed} · 预计剩余 {eta} · 续用已保存的 {cached} 帧',
+        '偵測 {percent:.1f}%（{done}/{total}）· 近 1 秒 {fps} fps · 已用 {elapsed} · 預計剩餘 {eta} · 續用已儲存的 {cached} 影格'),
     'Saved detection batches can be resumed. Keep resume enabled and run detection again.': (
         '저장된 탐지 배치를 이어갈 수 있습니다. 이어가기를 켜고 다시 탐지를 실행하세요.',
         '已保存的检测批次可以续扫。请保留“从已保存的检测进度继续”，再次运行检测。',
