@@ -260,6 +260,18 @@ def fingerprint(project):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def _deflated_payload_shapes(regions):
+    """Validation cache entries for masks this scan itself compressed."""
+    shapes = {}
+    for region in regions:
+        for sample in region.get("samples", {}).values():
+            mask = sample.get("mask")
+            if mask is not None:
+                h, w = mask["shape"]
+                shapes[(h, w, mask["data"])] = (h, w)
+    return shapes
+
+
 def copy_tree(value):
     """Deep copy of JSON-like project data, ~3x faster than copy.deepcopy."""
     return pickle.loads(pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
@@ -536,7 +548,6 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     from contextlib import nullcontext
     from kukkiri import device
     from kukkiri.remaster import _cut_flags
-    from kukkiri.tracker import GappedTracker, is_face_track
 
     project = inspect_source(src)
     if type(object_slots) is not int or not 0<=object_slots<=32: raise ValueError('Object slots must be between 0 and 32')
@@ -562,12 +573,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     else: cap = cv2.VideoCapture(str(src))
     if first:
         cap.set(cv2.CAP_PROP_POS_FRAMES, first)
-    if object_slots:
-        from kukkiri.mask_instances import SlotTracker
-        parallel_split=(object_slots==2 and project['detector']['backend']=='lada-v4-fast'
-                        and os.environ.get('KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT','1')!='0')
-        tracker=SlotTracker(object_slots,(project['height'],project['width']),max_gap=gap,parallel_split=parallel_split)
-    else: tracker=GappedTracker(max_gap=gap,min_length=1,separate_instances=separate_instances)
+    parallel_split=(object_slots==2 and project['detector']['backend']=='lada-v4-fast'
+                    and os.environ.get('KUKKIRI_DETECT_PARALLEL_SLOT_SPLIT','1')!='0')
     regions={}
     prev, fi = None, first
     # A fixed TensorRT engine executes its full batch even for a short input.
@@ -593,7 +600,6 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
     if nvdec_skipped: timings['nvdec_skip']=nvdec_skipped[0]
-    encoded = {}
     journal=None
     if checkpoint_dir is not None:
         from kukkiri.detection_checkpoint import Journal
@@ -605,87 +611,35 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             if preparer is not None: preparer.close()
             raise
     timings.update(checkpoint_s=0.,checkpoint_frames=0,replay_s=0.,result_wait_s=0.,checkpoint_wait_s=0.)
-    coordinator=None;pending=None;mask_encoder=None;pending_masks=[]
+    coordinator=None;pending=None
     # Payloads this scan encoded are valid by construction; final validation
     # still checks every structure but need not inflate them again.
     encoded_payloads={}
     checkpoint_writer=None;submitter=None
-    slot_pool=None
-    if object_slots and tracker.prepare_workers:
-        from concurrent.futures import ThreadPoolExecutor
-        from kukkiri.mask_instances import prepare_slot_batch
-        slot_pool=ThreadPoolExecutor(tracker.prepare_workers,thread_name_prefix='slot-components')
-        timings['slot_prepare_wait_s']=0.
     if preparer is not None:
         from concurrent.futures import ThreadPoolExecutor
         coordinator=ThreadPoolExecutor(1,thread_name_prefix='detection-results')
-        mask_encoder=ThreadPoolExecutor(2,thread_name_prefix='detection-mask-encode')
         if journal is not None:
             checkpoint_writer=ThreadPoolExecutor(1,thread_name_prefix='detection-checkpoints')
     timings['mask_encode_s']=0.
+    # Tracking and mask encoding: a child process for long pipelined scans
+    # (it no longer competes with decoding and GPU submission for the
+    # interpreter lock), otherwise the same code on the coordinator thread.
+    from kukkiri.scan_results import ResultsProcess,ScanResults,use_process
+    result_options=dict(width=project['width'],height=project['height'],first=first,object_slots=object_slots,gap=gap,
+                        separate_instances=separate_instances,parallel_split=parallel_split)
+    results=None
+    if coordinator is not None and use_process(stop-first):
+        try: results=ResultsProcess(**result_options)
+        except Exception as error:
+            logging.getLogger(__name__).warning('Tracking stays in this process: %s',type(error).__name__)
+    if results is None: results=ScanResults(**result_options,background=coordinator is not None)
+    timings['results_process']=isinstance(results,ResultsProcess)
     # TensorRT's default stream adds implicit synchronizations. Reuse one
     # non-default stream; detection returns CPU results before leaving it.
     inference_stream = device.cuda_stream() if getattr(detector, "trt", False) else nullcontext()
     gpu_preprocess = (getattr(detector, "trt", False) and device.pick() is device.Device.CUDA
                       and torch.cuda.is_available() and os.environ.get("KUKKIRI_DETECT_GPU_PREPROCESS", "1") != "0")
-
-    def collect(track):
-        r = regions.setdefault(track.track_id, {"id": f"auto-{track.track_id}", "label": "mosaic", "enabled": True,
-                                                "start": track.start, "end": track.end, "samples": {}, "keyframes": []})
-        r["label"] = "face" if is_face_track(track) else "mosaic"
-        r["enabled"] = r["label"] != "face"
-        r["end"] = track.end
-        if track.seen[-1] != r.get("last_seen", -1):
-            r["observations"] = r.get("observations", 0) + 1
-            r["last_seen"] = track.seen[-1]
-            r["latest_score"] = round(track.score - r.get("total_score", 0.), 4)
-            r["total_score"] = track.score
-        for f in track.boxes:
-            b = track.boxes[f]
-            mask = track.masks.get(f)
-            cache = encoded.setdefault(track.track_id, {})
-            cached = cache.get(f)
-            if cached is not None and cached[0] == b and cached[1] is mask:
-                continue  # Repack only new/repaired masks, not the whole lookback.
-            box = [max(0., min(1., b[0] / project["width"])), max(0., min(1., b[1] / project["height"])),
-                   max(0., min(1., b[2] / project["width"])), max(0., min(1., b[3] / project["height"]))]
-            if box[0] < box[2] and box[1] < box[3]:
-                previous = r["samples"].get(str(f), {})
-                sample={"box":box,"mask":None,"score":previous.get("score",r["latest_score"]),
-                        "interpolated":f not in track.seen}
-                if mask_encoder is not None:
-                    pending_masks.append((sample,mask_encoder.submit(encode_mask,mask)))
-                else: sample['mask']=pack_mask(mask)
-                r["samples"][str(f)] = sample
-                if object_slots and (track.track_id,f) in tracker.estimates:
-                    r['samples'][str(f)]['estimated_split']=True
-                cache[f] = (b, mask)
-
-    def accept(cuts,detections):
-        nonlocal fi
-        prepared=prepare_slot_batch(detections,slot_pool) if slot_pool is not None else None
-        for cut,dets in zip(cuts,detections):
-            if cut and fi:
-                project['cuts'].append(fi)
-                for track in tracker.finish():
-                    collect(track);encoded.pop(track.track_id,None)
-            if prepared is not None:
-                started=time.perf_counter()
-                components=next(prepared)
-                timings['slot_prepare_wait_s']+=time.perf_counter()-started
-                closed=tracker.push(fi,dets,prepared=components)
-            else:
-                closed=tracker.push(fi,[d for d in dets if d.label in (0,2)])
-            for track in closed+tracker.active: collect(track)
-            for track in closed: encoded.pop(track.track_id,None)
-            for track in tracker.active:
-                keep=min(track.seen[-3:])
-                track.boxes={f:b for f,b in track.boxes.items() if f>=keep}
-                track.masks={f:m for f,m in track.masks.items() if f>=keep}
-                track.raw_boxes={f:b for f,b in track.raw_boxes.items() if f>=keep}
-                track.seen=track.seen[-3:]
-                encoded[track.track_id]={f:value for f,value in encoded.get(track.track_id,{}).items() if f>=keep}
-            fi+=1
 
     def write_checkpoint(first,cuts,detections,histogram):
         saved=time.perf_counter()
@@ -694,7 +648,6 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
 
     def consume(first,cuts,detections,histogram):
         nonlocal ready
-        if first!=fi: raise ValueError('Detection result queue is out of order')
         saved=None
         if checkpoint_writer is not None:
             # Both workers read the same raw detections. Tracking owns the
@@ -702,33 +655,15 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             saved=checkpoint_writer.submit(write_checkpoint,first,cuts,detections,histogram)
         elif journal is not None:
             write_checkpoint(first,cuts,detections,histogram)
-        started=time.perf_counter()
-        accept(cuts,detections)
-        flush_masks()
-        timings['tracking_s']+=time.perf_counter()-started
+        tracked=results.consume(first,cuts,detections)
         if saved is not None:
             started=time.perf_counter()
             saved.result()
             timings['checkpoint_wait_s']+=time.perf_counter()-started
-        ready=fi
-        # Report only durable batches. Worker errors are rethrown on the main
-        # scan thread before successful completion can be emitted.
-        if progress: progress(fi-first_frame,stop-first_frame)
-
-    def encode_mask(mask):
-        started=time.perf_counter()
-        return pack_mask(mask),time.perf_counter()-started
-
-    def flush_masks():
-        # A batch is never published with placeholders. Only this coordinator
-        # writes the project; encoding workers receive immutable mask arrays.
-        for sample,future in pending_masks:
-            sample['mask'],elapsed=future.result()
-            timings['mask_encode_s']+=elapsed
-            if sample['mask'] is not None:
-                h,w=sample['mask']['shape']
-                encoded_payloads[(h,w,sample['mask']['data'])]=(h,w)
-        pending_masks.clear()
+        ready=tracked
+        # Report only durable, tracked batches. Worker errors are rethrown on
+        # the main scan thread before successful completion can be emitted.
+        if progress: progress(ready-first_frame,stop-first_frame)
 
     def consume_download(first,cuts,count,finish,histogram):
         started=time.perf_counter()
@@ -753,13 +688,12 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         if journal is not None:
             started=time.perf_counter()
             for a,b,cuts,detections,histogram in journal.replay():
-                accept(cuts,detections)
-                flush_masks()
-                ready=fi
+                ready=results.consume(a,cuts,detections)
                 prev=torch.tensor(histogram,dtype=torch.float32)
                 timings['checkpoint_frames']+=b-a
                 if on_resume: on_resume(b-a)
-                if progress: progress(fi-first,stop-first)
+                if progress: progress(ready-first,stop-first)
+            ready=fi=results.drain()
             timings['replay_s']=time.perf_counter()-started
         if fi<stop:
             if coordinator is not None and hasattr(detector,'scan_submitter'):
@@ -832,12 +766,18 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                         decode_wait_s=reader.wait_s,backend=project['detector']['backend'],decoder=decoder,
                         object_slots=object_slots,threshold=threshold,
                         **(cap.timing() if decoder=='ffmpeg' else {}),
-                        **(tracker.timing if object_slots else {}))))
+                        **results.stage_timing())))
                     next_snapshot_s=elapsed_scan+10.
         if pending is not None: wait_for_results(pending);pending=None
-        for track in tracker.finish():
-            collect(track)
-        flush_masks()
+        tracked=results.drain()  # a child process may still be tracking the last batches
+        if tracked!=ready:
+            ready=tracked
+            if progress: progress(ready-first_frame,stop-first_frame)
+        summary=results.finish()
+        fi=summary['fi'];regions=summary['regions']
+        project['cuts'].extend(summary['cuts'])
+        encoded_payloads.update(summary['encoded_payloads'])
+        timings.update(results.stage_timing())
         if journal is not None and fi==stop: journal.finish()
     finally:
         try:
@@ -847,19 +787,13 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
             try: reader.close()
             finally:
                 try:
-                    if mask_encoder is not None: mask_encoder.shutdown(wait=True,cancel_futures=True)
+                    results.close()
                 finally:
                     try:
                         if checkpoint_writer is not None: checkpoint_writer.shutdown(wait=True,cancel_futures=False)
                         if preparer is not None: preparer.close()
                     finally:
-                        try:
-                            try:
-                                if slot_pool is not None: slot_pool.shutdown(wait=True,cancel_futures=True)
-                            finally:
-                                if object_slots: tracker.close()
-                        finally:
-                            if journal is not None: journal.close()
+                        if journal is not None: journal.close()
     timings['decode_s']=reader.decode_s
     if decoder=='ffmpeg': timings.update(cap.timing())
     timings['decode_wait_s']=reader.wait_s
@@ -868,7 +802,6 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     timings['background_results']=coordinator is not None
     if submitter is not None and getattr(submitter,'graph_capture_s',0.):
         timings.update(graph_capture_s=submitter.graph_capture_s,graph_replays=submitter.graph_replays)
-    if object_slots: timings.update(tracker.timing)
     timings['frames']=fi-first
     finalize_started=time.perf_counter()
     if fi==first:
@@ -884,8 +817,8 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
         for index in range(object_slots):
             regions.setdefault(index,{'id':f'auto-{index}','label':'mosaic','enabled':True,'samples':{},'keyframes':[]})
             regions[index]['start'],regions[index]['end']=first,stop-1
-        project['detector']['dropped_proposals']=tracker.dropped
-        project['detector']['estimated_split_frames']=len({fi for _,fi in tracker.estimates})
+        project['detector']['dropped_proposals']=summary['dropped']
+        project['detector']['estimated_split_frames']=summary['estimated_frames']
     project["regions"] = [regions[key] for key in sorted(regions)]
     if separate_instances or object_slots:
         from kukkiri.mask_objects import create
