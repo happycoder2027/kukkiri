@@ -13,18 +13,22 @@ import uuid
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, QProcess, QProcessEnvironment, QEvent, QThread, QItemSelectionModel
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal, QProcess, QProcessEnvironment, QEvent, QThread, QItemSelectionModel
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget, QApplication,
                                QAbstractSpinBox, QLineEdit, QAbstractItemView, QProgressDialog, QScrollArea,
-                               QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog,
-                                QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget)
+                               QGroupBox, QFormLayout, QDoubleSpinBox, QMenu, QInputDialog, QFrame,
+                                QSplitter, QSizePolicy, QToolButton, QToolTip, QTabWidget, QButtonGroup,
+                                QGridLayout)
 
 from kukkiri import mask_review as masks
+from kukkiri import project as kproject
+from kukkiri import mask_tracks
 from kukkiri.i18n import tr
 from kukkiri.project_io import run_project_io
+from kukkiri.ui_theme import color as theme_color
 
 
 def _duration_text(seconds):
@@ -185,7 +189,7 @@ class MaskCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#181818"))
+        painter.fillRect(self.rect(), theme_color("viewer"))
         if self.frame is None:
             return
         rgb = np.ascontiguousarray((self.display_frame if self.display_frame is not None else self.frame)[..., ::-1])
@@ -849,12 +853,21 @@ class PropagationWorker(QThread):
             self.error = str(e)
 
 
+TOOL_KEYS={Qt.Key.Key_V:"edit",Qt.Key.Key_T:"transform",Qt.Key.Key_R:"rectangle",
+           Qt.Key.Key_P:"polygon",Qt.Key.Key_B:"paint",Qt.Key.Key_E:"erase"}
+TOOL_LETTERS={"edit":"V","transform":"T","rectangle":"R","polygon":"P","paint":"B","erase":"E"}
+
+
 class MaskReviewDialog(QDialog):
     def __init__(self, parent, src, *, project_path=None, weights=None, model="kiyo-v4", sensitivity="normal", gap=6,
                  gpu=0, can_detect=True, start_s=0., duration_s=None, threshold=None, temporal_smoothing=None,
                  detector_backend=None,detector_weights=None,mask_padding=0,processing_max_pixels=None,
-                 render_options=None,read_src=None):
+                 render_options=None,read_src=None,video_settings=False):
         super().__init__(parent)
+        # video_settings: True (or a dict) when this video keeps its own
+        # detection choices in a project; the editor then never writes them
+        # to the shared defaults and the caller reads chosen_settings().
+        self.own_settings=video_settings is not False
         from kukkiri.ui_controls import install_wheel_guard
         install_wheel_guard(QApplication.instance())
         self.setWindowTitle(tr("Review and edit masks"))
@@ -864,7 +877,7 @@ class MaskReviewDialog(QDialog):
         # Frames are read from ``read_src`` (a repaired working copy of a
         # damaged video, else the video itself); names stay on the original.
         self.read_src = Path(read_src) if read_src else self.src
-        self.project_path = Path(project_path) if project_path else self.src.with_suffix(".kukkiri-masks.json")
+        self.project_path = Path(project_path) if project_path else kproject.default_mask_path(self.src)
         # A failed load must never turn into an empty project that Save can
         # overwrite. Report the failure to the caller and keep the file intact.
         def load_project():
@@ -951,8 +964,10 @@ class MaskReviewDialog(QDialog):
         self.preview_view.currentIndexChanged.connect(self._update_rendered_view)
         self.preview_view.setToolTip(tr('Switch source / final rendered pixels. Masks remain editable in source coordinates. Older render snapshots are labelled; AI clip cache entries alone are not final previews.'))
         self.tool = QComboBox()
-        for text, value in (("Select / edit vertices (S)", "edit"), ("Move mask (M)", "move"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
-                            ("Draw polygon (right-click to finish)", "polygon"), ("Paint mask (B)", "paint"),
+        # Keys follow image-editor conventions (Photoshop, Figma) so they carry over:
+        # V select/move, T transform, R rectangle, P pen/polygon, B brush, E eraser.
+        for text, value in (("Select and move (V)", "edit"), ("Move / resize mask (T)", "transform"), ("Draw rectangle (R)", "rectangle"),
+                            ("Draw polygon (P) · right-click to finish", "polygon"), ("Paint mask (B)", "paint"),
                             ("Erase mask (E)", "erase")):
             self.tool.addItem(tr(text), value)
         self.tool.currentIndexChanged.connect(self._tool_changed)
@@ -970,7 +985,7 @@ class MaskReviewDialog(QDialog):
         self.canvas.brush_size_requested.connect(self.brush_size.setValue)
         self.brush_size.setToolTip(tr("Brush diameter in source pixels. Right-click opens the object menu; Alt+right-click temporarily erases. With animation, painting adds a motion key."))
         self.brush_size.setToolTip(self.brush_size.toolTip() + "\n" + tr("If the selected region does not cover the brush, erasing selects a mask on the current frame. Eraser drags can start outside a mask."))
-        _help_on(tr("C/V: decrease/increase brush diameter by 5 px."),self.brush_size)
+        _help_on(tr("[ / ]: decrease/increase brush diameter by 5 px."),self.brush_size)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.brush_size,self.tool)
         self.tool_help,self.brush_size_help=self.tool.toolTip(),self.brush_size.toolTip()
         add = QPushButton(tr("Add region"))
@@ -1074,7 +1089,7 @@ class MaskReviewDialog(QDialog):
         self.motion_add=QPushButton(tr("Add / update motion key (K)"))
         self.motion_add.clicked.connect(lambda:self._motion_key())
         self.motion_clear=QPushButton(tr("Remove animation; restore original masks"))
-        self.motion_clear.clicked.connect(self._clear_motion)
+        self.motion_clear.clicked.connect(lambda: self._confirm(tr("Remove this animation and restore the original masks? Undo is available.")) and self._clear_motion())
         self.motion_info=QLabel()
         self.motion_info.setWordWrap(True)
         self.motion_key_choices=QComboBox()
@@ -1094,7 +1109,7 @@ class MaskReviewDialog(QDialog):
         motion_navigation.addWidget(self.motion_previous)
         motion_navigation.addWidget(self.motion_key_choices,1)
         motion_navigation.addWidget(self.motion_next)
-        _help_on(tr("K sets a position/size key. Jump to another frame and press K, then M to move or T to resize using corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."),
+        _help_on(tr("K sets a position/size key. Jump to another frame and press K, then drag inside the mask with V to move it or use T to resize with corner handles. Frames between keys interpolate. Editing an intermediate frame adds a key; Undo is available."),
                  self.motion_group,self.motion_add,self.motion_info)
         for widget in (self.motion_start,self.motion_add,self.motion_clear,self.motion_info): motion_form.addWidget(widget)
         motion_form.addLayout(motion_navigation)
@@ -1207,11 +1222,11 @@ class MaskReviewDialog(QDialog):
         _help_on(tr("Define each object's estimated extent separately, even when masks overlap. Front priority clips covered pixels; mark fully hidden intervals. Object bounds keep restoration crops stable when detector blobs merge or split. Link reappearing fragments to the same object. Appearance reuse requires temporal smoothing and may need correction after pose changes."),
                  self.object_group,self.object_combo,self.object_new,self.object_edit,self.object_gap,self.object_hide,self.object_show,self.object_front)
         remove_key.clicked.connect(self._delete_key)
-        delete.clicked.connect(self._delete_region)
+        delete.clicked.connect(self._confirm_delete_region)
         self.can_detect=can_detect
         self.detect = QPushButton()
         self.detect.setEnabled(can_detect)
-        self.detect.clicked.connect(self._detect)
+        self.detect.clicked.connect(lambda: (self.detect_action.currentData()=="missing" or self._confirm(tr("Run the detector again and replace mask edits in this scope? Other frames are kept and Undo is available."))) and self._detect())
         self.detect_group=QGroupBox(tr('Detection task'))
         detect_form=QFormLayout(self.detect_group)
         detect_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -1272,7 +1287,8 @@ class MaskReviewDialog(QDialog):
         confidence_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         from kukkiri.detector_controls import DetectorControls
         initial_backend=detector_backend if detector_backend is not None else self.project.get("detector",{}).get("backend","rfdetr")
-        self.detector_controls=DetectorControls(self,settings=getattr(parent,"settings",None),backend=initial_backend,weights=detector_weights)
+        self.detector_controls=DetectorControls(self,settings=None if self.own_settings else getattr(parent,"settings",None),
+                                                backend=initial_backend,weights=detector_weights)
         confidence_form.addRow(tr("Mosaic detector"),self.detector_controls)
         self.custom_confidence = QCheckBox(tr("Custom confidence"))
         self.custom_confidence.setChecked(threshold is not None)
@@ -1292,6 +1308,11 @@ class MaskReviewDialog(QDialog):
         self.custom_confidence.toggled.connect(lambda on: self.scan_sensitivity.setEnabled(not on))
         confidence_form.addRow(tr("Detection sensitivity"), self.scan_sensitivity)
         confidence_form.addRow(self.custom_confidence, self.confidence)
+        self.gap_box=QSpinBox(); self.gap_box.setRange(0,120); self.gap_box.setValue(int(self.gap))
+        self.gap_box.setSuffix(tr(' frames'))
+        self.gap_box.valueChanged.connect(lambda value:setattr(self,'gap',value))
+        _help_on(tr('Fill missed frames between matching detections. Larger values can connect unrelated areas. Scene cuts are never bridged. Default: 6 frames.'),self.gap_box)
+        confidence_form.addRow(tr('Bridge gaps up to'),self.gap_box)
         confidence_form.addRow(self.detect_separate)
         confidence_form.addRow(tr('Persistent object slots in this range'),self.detect_slots)
         confidence_form.addRow(tr('Detection batch limit'),self.detect_batch)
@@ -1299,7 +1320,7 @@ class MaskReviewDialog(QDialog):
         self.detect_resume=QCheckBox(tr('Resume saved detection progress'))
         self.detect_resume.setChecked(True)
         confidence_form.addRow(self.detect_resume)
-        self.detect_resume.setToolTip(tr('Completed batches are saved beside the source video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
+        self.detect_resume.setToolTip(tr('Completed batches are saved in the cache folder of this video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.'))
         self.detect_action.currentIndexChanged.connect(self._detection_details)
         self.detect_scope.currentIndexChanged.connect(self._detection_details)
         self.detect_start.textChanged.connect(self._detection_details)
@@ -1334,7 +1355,7 @@ class MaskReviewDialog(QDialog):
                  self.reset_group,self.reset_start,self.reset_end)
         self.reset_masks = QPushButton(tr('Restore this period — no detector run'))
         self.reset_masks.setToolTip(tr("Restore original detections for this period. Older projects without stored originals restore the masks as opened. Undo is available."))
-        self.reset_masks.clicked.connect(self._reset_masks)
+        self.reset_masks.clicked.connect(lambda: self._confirm(tr("Replace the masks in this period with the saved original detections? Undo is available.")) and self._reset_masks())
         reset_form.addRow(self.reset_masks)
         self.can_detect = can_detect
         self.cancel_scan = QPushButton(tr("Cancel detection"))
@@ -1376,6 +1397,10 @@ class MaskReviewDialog(QDialog):
         for widget in (self.keep_restoration_warm,self.model_to_cpu,self.models_release,self.model_state_label): memory_form.addRow(widget)
         _help_on(tr('Retain restoration weights between preview renders in this editor. Eject moves weights to RAM and frees GPU graphs/engines; the next render uploads/rebuilds them. Release drops both weights and the CUDA context. Switching detection/restoration releases the other worker. Staged LTX keeps its safe phase-based GPU/RAM policy.'),
                  self.model_memory,self.keep_restoration_warm,self.model_to_cpu,self.models_release,self.model_state_label)
+        self.history_list=QListWidget()
+        self.history_list.setMinimumHeight(220)
+        self.history_list.currentRowChanged.connect(lambda row:self._history_go(row) if row>=0 else None)
+        self._refresh_history()
         open_project = QPushButton(tr("Open mask project"))
         open_project.clicked.connect(self._open)
         self.status = QLabel()
@@ -1387,45 +1412,135 @@ class MaskReviewDialog(QDialog):
                               "Only checked regions are restored, with a soft edge. Brush edits one region on this frame. "
                               "Polygon keyframes move its shape between frames. Ctrl/Shift-click selects regions to merge.")
         _help_on(mask_help,self.overlay,self.regions)
+        from kukkiri.ui_theme import set_role
+        from kukkiri.ui_widgets import bar, divider, icon, label as ui_label
+
+        # Side panel: object list on top, then the page for the current step.
         sidebar = QVBoxLayout()
-        sidebar.setContentsMargins(0,0,0,0); sidebar.setSpacing(4)
-        sidebar.addWidget(QLabel(tr('Objects and regions')))
+        sidebar.setContentsMargins(12,12,12,8); sidebar.setSpacing(6)
+        list_head=QHBoxLayout(); list_head.setSpacing(6)
+        list_head.addWidget(ui_label(tr('Objects and regions'),'heading'))
+        list_head.addStretch()
+        self.frame_only=QCheckBox(tr('This frame only'))
+        self.frame_only.setToolTip(tr('List only objects that have a mask on the current frame, including hidden ones you can show again.'))
+        self.frame_only.toggled.connect(lambda _on:self._update_frame_states())
+        list_head.addWidget(self.frame_only)
+        sidebar.addLayout(list_head)
         sidebar.addWidget(self.regions)
+        self.edit_nav=QWidget()
+        nav_row=QHBoxLayout(self.edit_nav); nav_row.setContentsMargins(0,6,0,0); nav_row.setSpacing(4)
+        self.edit_nav_group=QButtonGroup(self); self.edit_nav_group.setExclusive(True)
+        self.edit_nav_buttons={}
+        for key,title in (('objects','Objects'),('keys','Keyframes'),('history','Edit history')):
+            button=QPushButton(tr(title)); button.setObjectName('nav'); button.setCheckable(True)
+            button.clicked.connect(lambda _=False,k=key:self._show_task(k))
+            self.edit_nav_group.addButton(button); nav_row.addWidget(button); self.edit_nav_buttons[key]=button
+        nav_row.addStretch()
+        sidebar.addWidget(self.edit_nav)
         self.task_tabs=QTabWidget()
         self.task_tabs.setDocumentMode(True)
-        self.task_tabs.setUsesScrollButtons(True)
-        self.task_tabs.tabBar().setExpanding(False)
+        self.task_tabs.tabBar().hide()
         self.task_pages={}; self.task_scrolls={}
-        pages=(('objects','Objects','Edit names, layers and object assignments.',
+        pages=(('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
+                (self.detect_group,self.confidence_group,self.reset_group,self.project_group,open_project)),
+               ('objects','Objects','Edit names, layers and object assignments.',
                 (self.object_group,self.assignment_group,self.region_range_group)),
                ('keys','Keyframes','Animate movement and shape, propagate corrections and manage occlusion.',
                 (self.motion_group,self.visibility_group,self.propagation_group,self.shape_keys_group)),
-               ('detect','Detect','Choose the detector and confidence, redetect a period or reset masks.',
-                (self.detect_group,self.confidence_group,self.reset_group)),
                ('render','Render','Inspect cached results, render through the cursor and keep object appearance.',
-                (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group)),
-               ('project','Project','Switch mask files and manage GPU / system memory.',
-                (self.project_group,open_project,self.model_memory)))
+                (self.render_group,self.coverage_group,self.zoom_group,self.anchor_group,self.history_group,self.model_memory)),
+               ('history','Edit history','Every edit since the masks were opened. Click a step to go back to it; Save keeps the state you are on.',
+                (self.history_list,)))
         for key,title,help_text,widgets in pages:
             content=QWidget(); column=QVBoxLayout(content)
-            column.setContentsMargins(4,6,4,6); column.setSpacing(8)
+            column.setContentsMargins(0,0,6,6); column.setSpacing(4)
+            note=ui_label(tr(help_text),'hint',wrap=True)
+            column.addWidget(note)
             for widget in widgets: column.addWidget(widget)
             column.addStretch()
+            # Long labels must never widen the panel past the window: let controls shrink instead.
+            for button in content.findChildren(QPushButton):
+                button.setMinimumWidth(24)
+                if not button.toolTip(): button.setToolTip(button.text())
+            for form in content.findChildren(QFormLayout):
+                form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+            for text_label in content.findChildren(QLabel):
+                if len(text_label.text())>28: text_label.setWordWrap(True)
+            for spin in content.findChildren(QAbstractSpinBox):
+                spin.setMinimumWidth(70)
+            for combo in content.findChildren(QComboBox):
+                combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                combo.setMinimumContentsLength(6)
+                combo.setSizePolicy(QSizePolicy.Policy.Expanding,combo.sizePolicy().verticalPolicy())
             scroll=QScrollArea(); scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             scroll.setWidget(content)
             index=self.task_tabs.addTab(scroll,tr(title))
             self.task_tabs.setTabToolTip(index,tr(help_text))
             self.task_pages[key]=index; self.task_scrolls[key]=scroll
+        self.task_pages['project']=self.task_pages['detect']; self.task_scrolls['project']=self.task_scrolls['detect']
         sidebar.addWidget(self.task_tabs,1)
+
+        # Viewer toolbar, canvas, transport and timeline.
         view = QVBoxLayout()
         view.setContentsMargins(0,0,0,0)
-        view.setSpacing(4)
-        view.addWidget(self.canvas, 1)
+        view.setSpacing(0)
+        view_bar=bar('bar'); view_tools=QHBoxLayout(view_bar)
+        view_tools.setContentsMargins(10,6,10,6); view_tools.setSpacing(6)
+        for button,kind,text in ((self.undo_button,'undo','Undo (Ctrl+Z)'),(self.redo_button,'redo','Redo (Ctrl+Y)')):
+            button.setText(''); button.setIcon(icon(kind)); button.setObjectName('ghost'); button.setToolTip(tr(text))
+            button.setAccessibleName(tr(text))
+            view_tools.addWidget(button)
+        view_tools.addWidget(divider(vertical=True))
+        view_tools.addWidget(self.preview_view)
+        view_tools.addWidget(self.overlay)
+        self.tool_hint=ui_label('', 'muted')
+        self.tool_hint.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.tool_hint.setMinimumWidth(1)
+        view_tools.addWidget(self.tool_hint,1)
+        self.brush_label=ui_label(tr("Brush diameter"),'muted')
+        view_tools.addWidget(self.brush_label)
+        view_tools.addWidget(self.brush_size)
+        self.zoom_reset=QPushButton()
+        self.zoom_reset.setObjectName('ghost')
+        self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
+        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels."))
+        self.zoom_reset.clicked.connect(self.canvas.reset_view)
+        self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
+        view_tools.addWidget(self.zoom_reset)
+        for combo in (self.preview_view,self.carry_mode):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(9)
+        view.addWidget(view_bar)
+        view.addWidget(divider())
+        viewer=bar('viewer'); viewer_box=QVBoxLayout(viewer); viewer_box.setContentsMargins(0,0,0,0)
+        viewer_box.addWidget(self.canvas)
+        view.addWidget(viewer,1)
+        view.addWidget(divider())
         self.review_period_help=tr("Review period: {start:.2f}–{end:.2f}s. Frame numbers refer to the original video.",
                                    start=self.first_frame / self.project["fps"], end=self.stop_frame / self.project["fps"])
         _help_on(self.review_period_help,self.timeline,self.frame_box,self.position)
+        transport_bar=bar('bar'); transport=QHBoxLayout(transport_bar)
+        transport.setContentsMargins(10,6,10,6); transport.setSpacing(6)
+        prev.setText(''); prev.setIcon(icon('prev')); prev.setObjectName('ghost')
+        nxt.setText(''); nxt.setIcon(icon('next')); nxt.setObjectName('ghost')
+        self.play.setText(''); self.play.setIcon(icon('play')); self.play.setToolTip(tr("Play / pause")+" (Space)")
+        self.play.setAccessibleName(tr("Play / pause"))
+        for widget in (prev, self.play, nxt, self.frame_box):
+            transport.addWidget(widget)
+        transport.addStretch(1)
+        set_role(self.position,'mono')
+        self.backward_button.setText(tr("Carry back")+"  ⇧F"); self.backward_button.setObjectName('ghost')
+        self.forward_button.setText(tr("Carry forward")+"  F"); self.forward_button.setObjectName('ghost')
+        transport.addWidget(ui_label(tr("Carry mode"),'muted'))
+        transport.addWidget(self.carry_mode)
+        transport.addWidget(self.backward_button)
+        transport.addWidget(self.forward_button)
+        view.addWidget(transport_bar)
+        timeline_bar=bar('panel'); timeline_box=QVBoxLayout(timeline_bar)
+        timeline_box.setContentsMargins(12,6,12,8); timeline_box.setSpacing(3)
         self.continuity_label=QLabel()
+        set_role(self.continuity_label,'hint')
         self.continuity_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.continuity_bar=ContinuityBar()
         self.continuity_bar.seek.connect(self.timeline.setValue)
@@ -1434,85 +1549,138 @@ class MaskReviewDialog(QDialog):
             text=(tr("Temporal smoothing is off for export; the strip shows mask continuity only.") if not temporal_smoothing else
                   tr("Export smoothing: up to {percent}% previous output. Links show eligibility, not measured blending weights.",percent=round(100*temporal_smoothing)))
             self.continuity_help+="\n\n"+text
-        view.addWidget(self.continuity_label)
-        view.addWidget(self.continuity_bar)
+        self.tracks=mask_tracks.TrackView()
+        self.tracks.seek.connect(self.timeline.setValue)
+        self.tracks.select.connect(self._track_selected)
+        self.track_scroll=QScrollArea(); self.track_scroll.setWidgetResizable(True)
+        self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.track_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.track_scroll.setWidget(self.tracks)
+        self.track_maximum=mask_tracks.TrackView.RULER+5*(mask_tracks.TrackView.LANE+mask_tracks.TrackView.GAP)+4
+        self.track_scroll.setToolTip(tr('Object tracks: bars show where each object has a mask, hatching where it is hidden, diamonds its keys. Click a lane to select the object and jump there.'))
+        def indented(widget):
+            # Line the slider and strips up with the lanes, which start after the name column.
+            row=QHBoxLayout(); row.setContentsMargins(0,0,0,0); row.setSpacing(0)
+            row.addSpacing(mask_tracks.TrackView.HEADER); row.addWidget(widget,1)
+            return row
+        timeline_box.addWidget(self.position)
+        timeline_box.addLayout(indented(self.timeline))
+        timeline_box.addWidget(self.track_scroll)
+        timeline_box.addLayout(indented(self.continuity_bar))
+        timeline_box.addWidget(self.continuity_label)
         self.cache_timeline_label=QLabel()
+        set_role(self.cache_timeline_label,'hint')
         self.cache_timeline_label.setVisible(render_options is not None)
         self.cache_timeline_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         self.cache_timeline_help=tr('Seek slider: green = estimated AI cache reuse; red = new AI inference; yellow = unknown; gray = no AI mask or outside the requested period. Estimates end at the current cursor. Green frames still need compositing and encoding from the period start to preserve temporal history. Actual payload validation can change reuse.')
         self.cache_timeline_label.setToolTip(self.cache_timeline_help)
         self.timeline.setToolTip(self.timeline.toolTip()+'\n\n'+self.cache_timeline_help)
-        view.addWidget(self.cache_timeline_label)
-        view.addWidget(self.timeline)
-        bar = QHBoxLayout()
-        for widget in (prev, self.play, nxt, self.frame_box, self.position, self.preview_view,self.overlay):
-            bar.addWidget(widget,1 if widget is self.position else 0)
-        view.addLayout(bar)
-        tools = QHBoxLayout()
-        tools.addWidget(self.tool)
-        tools.addWidget(add)
-        tools.addWidget(QLabel(tr("Brush diameter")))
-        tools.addWidget(self.brush_size)
-        tools.addWidget(self.undo_button)
-        tools.addWidget(self.redo_button)
+        timeline_box.addWidget(self.cache_timeline_label)
+        view.addWidget(timeline_bar)
+
+        # Tool rail: one button per tool, mirroring the tool combo (which stays the single source of truth).
+        rail=bar('bar'); rail_box=QVBoxLayout(rail)
+        rail_box.setContentsMargins(8,10,8,10); rail_box.setSpacing(4)
+        self.tool_buttons=QButtonGroup(self); self.tool_buttons.setExclusive(True)
+        for index,kind in enumerate(self.tool.itemData(i) for i in range(self.tool.count())):
+            from kukkiri.ui_widgets import KeyBadgeButton
+            button=KeyBadgeButton(TOOL_LETTERS.get(kind,'')); button.setObjectName('tool'); button.setCheckable(True)
+            button.setIcon(icon(kind,22)); button.setIconSize(button.iconSize().expandedTo(QSize(22,22)))
+            button.setToolTip(self.tool.itemText(index)); button.setAccessibleName(self.tool.itemText(index))
+            button.clicked.connect(lambda _=False,i=index:self.tool.setCurrentIndex(i))
+            self.tool_buttons.addButton(button,index); rail_box.addWidget(button)
+        self.tool.currentIndexChanged.connect(self._sync_tool_rail)
+        rail_box.addSpacing(6)
+        add.setText(''); add.setIcon(icon('add',22)); add.setObjectName('ghost')
+        add.setToolTip(tr("Add region")); add.setAccessibleName(tr("Add region"))
+        add.setFixedSize(38,38)
+        rail_box.addWidget(add)
+        rail_box.addStretch()
         self.editor_help=QToolButton()
         self.editor_help.setText("?")
+        self.editor_help.setObjectName('tool')
         self.editor_help.setAccessibleName(tr("Editor help"))
-        keyboard_help=tr("A/D: frame · S/R: select/rectangle · M/T: move/resize · K: motion key · B/E: paint/erase · C/V: brush size · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
+        keyboard_help=tr("A/D: frame (Shift: 10) · J/L: previous/next key · V/T: select-move/resize · R/P: rectangle/polygon · B/E: paint/erase · [ ]: brush size · K: motion key · F/Shift+F: carry · Delete: remove · Ctrl+Z/Y: undo/redo")
         self.editor_help.setToolTip(keyboard_help)
-        self.editor_help.clicked.connect(lambda:QToolTip.showText(self.editor_help.mapToGlobal(self.editor_help.rect().bottomLeft()),self.editor_help.toolTip(),self.editor_help))
-        tools.addWidget(self.editor_help)
-        view.addLayout(tools)
-        carry_tools=QHBoxLayout()
-        carry_tools.addWidget(QLabel(tr("Carry mode")))
-        carry_tools.addWidget(self.carry_mode)
-        carry_tools.addStretch()
-        self.zoom_reset=QPushButton()
-        self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=100))
-        self.zoom_reset.setToolTip(tr("Wheel: zoom at the cursor. Right-drag or middle-drag: pan. Right-click without dragging: object menu or finish polygon. Reset restores the fit-to-window view. Brush size stays in source pixels."))
+        self.editor_help.clicked.connect(self._show_shortcuts)
         _help_on(tr("Ctrl+wheel: change brush diameter by 5 px per step. Tab / Shift+Tab on the canvas: next / previous visible object."),self.zoom_reset,self.editor_help)
-        self.zoom_reset.clicked.connect(self.canvas.reset_view)
-        self.canvas.zoom_changed.connect(lambda zoom:self.zoom_reset.setText(tr("Reset view ({percent}%)",percent=round(100*zoom))))
         _help_on(self.zoom_reset.toolTip(),self.editor_help)
-        carry_tools.addWidget(self.zoom_reset)
-        carry_tools.addWidget(self.backward_button)
-        carry_tools.addWidget(self.forward_button)
-        view.addLayout(carry_tools)
+        rail_box.addWidget(self.editor_help)
+        self.tool.hide()
+        self._sync_tool_rail()
+
         preview_widget=QWidget()
         preview_widget.setLayout(view)
-        sidebar_widget = QWidget()
+        sidebar_widget = bar('panel')
         sidebar_widget.setLayout(sidebar)
-        sidebar_widget.setMinimumWidth(280)
+        sidebar_widget.setMinimumWidth(340)
         self.editor_splitter=QSplitter(Qt.Orientation.Horizontal)
         self.editor_splitter.setChildrenCollapsible(False)
-        self.editor_splitter.setHandleWidth(7)
+        self.editor_splitter.setHandleWidth(1)
         self.editor_splitter.addWidget(preview_widget)
         self.editor_splitter.addWidget(sidebar_widget)
         self.editor_splitter.setStretchFactor(0,1)
         self.editor_splitter.setStretchFactor(1,0)
-        self.editor_splitter.setSizes([800,310])
+        self.editor_splitter.setSizes([1000,400])
         self.editor_splitter.handle(1).setToolTip(tr("Drag to resize the preview and side controls."))
         body=QHBoxLayout()
-        body.setContentsMargins(0,0,0,0)
-        body.addWidget(self.editor_splitter)
+        body.setContentsMargins(0,0,0,0); body.setSpacing(0)
+        body.addWidget(rail)
+        body.addWidget(divider(vertical=True))
+        body.addWidget(self.editor_splitter,1)
+
+        # Header: video, workflow steps, save state and Save / Cancel.
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self._save)
         self.buttons.rejected.connect(self.reject)
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName('primary')
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setText(tr('Save and close'))
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setObjectName('ghost')
+        header=bar('bar'); head=QHBoxLayout(header)
+        head.setContentsMargins(14,8,14,8); head.setSpacing(10)
+        title=ui_label(self.src.name,'heading')
+        title.setToolTip(str(self.src))
+        head.addWidget(title)
+        from kukkiri.ui_widgets import first_sentence
+        span=ui_label(first_sentence(self.review_period_help).rstrip('.。'),'muted')
+        span.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        head.addWidget(span,1)
+        self.steps=QButtonGroup(self); self.steps.setExclusive(True)
+        self.step_buttons={}
+        for number,(key,text) in enumerate((('detect','Detect'),('edit','Review and edit'),('render','Preview render')),1):
+            button=QPushButton(f"{number}  {tr(text)}"); button.setObjectName('step'); button.setCheckable(True)
+            button.clicked.connect(lambda _=False,k=key:self._show_step(k))
+            self.steps.addButton(button); head.addWidget(button); self.step_buttons[key]=button
+        head.addStretch(1)
+        self.dirty_label=ui_label('', 'warning')
+        head.addWidget(self.dirty_label)
+        head.addWidget(self.buttons)
+
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0); layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addWidget(divider())
         self.editor_body = QWidget()
         self.editor_body.setLayout(body)
         layout.addWidget(self.editor_body, 1)
-        layout.addWidget(self.status)
         from kukkiri.resource_monitor import Meters
         self.meters=Meters(self.gpu)
         self.meter_label=QLabel(self.meters.text())
-        self.meter_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        set_role(self.meter_label,'mono')
+        self.meter_label.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed)
         self.meter_label.setToolTip(tr('System-wide GPU load, VRAM used/total, CPU load and RAM used/total. Other applications are included. Updates every two seconds.'))
         self.meter_timer=QTimer(self); self.meter_timer.setInterval(2000)
         self.meter_timer.timeout.connect(lambda:self.meter_label.setText(self.meters.text()))
         self.meter_timer.start()
-        footer=QHBoxLayout(); footer.addWidget(self.meter_label,1); footer.addWidget(self.buttons)
-        layout.addLayout(footer)
+        set_role(self.status,'muted')
+        footer_bar=bar('bar'); footer=QHBoxLayout(footer_bar)
+        footer.setContentsMargins(14,6,14,6)
+        footer.addWidget(self.status,1); footer.addWidget(self.meter_label)
+        self.meter_label.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(divider())
+        layout.addWidget(footer_bar)
+        self._show_step('edit' if self.project.get('regions') else 'detect')
+        self._update_dirty_label()
         self._list()
         self._seek(self.first_frame)
         self._load_preview_runs()
@@ -1615,7 +1783,7 @@ class MaskReviewDialog(QDialog):
                                              mode=self.anchor_mode.currentData(),fade_s=self.anchor_fade.value())
         except (ValueError,KeyError,cv2.error) as error:
             self.status.setText(str(error)); return
-        self._remember(); appearance_anchor.assign(self.project,region['object_id'],anchor)
+        self._remember('Set appearance anchor'); appearance_anchor.assign(self.project,region['object_id'],anchor)
         self.dirty=True; self._refresh()
 
     def _anchor_changed(self, *unused):
@@ -1626,7 +1794,7 @@ class MaskReviewDialog(QDialog):
         anchor=dict(region['appearance_anchor'],enabled=self.anchor_enabled.isChecked(),strength=self.anchor_strength.value()/100,
                     mode=self.anchor_mode.currentData(),fade_s=self.anchor_fade.value())
         if anchor==region['appearance_anchor']: return
-        self.canvas.finish_stroke(); self._remember(); assign(self.project,region['object_id'],anchor)
+        self.canvas.finish_stroke(); self._remember('Change appearance anchor'); assign(self.project,region['object_id'],anchor)
         self.dirty=True; self._refresh()
 
     def _remove_anchor(self):
@@ -1634,7 +1802,7 @@ class MaskReviewDialog(QDialog):
         region=self._object_region()
         if region is None or not region.get('appearance_anchor'): return
         from kukkiri.appearance_anchor import assign
-        self._remember(); assign(self.project,region['object_id'],None)
+        self._remember('Remove appearance anchor'); assign(self.project,region['object_id'],None)
         self.dirty=True; self.anchor_align.setChecked(False); self._refresh()
 
     def _model_memory_details(self):
@@ -1736,20 +1904,23 @@ class MaskReviewDialog(QDialog):
         self.timer.stop(); self.canvas.finish_stroke()
         try:
             from kukkiri import render_preview,health
-            def save():
-                masks.save(self.project,self.project_path)
-                return masks.fingerprint(self.project),render_preview.mask_digest(self.project)
-            self.saved_fingerprint,self.preview_project_digest=run_project_io(self,save,'Saving mask project…')
-            self._preview_digest_initialized=True; self.dirty=False
+            # Render a snapshot of the edits. The mask file itself is only
+            # written by Save, so Cancel can still discard everything.
             self.render_temp=tempfile.TemporaryDirectory(prefix='kukkiri_review_render_')
             directory=Path(self.render_temp.name)
+            snapshot=directory/(self.src.stem+kproject.MASK_SUFFIX)
+            def save():
+                masks.save(self.project,snapshot)
+                return render_preview.mask_digest(self.project)
+            self.preview_project_digest=run_project_io(self,save,'Preparing masks for rendering…')
+            self._preview_digest_initialized=True
             self.render_run_id=uuid.uuid4().hex; self.render_stopping=False
             self.render_stop_path=directory/'stop-requested'
             self.render_log_path=health.log_dir()/f'review-render-{self.render_run_id}.log'
             self.render_log_path.parent.mkdir(parents=True,exist_ok=True)
             self.render_log=self.render_log_path.open('w',encoding='utf-8')
             args=['-m','kukkiri','restore',str(self.read_src),'-o',str(directory/'review.mp4'),
-                  '--mask-project',str(self.project_path),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
+                  '--mask-project',str(snapshot),*self.render_options,'--mask-padding',str(self.mask_padding.value()),
                   '--no-checkpoints',
                   '--start',str(self.first_frame/self.project['fps']),
                   '--duration',str((self.render_target+1-self.first_frame)/self.project['fps'])]
@@ -1863,7 +2034,77 @@ class MaskReviewDialog(QDialog):
         return next((r for r in self.project["regions"] if r["id"] == self.current_id), None)
 
     def _show_task(self,key):
-        if hasattr(self,'task_tabs'): self.task_tabs.setCurrentIndex(self.task_pages[key])
+        if not hasattr(self,'task_tabs'): return
+        self.task_tabs.setCurrentIndex(self.task_pages[key])
+        step='detect' if key in ('detect','project') else 'render' if key=='render' else 'edit'
+        if step=='edit': self._last_edit_page=key
+        if hasattr(self,'step_buttons'): self.step_buttons[step].setChecked(True)
+        if hasattr(self,'edit_nav'):
+            self.edit_nav.setVisible(step=='edit')
+            if key in self.edit_nav_buttons: self.edit_nav_buttons[key].setChecked(True)
+
+    def _show_step(self,step):
+        self._show_task({'detect':'detect','render':'render'}.get(step,getattr(self,'_last_edit_page','objects')))
+
+    def _sync_tool_rail(self,*_):
+        if not hasattr(self,'tool_buttons'): return
+        button=self.tool_buttons.button(self.tool.currentIndex())
+        if button is not None: button.setChecked(True)
+        self.tool_hint.setText(self.tool.currentText())
+        painting=self.tool.currentData() in ('paint','erase')
+        self.brush_label.setEnabled(painting)
+
+    @property
+    def dirty(self):
+        return self.__dict__.get('_dirty_state',False)
+
+    @dirty.setter
+    def dirty(self,value):
+        self.__dict__['_dirty_state']=value
+        self._update_dirty_label()
+
+    def _update_dirty_label(self):
+        if not hasattr(self,'dirty_label'): return
+        dirty=self.dirty
+        self.dirty_label.setText(tr('Unsaved changes') if dirty else '')
+        cancel=self.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        cancel.setText(tr('Cancel') if dirty else tr('Close'))
+
+    def _confirm(self,text):
+        return QMessageBox.question(self,tr("Review and edit masks"),text)==QMessageBox.StandardButton.Yes
+
+    def _confirm_delete_region(self):
+        region=self._region()
+        if region is None: return
+        oid=region.get("object_id")
+        count=sum(1 for r in self.project["regions"] if oid and r.get("object_id")==oid)
+        if count>1 and not self._confirm(tr("Delete this object and all {count} of its regions? Undo is available.",count=count)):
+            return
+        self._delete_region()
+
+    def _show_shortcuts(self):
+        rows=((tr('Frames'),None),('A / ←',tr('Previous frame')),('D / →',tr('Next frame')),
+              ('Shift+A / Shift+←',tr('Back 10 frames')),('Shift+D / Shift+→',tr('Forward 10 frames')),
+              ('J / L',tr('Previous / next key of the selected object')),('Space',tr('Play / pause')),
+              (tr('Tools'),None),('V',tr('Select and move: drag a vertex to reshape, drag inside to move')),('T',tr('Move / resize mask')),
+              ('R',tr('Draw rectangle')),('P',tr('Draw polygon')),('B',tr('Paint mask')),('E',tr('Erase mask')),('[ / ]',tr('Smaller / larger brush')),
+              ('Ctrl+Wheel',tr('Brush diameter')),
+              (tr('Editing'),None),('K',tr('Add or update a motion key')),('F',tr('Carry forward')),('Shift+F',tr('Carry back')),
+              ('Delete',tr('Delete the selected keyframe or region')),('Ctrl+Z',tr('Undo')),('Ctrl+Y / Ctrl+Shift+Z',tr('Redo')),
+              ('Esc',tr('Cancel the current drag')),('Tab / Shift+Tab',tr('Next / previous object while painting')),
+              (tr('View'),None),(tr('Wheel'),tr('Zoom at the cursor')),(tr('Right- or middle-drag'),tr('Pan')),
+              ('Alt+'+tr('Right-drag'),tr('Erase temporarily')))
+        dialog=QDialog(self); dialog.setWindowTitle(tr('Keyboard shortcuts'))
+        grid=QGridLayout(dialog); grid.setContentsMargins(20,16,20,16); grid.setHorizontalSpacing(24); grid.setVerticalSpacing(5)
+        from kukkiri.ui_theme import set_role
+        for row,(key,text) in enumerate(rows):
+            if text is None:
+                heading=set_role(QLabel(key),'eyebrow'); heading.setContentsMargins(0,10 if row else 0,0,2)
+                grid.addWidget(heading,row,0,1,2); continue
+            grid.addWidget(set_role(QLabel(key),'mono'),row,0); grid.addWidget(QLabel(text),row,1)
+        close=QDialogButtonBox(QDialogButtonBox.StandardButton.Close); close.rejected.connect(dialog.reject)
+        grid.addWidget(close,len(rows),0,1,2)
+        dialog.exec()
 
     def _preview_padding(self,value):
         self.canvas.mask_padding=value
@@ -1876,7 +2117,7 @@ class MaskReviewDialog(QDialog):
         prefix=self.src.stem+"."
         paths={self.project_path.resolve()}
         paths.update(getattr(self,"known_project_paths",set()))
-        paths.update(p.resolve() for p in self.src.parent.glob("*.kukkiri-masks.json") if p.name.startswith(prefix))
+        paths.update(p.resolve() for p in kproject.mask_dir(self.src).glob("*.kukkiri-masks.json") if p.name.startswith(prefix))
         self.known_project_paths=paths
         self.project_choices.blockSignals(True); self.project_choices.clear()
         for path in sorted(paths,key=lambda p:p.name.lower()):
@@ -1927,7 +2168,7 @@ class MaskReviewDialog(QDialog):
             if target.get("object_track"):
                 from kukkiri.mask_objects import set_hidden
                 set_hidden(project,target["object_id"],self.fi,self.fi+1,False)
-            self._remember()
+            self._remember('Set motion key')
             self.project,self.current_id,self.dirty=project,target["id"],True
             self.navigation_source=None
             self._list(); self._refresh()
@@ -1959,6 +2200,20 @@ class MaskReviewDialog(QDialog):
             mask_motion.set_mask(target,frame,union,self.frame.shape[:2],cuts=project["cuts"])
             masks.set_carry_correction(target,frame,*correction)
         else: mask_motion.add(target,frame,self.frame.shape[:2],cuts=project["cuts"])
+
+    def _jump_key(self,direction):
+        """J / L: previous or next key of the selected object (any kind shown on its lane)."""
+        region=self._region()
+        if region is None:
+            self.status.setText(tr('Select an object to jump between its keys')); return
+        parts=([r for r in self.project["regions"] if r.get("object_id")==region["object_id"]]
+               if region.get("object_track") else [region])
+        frames=sorted({f for r in parts for f,_kind in mask_tracks.key_frames(r,self.first_frame,self.stop_frame)})
+        target=(max((f for f in frames if f<self.fi),default=None) if direction<0 else
+                min((f for f in frames if f>self.fi),default=None))
+        if target is None:
+            self.status.setText(tr('No earlier key') if direction<0 else tr('No later key')); return
+        self.timeline.setValue(target)
 
     def _seek_motion_key(self,direction):
         region=self._motion_region()
@@ -2012,7 +2267,7 @@ class MaskReviewDialog(QDialog):
         region=self._motion_region()
         if region is None or not region.get("motion_keys"): return
         self.canvas.cancel_move()
-        self._remember()
+        self._remember('Clear motion keys')
         from kukkiri.mask_motion import clear
         clear(region)
         self.current_id=region["id"]
@@ -2093,7 +2348,7 @@ class MaskReviewDialog(QDialog):
                     if part.get("object_id")==region["object_id"])
         if current==enabled: return
         from kukkiri.mask_objects import set_history_break
-        self._remember()
+        self._remember('Change object history')
         set_history_break(self.project,region["object_id"],self.fi,enabled)
         self.dirty=True
         self._list(); self._refresh()
@@ -2105,7 +2360,7 @@ class MaskReviewDialog(QDialog):
         region=self._object_region()
         name=self.object_rename.text().strip()
         if region is None or not name or name==region["object_name"]: return
-        self._remember()
+        self._remember('Rename object')
         for part in self.project["regions"]:
             if part.get("object_id")==region["object_id"]: part["object_name"]=name
         self.dirty=True
@@ -2119,11 +2374,15 @@ class MaskReviewDialog(QDialog):
     def _region_menu(self,position):
         if self._busy() or self._region() is None: return
         menu=QMenu(self)
+        if mask_tracks.state_at(self.project,self._region(),self.fi)==mask_tracks.HIDDEN:
+            action=menu.addAction(tr("Show again from this frame"))
+            action.triggered.connect(self._show_hidden_here)
+            menu.addSeparator()
         if self._region().get("object_track"):
             action=menu.addAction(tr("Rename object"))
             action.triggered.connect(self._rename_from_menu)
         action=menu.addAction(tr("Delete object / region (Delete)"))
-        action.triggered.connect(self._delete_region)
+        action.triggered.connect(self._confirm_delete_region)
         menu.exec(position)
         menu.deleteLater()
 
@@ -2150,7 +2409,7 @@ class MaskReviewDialog(QDialog):
                 add=cv2.resize(seed.mask.astype(np.uint8),shape[::-1],interpolation=cv2.INTER_NEAREST)
                 masks.set_brush(r,self.fi,add,np.zeros_like(add))
                 r["brushes"][str(self.fi)]["replace_base"]=True
-            self._remember()
+            self._remember('New object')
             self.project,self.current_id,self.dirty=project,r["id"],True
             self._list()
             self.object_edit.setChecked(True)
@@ -2171,7 +2430,7 @@ class MaskReviewDialog(QDialog):
             project=self._snapshot()
             r=run_project_io(self,lambda:mask_objects.link(project,oid,ids,self.first_frame,self.stop_frame),
                              'Linking regions into object…')
-            self._remember()
+            self._remember('Link to object')
             self.project,self.current_id,self.dirty=project,r["id"],True
             self._list()
             self.object_edit.setChecked(True)
@@ -2187,7 +2446,7 @@ class MaskReviewDialog(QDialog):
         if r.get("motion_keys"):
             self.status.setText(tr("For animated masks, use T to resize or paint to edit a key. Remove animation before clearing the whole silhouette."))
             return
-        self._remember()
+        self._remember('Redraw object')
         add,erase=masks.brush_layers(None,self.fi,self.frame.shape[:2])
         r.get("frame_shapes",{}).pop(str(self.fi),None)
         masks.set_brush(r,self.fi,add,erase)
@@ -2204,7 +2463,7 @@ class MaskReviewDialog(QDialog):
         if self._busy(): return
         r=self._object_region()
         if r is None: return
-        self._remember()
+        self._remember('Change object gap')
         for part in self.project["regions"]:
             if part.get("object_id")==r["object_id"]: part["object_gap_s"]=value
         self.dirty=True
@@ -2215,7 +2474,7 @@ class MaskReviewDialog(QDialog):
         r=self._object_region()
         if r is None: return
         from kukkiri.mask_objects import set_hidden
-        self._remember()
+        self._remember('Change visibility')
         set_hidden(self.project,r["object_id"],self.fi,max(self.fi,self.object_hide_end.value())+1,hidden)
         self.dirty=True
         self._list()
@@ -2234,7 +2493,7 @@ class MaskReviewDialog(QDialog):
         if r is None: return
         from kukkiri.mask_objects import set_layer,layer_ranks
         if layer_ranks(self.project).get(r['object_id'])==position: return
-        self.canvas.finish_stroke(); self._remember()
+        self.canvas.finish_stroke(); self._remember('Change layer')
         set_layer(self.project,r['object_id'],position)
         self.dirty=True; self._list(); self._refresh()
 
@@ -2246,7 +2505,7 @@ class MaskReviewDialog(QDialog):
         project=self._snapshot()
         try: targets=split_islands(project,region['id'],self.fi)
         except ValueError as error: self.status.setText(tr(str(error))); return
-        self.canvas.finish_stroke(); self._remember()
+        self.canvas.finish_stroke(); self._remember('Split object')
         self.project=project; self.dirty=True; self._list(); self._refresh()
         self.status.setText(tr('Separated {count} masks on this frame. Check their layers and carry or animate each object as needed.',count=len(targets)+1))
 
@@ -2359,7 +2618,7 @@ class MaskReviewDialog(QDialog):
         if first>last:
             self.status.setText(tr('The enlargement start must not be after its end.')); return
         from kukkiri.mask_objects import set_zoom_range
-        self._remember()
+        self._remember('Add small-object zoom')
         set_zoom_range(self.project,region['object_id'],first,last,self.zoom_factor.currentData())
         self.dirty=True; self._list(); self._refresh()
         self.status.setText(tr('Object enlargement period saved in this project. Save masks and rerender to apply.'))
@@ -2369,7 +2628,7 @@ class MaskReviewDialog(QDialog):
         region=self._object_region(); item=self.zoom_ranges.currentItem()
         if region is None or item is None: return
         from kukkiri.mask_objects import remove_zoom_range
-        self._remember()
+        self._remember('Remove small-object zoom')
         remove_zoom_range(self.project,region['object_id'],item.data(Qt.ItemDataRole.UserRole))
         self.dirty=True; self._list(); self._refresh()
 
@@ -2523,15 +2782,25 @@ class MaskReviewDialog(QDialog):
                               for r in self.project["regions"]]
         return project
 
-    def _remember(self):
+    HISTORY_LIMIT=30
+
+    def _remember(self,label="Edit"):
+        """Store the state before an edit. ``label`` names the edit in the History page."""
         self.preview_project_digest=None
         self.anchor_recovery_preview=None
         self._queue_cache_timeline()
-        self.undo_stack.append(self._snapshot())
-        self.undo_stack = self.undo_stack[-30:]
+        meta={"label":label,"frame":self.fi,"object":None}
+        self.undo_stack.append((self._snapshot(),meta))
+        # Name the object once the edit has run: a new or renamed object only
+        # exists, under its final name, after this call returns.
+        QTimer.singleShot(0,lambda:self._name_history_step(meta))
+        if len(self.undo_stack)>self.HISTORY_LIMIT:
+            self.undo_stack=self.undo_stack[-self.HISTORY_LIMIT:]
+            self.history_trimmed=True
         self.redo_stack.clear()
         self.undo_button.setEnabled(True)
         self.redo_button.setEnabled(False)
+        self._refresh_history()
 
     def _restore_snapshot(self, project):
         self.preview_project_digest=None
@@ -2548,18 +2817,61 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _undo(self):
-        if self._busy():
-            return
-        if self.undo_stack:
-            self.redo_stack.append(self._snapshot())
-            self._restore_snapshot(self.undo_stack.pop())
+        self._history_go(len(self.undo_stack)-1)
 
     def _redo(self):
-        if self._busy():
+        self._history_go(len(self.undo_stack)+1)
+
+    def _history_go(self,target):
+        """Move to the state after ``target`` edits, undoing or redoing as many steps as needed."""
+        target=max(0,min(target,len(self.undo_stack)+len(self.redo_stack)))
+        if self._busy() or target==len(self.undo_stack):
+            self._refresh_history()
             return
-        if self.redo_stack:
-            self.undo_stack.append(self._snapshot())
-            self._restore_snapshot(self.redo_stack.pop())
+        self.canvas.finish_stroke()
+        current=self._snapshot()
+        while len(self.undo_stack)>target:
+            state,meta=self.undo_stack.pop()
+            self.redo_stack.append((current,meta)); current=state
+        while len(self.undo_stack)<target:
+            state,meta=self.redo_stack.pop()
+            self.undo_stack.append((current,meta)); current=state
+        self._restore_snapshot(current)
+        self._refresh_history()
+
+    def _name_history_step(self,meta):
+        try:
+            region=self._region()
+            meta["object"]=region.get("object_name") if region is not None and region.get("object_track") else None
+            self._refresh_history()
+        except RuntimeError:
+            pass  # The editor closed before the event loop ran.
+
+    def _refresh_history(self):
+        """Show every edit, oldest first; the current state is selected and undone edits are dimmed."""
+        if not hasattr(self,'history_list'): return
+        from kukkiri.ui_theme import color
+        rows=[(tr("Earlier edits") if getattr(self,'history_trimmed',False) else tr("Opened"),None)]
+        rows+=[(meta,True) for _state,meta in self.undo_stack]
+        rows+=[(meta,False) for _state,meta in reversed(self.redo_stack)]
+        self.history_list.blockSignals(True)
+        self.history_list.clear()
+        for index,(meta,done) in enumerate(rows):
+            if done is None: text=meta
+            else:
+                text=tr(meta["label"])+"  ·  "+tr("frame {frame}",frame=meta["frame"])
+                if meta.get("object"): text+="  ·  "+meta["object"]
+            item=QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole,index)
+            if done is False:
+                item.setForeground(color("faint"))
+                item.setToolTip(tr("Undone. Click to redo up to here; a new edit discards it."))
+            else:
+                item.setToolTip(tr("Click to go back to the state after this step."))
+            self.history_list.addItem(item)
+        self.history_list.setCurrentRow(len(self.undo_stack))
+        self.history_list.blockSignals(False)
+        self.history_list.scrollToItem(self.history_list.currentItem())
 
     def _list(self):
         self.regions.blockSignals(True)
@@ -2599,10 +2911,73 @@ class MaskReviewDialog(QDialog):
             if region["id"] == self.current_id:
                 self.regions.setCurrentItem(item)
         self.regions.blockSignals(False)
+        self._update_frame_states()
+        self._update_tracks()
         self._sync_objects()
         self._details()
         self._update_merge_selection()
         self._invalidate_continuity()
+
+    def _update_frame_states(self):
+        """Mark each list entry as visible, hidden or absent on the current frame."""
+        if not hasattr(self,'regions'): return
+        by_id={r["id"]:r for r in self.project["regions"]}
+        only_here=hasattr(self,'frame_only') and self.frame_only.isChecked()
+        self.regions.blockSignals(True)
+        for i in range(self.regions.count()):
+            item=self.regions.item(i)
+            region=by_id.get(item.data(Qt.ItemDataRole.UserRole))
+            if region is None: continue
+            state=mask_tracks.state_at(self.project,region,self.fi)
+            rgb=tuple(region.get("object_color") or mask_tracks.DEFAULT_COLOR) if region.get("object_track") else mask_tracks.DEFAULT_COLOR
+            item.setIcon(mask_tracks.state_icon(state,rgb))
+            item.setForeground(theme_color("text") if state==mask_tracks.VISIBLE else
+                               theme_color("text2") if state==mask_tracks.HIDDEN else theme_color("faint"))
+            base=item.data(Qt.ItemDataRole.UserRole+2)
+            if base is None:
+                base=item.toolTip(); item.setData(Qt.ItemDataRole.UserRole+2,base)
+            item.setToolTip(tr(mask_tracks.STATE_TEXT[state])+"\n\n"+base)
+            item.setHidden(only_here and state not in (mask_tracks.VISIBLE,mask_tracks.HIDDEN))
+        self.regions.blockSignals(False)
+
+    def _lane_key(self,region):
+        if region is None: return None
+        return region["object_id"] if region.get("object_track") else mask_tracks.UNASSIGNED
+
+    def _update_tracks(self):
+        if not hasattr(self,'tracks'): return
+        self.tracks.set_lanes(mask_tracks.lanes(self.project,self.first_frame,self.stop_frame),
+                              self.first_frame,self.stop_frame,self.project["fps"])
+        self.tracks.set_frame(self.fi)
+        self.tracks.set_selected(self._lane_key(self._region()))
+        self.track_scroll.setFixedHeight(min(self.tracks.minimumHeight()+2,self.track_maximum))
+
+    def _track_selected(self,key,frame):
+        """A click on a lane selects that object (or the unassigned region under the click)."""
+        lane=next((l for l in self.tracks.data if l["key"]==key),None)
+        if lane is None: return
+        parts=[r for r in self.project["regions"] if r["id"] in lane["region_ids"]]
+        here=[r for r in parts if mask_tracks.has_mask(r,frame)]
+        target=(here or parts or [None])[0]
+        if target is None or (self._region() is not None and self._lane_key(self._region())==key and key!=mask_tracks.UNASSIGNED):
+            return
+        self.current_id=target["id"]
+        self._list()
+        self._follow_selected_object()
+        self._refresh()
+
+    def _show_hidden_here(self):
+        """Bring a hidden object back from this frame to the end of its hidden span."""
+        region=self._region()
+        if self._busy() or region is None or not region.get("object_track"): return
+        span=next(((a,b) for a,b in region.get("hidden_ranges",[]) if a<=self.fi<=b),None)
+        if span is None: return
+        from kukkiri.mask_objects import set_hidden
+        self._remember('Show again')
+        set_hidden(self.project,region["object_id"],self.fi,span[1]+1,False)
+        self.dirty=True
+        self._list()
+        self._refresh()
 
     def _details(self):
         region = self._region()
@@ -2649,6 +3024,7 @@ class MaskReviewDialog(QDialog):
         self.navigation_source=None
         item = self.regions.item(row)
         self.current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if hasattr(self,'tracks'): self.tracks.set_selected(self._lane_key(self._region()))
         self._follow_selected_object()
         self._details()
         self._invalidate_continuity()
@@ -2703,7 +3079,7 @@ class MaskReviewDialog(QDialog):
                 return
 
     def _enabled(self, item):
-        self._remember()
+        self._remember('Include or exclude region')
         region = next(r for r in self.project["regions"] if r["id"] == item.data(Qt.ItemDataRole.UserRole))
         region["enabled"] = item.checkState() == Qt.CheckState.Checked
         if region.get('object_slot'):
@@ -2730,6 +3106,8 @@ class MaskReviewDialog(QDialog):
             self.status.setText(tr("Could not decode this frame"))
             return
         self.fi, self.frame = frame, value
+        self._update_frame_states()
+        if hasattr(self,'tracks'): self.tracks.set_frame(frame)
         selected=self._region()
         if selected is not None and selected.get('object_slot') and not selected['start']<=frame<=selected['end']:
             self._list()
@@ -2847,18 +3225,22 @@ class MaskReviewDialog(QDialog):
         if key==Qt.Key.Key_F and modifiers==Qt.KeyboardModifier.ShiftModifier:
             self._backward_mask()
             return True
+        if modifiers==Qt.KeyboardModifier.ShiftModifier and key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
+            self._step_frame(-10 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 10)
+            return True
         if modifiers != Qt.KeyboardModifier.NoModifier:
             return False
         if key in (Qt.Key.Key_Left, Qt.Key.Key_A, Qt.Key.Key_Right, Qt.Key.Key_D):
             self._step_frame(-1 if key in (Qt.Key.Key_Left, Qt.Key.Key_A) else 1)
+        elif key in (Qt.Key.Key_J, Qt.Key.Key_L):
+            self._jump_key(-1 if key==Qt.Key.Key_J else 1)
         elif key==Qt.Key.Key_K:
             self._show_task('keys')
             self._motion_key()
-        elif key in (Qt.Key.Key_S, Qt.Key.Key_M, Qt.Key.Key_T, Qt.Key.Key_R, Qt.Key.Key_B, Qt.Key.Key_E):
-            mode = {Qt.Key.Key_S: "edit", Qt.Key.Key_M: "move", Qt.Key.Key_T: "transform", Qt.Key.Key_R: "rectangle", Qt.Key.Key_B: "paint", Qt.Key.Key_E: "erase"}[key]
-            self.tool.setCurrentIndex(self.tool.findData(mode))
-        elif key in (Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
-            self.brush_size.setValue(self.brush_size.value() + (-5 if key in (Qt.Key.Key_C, Qt.Key.Key_BracketLeft) else 5))
+        elif key in TOOL_KEYS:
+            self.tool.setCurrentIndex(self.tool.findData(TOOL_KEYS[key]))
+        elif key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            self.brush_size.setValue(self.brush_size.value() + (-5 if key==Qt.Key.Key_BracketLeft else 5))
         elif key == Qt.Key.Key_F:
             self._forward_edit()
         elif key == Qt.Key.Key_Space and not isinstance(watched, (QCheckBox, QPushButton, QListWidget)):
@@ -2885,7 +3267,7 @@ class MaskReviewDialog(QDialog):
         self._refresh()
 
     def _edited(self, points):
-        self._remember()
+        self._remember('Edit outline')
         selected=self._region()
         obj=(self._object_region() if self.object_edit.isChecked() else
              selected if selected and selected.get("object_track") and self.canvas.mode=="edit" else None)
@@ -2925,7 +3307,7 @@ class MaskReviewDialog(QDialog):
         if self._busy() or move["frame"]!=self.fi: return
         region=next((r for r in self.project["regions"] if r["id"]==move["region_id"]),None)
         if region is None: return
-        self._remember()
+        self._remember('Move mask')
         if region.get("motion_keys"):
             from kukkiri.mask_motion import set_mask
             set_mask(region,self.fi,move["add"],self.frame.shape[:2],cuts=self.project["cuts"])
@@ -2943,7 +3325,7 @@ class MaskReviewDialog(QDialog):
         self.status.setText(tr(message,frame=self.fi))
 
     def _painted(self, stroke):
-        self._remember()
+        self._remember('Brush stroke')
         region = next((r for r in self.project["regions"] if r["id"] == stroke["region_id"]), None)
         if region is None:
             region = {"id": "manual-" + uuid.uuid4().hex[:12], "label": "manual", "enabled": True,
@@ -3038,7 +3420,7 @@ class MaskReviewDialog(QDialog):
         if target<self.first_frame:
             self.status.setText(tr("Already at the first frame of this review period"))
             return
-        self._remember()
+        self._remember('Carry mask back')
         try:
             if correction_only: masks.apply_correction(region,target,*correction,self.frame.shape[:2],cuts=self.project["cuts"])
             else: self._copy_carry_mask(region,target,detection,correction)
@@ -3092,7 +3474,7 @@ class MaskReviewDialog(QDialog):
         target = self.fi + 1 if self.fi == origin else self.fi
         if target <= origin or target >= self.stop_frame:
             return
-        self._remember()
+        self._remember('Carry mask forward')
         try:
             if full_mask: self._copy_carry_mask(region,target,detection,correction)
             else: masks.apply_correction(region,target,*correction,self.frame.shape[:2],cuts=self.project["cuts"])
@@ -3118,7 +3500,7 @@ class MaskReviewDialog(QDialog):
         region = self._region()
         if region is None:
             return
-        self._remember()
+        self._remember('Change frame range')
         a, b = self.start.value(), self.end.value()
         region["start"], region["end"] = min(a, b), max(a, b)
         self.dirty = True
@@ -3196,7 +3578,7 @@ class MaskReviewDialog(QDialog):
         elif worker.result:
             region, report = worker.result
             if report["frames"]:
-                self._remember()
+                self._remember('Propagate correction')
                 self.project = dict(self.project, regions=[region if r["id"] == region["id"] else r for r in self.project["regions"]])
                 self.dirty = True
                 self.last_edit = None
@@ -3216,7 +3598,7 @@ class MaskReviewDialog(QDialog):
             return
         region, item = self._region(), self.keys.currentItem()
         if region and item:
-            self._remember()
+            self._remember('Delete key')
             frame = item.data(Qt.ItemDataRole.UserRole)
             if item.data(Qt.ItemDataRole.UserRole + 1) == "motion":
                 from kukkiri.mask_motion import remove
@@ -3237,7 +3619,7 @@ class MaskReviewDialog(QDialog):
         region=self._region()
         if region is None: return
         self.canvas.cancel_move()
-        self._remember()
+        self._remember('Delete region')
         oid=region.get("object_id")
         self.project["regions"] = [r for r in self.project["regions"]
                                    if (r.get("object_id")!=oid if oid else r["id"]!=region["id"])]
@@ -3262,7 +3644,7 @@ class MaskReviewDialog(QDialog):
             return not progress.wasCanceled()
         try:
             project, region_id = masks.merge_selected(self.project, ids, self.first_frame, self.stop_frame, update)
-            self._remember()
+            self._remember('Merge regions')
             self.project, self.current_id, self.dirty = project, region_id, True
             self._list()
             self._refresh()
@@ -3307,6 +3689,8 @@ class MaskReviewDialog(QDialog):
             self.dirty = False
             self.undo_stack.clear()
             self.redo_stack.clear()
+            self.history_trimmed=False
+            self._refresh_history()
             self.undo_button.setEnabled(False)
             self.redo_button.setEnabled(False)
             self._sync_project_choices()
@@ -3614,7 +3998,7 @@ class MaskReviewDialog(QDialog):
                     self.status.setText(self.status.text().split('\n')[0]+'\n'+tr('Loading detection results…'))
                 try: project, detected_project = self._off_ui_thread(self._import_detection)
                 finally: self.scan_importing = False
-                self._remember()
+                self._remember('Detect mosaics')
                 self.project, self.current_id, self.dirty = project, None, True
                 self.project_path=self.scan_project_path
                 self._sync_project_choices()
@@ -3718,7 +4102,7 @@ class MaskReviewDialog(QDialog):
         self.timer.stop()
         self.canvas.finish_stroke()
         project = masks.reset_period(self.project, first, stop)
-        self._remember()
+        self._remember('Reset masks')
         self.project, self.current_id, self.dirty = project, None, True
         self.last_edit = None
         self.navigation_source = None
@@ -3726,6 +4110,15 @@ class MaskReviewDialog(QDialog):
         self._refresh()
         self.status.setText(tr("Original masks restored from {start:.3f}s to {end:.3f}s (end excluded). Undo is available; Save keeps the reset.",
                                start=first / self.project["fps"], end=stop / self.project["fps"]))
+
+    def chosen_settings(self):
+        """This video's detection and mask choices, in the project's format."""
+        return {"detector_backend":self.detector_controls.backend.currentData(),
+                "detector_weights":self.detector_controls.weights.text(),
+                "sensitivity":self.scan_sensitivity.currentData(),
+                "custom_confidence":"true" if self.custom_confidence.isChecked() else "false",
+                "confidence":self.confidence.value(),"gap":self.gap_box.value(),
+                "mask_padding":self.mask_padding.value()}
 
     def _cancel_scan(self):
         if self.worker:

@@ -1,0 +1,60 @@
+"""Object tracks: presence, hidden spans, keys and per-frame state, from project records only."""
+from kukkiri import mask_tracks as mt
+
+
+def region(rid, start, end, **extra):
+    data = {"id": rid, "start": start, "end": end, "enabled": True, "label": "mosaic", "samples": {}, "keyframes": []}
+    data.update(extra)
+    return data
+
+
+def project(*regions):
+    return {"regions": list(regions), "frames": 100, "fps": 10., "cuts": []}
+
+
+def obj(rid, oid, start, end, **extra):
+    return region(rid, start, end, object_track=True, object_id=oid, object_name=oid.upper(),
+                  object_layer=extra.pop("layer", 0), object_color=[255, 0, 0], hidden_ranges=extra.pop("hidden", []), **extra)
+
+
+def test_presence_comes_from_samples_shapes_brushes_and_keys():
+    samples = region("r", 0, 50, samples={str(f): {} for f in (2, 3, 4, 9)}, brushes={"20": {"add": 1}})
+    assert mt.presence_runs(samples, 0, 100) == [[2, 4], [9, 9], [20, 20]]
+    assert mt.presence_runs(samples, 3, 10) == [[3, 4], [9, 9]]
+    keyed = region("k", 10, 30, keyframes=[{"frame": 12, "points": []}])
+    assert mt.presence_runs(keyed, 0, 100) == [[10, 30]]
+    moving = region("m", 0, 60, samples={"1": {}}, motion_keys={"40": {}, "55": {}})
+    assert mt.presence_runs(moving, 0, 100) == [[1, 1], [40, 55]]
+
+
+def test_lanes_put_front_objects_first_and_split_hidden_spans():
+    back = obj("b1", "back", 0, 40, layer=0, samples={str(f): {} for f in range(0, 41)})
+    front = obj("f1", "front", 10, 60, layer=1, hidden=[[20, 29]],
+                samples={str(f): {} for f in range(10, 61)}, motion_keys={"15": {}, "50": {}},
+                brushes={"33": {"add": 1}, "34": {"propagated": True}})
+    loose = region("u", 70, 80, samples={"75": {}})
+    lanes = mt.lanes(project(back, front, loose), 0, 100)
+    assert [lane["key"] for lane in lanes] == ["front", "back", mt.UNASSIGNED]
+    f = lanes[0]
+    assert f["runs"] == [[10, 19], [30, 60]] and f["hidden"] == [[20, 29]]
+    assert f["keys"] == [(15, "motion"), (33, "brush"), (50, "motion")]
+    assert lanes[2]["runs"] == [[75, 75]] and lanes[2]["region_ids"] == ["u"]
+
+
+def test_object_parts_share_one_lane():
+    a = obj("a1", "a", 0, 9, samples={str(f): {} for f in range(0, 10)})
+    b = obj("a2", "a", 20, 29, samples={str(f): {} for f in range(20, 30)})
+    (lane,) = mt.lanes(project(a, b), 0, 100)
+    assert lane["runs"] == [[0, 9], [20, 29]] and lane["region_ids"] == ["a1", "a2"]
+
+
+def test_state_at_tells_visible_hidden_absent_and_excluded():
+    a = obj("a1", "a", 0, 30, hidden=[[10, 19]], samples={str(f): {} for f in range(0, 31)})
+    b = obj("a2", "a", 50, 60, samples={"55": {}})
+    off = region("off", 0, 30, enabled=False, samples={"5": {}})
+    p = project(a, b, off)
+    assert mt.state_at(p, a, 5) == mt.VISIBLE
+    assert mt.state_at(p, a, 12) == mt.HIDDEN
+    assert mt.state_at(p, a, 40) == mt.ABSENT
+    assert mt.state_at(p, b, 55) == mt.VISIBLE  # any part of the object counts
+    assert mt.state_at(p, off, 5) == mt.EXCLUDED

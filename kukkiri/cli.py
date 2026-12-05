@@ -34,6 +34,16 @@ def _bounded_int(text: str, low: int, high: int) -> int:
     return value
 
 
+def _default_outdir(src: Path) -> Path:
+    """The active project's output folder, else next to the source."""
+    from kukkiri import project
+    active = project.active()
+    if active is None:
+        return src.parent
+    active.output_dir.mkdir(parents=True, exist_ok=True)
+    return active.output_dir
+
+
 def collect_videos(paths) -> list[Path]:
     out = []
     for p in map(Path, paths):
@@ -343,7 +353,7 @@ def _restore(args) -> int:
                       "folder")
     if len(args.input) == 1 and len(videos) == 1 and not Path(args.input[0]).is_dir():
         src = videos[0]
-        dst = Path(args.output) if args.output else src.with_name(f"{src.stem}{_tag(args)}.mp4")
+        dst = Path(args.output) if args.output else _default_outdir(src) / f"{src.stem}{_tag(args)}.mp4"
         try:
             return (_add_mosaic_one if args.cmd == "add-mosaic" else _restore_one)(src, dst, args)
         except (FFmpegError, MemoryError, NotEnoughDisk, Explained) as e:
@@ -356,7 +366,7 @@ def _restore(args) -> int:
         outdir.mkdir(parents=True, exist_ok=True)
     results, used = {}, set()
     for i, src in enumerate(videos, 1):
-        dst = (outdir or src.parent) / f"{src.stem}{_tag(args)}.mp4"
+        dst = (outdir or _default_outdir(src)) / f"{src.stem}{_tag(args)}.mp4"
         n = 2
         while dst in used:
             dst = dst.with_name(f"{src.stem}{_tag(args)} ({n}).mp4")
@@ -773,6 +783,9 @@ _RAN = [False]
 def parser():
     from functools import partial
     p = argparse.ArgumentParser(prog="kukkiri", description="Restore mosaic-censored video, or add mosaics.")
+    p.add_argument("--project", metavar="FOLDER",
+                   help="keep masks, caches, checkpoints and default outputs in this kukkiri project folder "
+                        "instead of next to each video (created if missing)")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("restore", help="restore videos")
     r.add_argument("input", nargs="+", help="video files and/or folders (searched recursively)")
@@ -907,6 +920,14 @@ def parser():
 def main(argv: list[str] | None = None) -> None:
     p=parser()
     args = p.parse_args(argv)
+    if args.project:
+        from kukkiri import project
+        try:
+            folder = Path(args.project)
+            project.activate(project.Project.open(folder) if (folder / project.FILE).exists()
+                             else project.Project.create(folder))
+        except (project.ProjectError, OSError) as error:
+            p.error(f"--project: {error}")
     if getattr(args,"detector_weights",None) and getattr(args,"detector","rfdetr")!="yolo-custom":
         p.error("--detector-weights requires --detector yolo-custom")
     if getattr(args,"detector",None)=="yolo-custom":

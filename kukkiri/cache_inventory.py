@@ -59,7 +59,9 @@ def _mask_files(source, active, siblings):
     # These are the editor's default and detector-variant filenames. The
     # active project can also have a custom name or live in another folder.
     pattern = re.compile(re.escape(source.stem) + r'(?:\.[a-zA-Z0-9_-]+)?\.kukkiri-masks\.json', re.IGNORECASE)
-    candidates = [source.parent / name for name in siblings if pattern.fullmatch(name)]
+    from kukkiri import project
+    folder = project.mask_dir(source)
+    candidates = [folder / name for name in siblings if pattern.fullmatch(name)]
     if active is not None:
         candidates.append(active)
     files = []
@@ -74,7 +76,7 @@ def _mask_files(source, active, siblings):
 
 
 def inspect(targets):
-    from kukkiri import detection_checkpoint, render_cache
+    from kukkiri import detection_checkpoint, project, render_cache
 
     render_sizes = {}
     siblings = {}
@@ -83,15 +85,16 @@ def inspect(targets):
         root = render_cache.default_dir(source).absolute()
         if root not in render_sizes:
             render_sizes[root] = _managed_usage(root, lambda name: name if render_cache.is_managed_file(name) else None)
-        if source.parent not in siblings:
+        folder = project.mask_dir(source)
+        if folder not in siblings:
             try:
-                siblings[source.parent] = os.listdir(source.parent)
+                siblings[folder] = os.listdir(folder)
             except OSError:
-                siblings[source.parent] = []
+                siblings[folder] = []
         detection = _managed_usage(detection_checkpoint._journal_root(detection_checkpoint.default_dir(source)),
                                    detection_checkpoint.journal_name)
         result.append(VideoInventory(source, root, render_sizes[root], detection,
-                                     _mask_files(source, active, siblings[source.parent])))
+                                     _mask_files(source, active, siblings[folder])))
     return tuple(result)
 
 

@@ -50,7 +50,8 @@ def variant_path(src,detector="copy"):
     import re
     src=Path(src)
     name=re.sub(r"[^a-zA-Z0-9._-]","-",detector).strip(".-") or "copy"
-    base=src.parent/f"{src.stem}.{name}"
+    from kukkiri import project
+    base=project.mask_dir(src)/f"{src.stem}.{name}"
     candidate=base.with_name(base.name+".kukkiri-masks.json")
     number=2
     while candidate.exists():

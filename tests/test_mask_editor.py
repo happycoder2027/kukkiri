@@ -1,3 +1,5 @@
+import copy
+from pathlib import Path
 import cv2
 import numpy as np
 import pytest
@@ -5,6 +7,14 @@ import pytest
 from kukkiri import mask_review as masks
 
 editor = pytest.importorskip("kukkiri.mask_editor")
+
+
+@pytest.fixture(autouse=True)
+def confirmations(monkeypatch):
+    """Destructive buttons ask first; answer Yes and record the questions."""
+    asked = []
+    monkeypatch.setattr(editor.MaskReviewDialog, "_confirm", lambda self, text: (asked.append(text), True)[1])
+    return asked
 
 
 @pytest.fixture
@@ -78,7 +88,7 @@ def test_compact_layout_leaves_room_for_brushing_and_has_contextual_hover_help(d
     app.sendEvent(dialog.export_preview,QHelpEvent(QEvent.Type.ToolTip,point,dialog.export_preview.mapToGlobal(point)))
     assert QToolTip.isVisible() and QToolTip.text()==tip
     QToolTip.hideText()
-    assert 'C/V' in dialog.editor_help.toolTip()
+    assert '[ ]' in dialog.editor_help.toolTip()
     assert editor.tr("Brush edits affect only the current frame. Other frames keep their original segmentation; polygon keyframes still interpolate motion.") in dialog.brush_size.toolTip()
 
 
@@ -118,7 +128,7 @@ def test_cursor_zoom_pan_reset_and_frame_navigation_do_not_edit_masks(dialog):
     assert dialog.canvas.image_rect.height()<=dialog.canvas.height()+1e-6
 
 
-@pytest.mark.parametrize("mode", ["edit","move","transform","paint","erase","rectangle","polygon"])
+@pytest.mark.parametrize("mode", ["edit","transform","paint","erase","rectangle","polygon"])
 def test_right_drag_pans_in_every_tool_without_editing_or_opening_menu(dialog,mode):
     import copy
     from PySide6.QtCore import QPoint,Qt
@@ -240,7 +250,7 @@ def ctrl_box(dialog, point):
     QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,pos=position)
 
 
-@pytest.mark.parametrize("mode",["edit","move","paint","erase","rectangle","polygon"])
+@pytest.mark.parametrize("mode",["edit","paint","erase","rectangle","polygon"])
 def test_ctrl_canvas_multiselects_and_toggles_without_editing_in_any_tool(dialog,mode):
     import copy
     a=masks.add_region(dialog.project,0,[[.1,.2],[.3,.2],[.3,.6],[.1,.6]],0,5)
@@ -341,9 +351,9 @@ def move_point(dialog,point):
     return QPoint(round(r.x()+point[0]*r.width()),round(r.y()+point[1]*r.height()))
 
 
-@pytest.mark.parametrize("mode",["edit","move"])
 @pytest.mark.parametrize("named",[False,True])
-def test_move_translates_irregular_mask_and_hole_on_current_frame_and_preserves_identity(dialog,mode,named):
+def test_move_translates_irregular_mask_and_hole_on_current_frame_and_preserves_identity(dialog,named):
+    mode="edit"
     import copy
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -383,8 +393,8 @@ def test_move_clamps_at_edges_without_losing_pixels_and_can_be_carried_forward(d
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     region,original=add_segmented_region(dialog)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
-    assert dialog.canvas.mode=="move"
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
+    assert dialog.canvas.mode=="edit"
     QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=move_point(dialog,(.25,.47)))
     end=move_point(dialog,(.99,.99))
     QTest.mouseMove(dialog.canvas,end)
@@ -402,7 +412,7 @@ def test_move_preview_escape_and_click_without_drag_do_not_change_masks(dialog):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     add_segmented_region(dialog)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     before=copy.deepcopy(dialog.project)
     start=move_point(dialog,(.25,.47)); end=move_point(dialog,(.5,.6))
     QTest.mouseClick(dialog.canvas,Qt.MouseButton.LeftButton,pos=start)
@@ -439,7 +449,7 @@ def test_motion_keys_interpolate_drag_and_resize_and_allow_inbetween_edits(dialo
     mid=pose(r,2)[0]
     np.testing.assert_allclose(mid,(np.asarray(first)+last)/2)
     dialog.timeline.setValue(2)
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     box=masks.region_at(r,2,(64,96)).box
     center=((box[0]+box[2])/192,(box[1]+box[3])/128)
     a=move_point(dialog,center); b=move_point(dialog,(center[0]+.04,center[1]))
@@ -655,7 +665,7 @@ def test_drawing_correction_moves_with_the_mask_before_carrying(dialog):
     r,_=add_segmented_region(dialog)
     dialog.tool.setCurrentIndex(dialog.tool.findData("paint")); dialog.brush_size.setValue(6)
     stroke(dialog,(.6,.5))
-    QTest.keyClick(dialog.canvas,Qt.Key.Key_M)
+    QTest.keyClick(dialog.canvas,Qt.Key.Key_V)
     a=move_point(dialog,(.25,.47)); b=move_point(dialog,(.35,.47))
     QTest.mousePress(dialog.canvas,Qt.MouseButton.LeftButton,pos=a)
     QTest.mouseMove(dialog.canvas,b)
@@ -1337,14 +1347,14 @@ def test_requested_shortcuts_and_forward_copy_only_manual_edits(dialog):
     region["samples"]["1"] = {"box": [5/96, 5/64, 12/96, 12/64], "mask": masks.pack_mask(moved)}
     untouched = masks.add_region(dialog.project, 0, [[.85,.1],[.95,.1],[.95,.2],[.85,.2]], 0, 5)
     unrelated = masks.region_at(untouched, 1, (64,96)).mask.copy()
-    for key, mode in [(Qt.Key.Key_R, "rectangle"), (Qt.Key.Key_S, "edit"), (Qt.Key.Key_B, "paint")]:
+    for key, mode in [(Qt.Key.Key_R, "rectangle"), (Qt.Key.Key_P, "polygon"), (Qt.Key.Key_V, "edit"), (Qt.Key.Key_B, "paint")]:
         QTest.keyClick(dialog.canvas, key)
         assert dialog.tool.currentData() == mode
     size = dialog.brush_size.value()
     assert size == dialog.canvas.brush_size == 65
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketLeft)
     assert dialog.brush_size.value() == size - 5
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == size
     dialog.brush_size.setValue(6)
     stroke(dialog, (.7,.7), (.8,.7))
@@ -1902,7 +1912,8 @@ def test_detection_progress_shows_fps_elapsed_remaining_and_reused_frames(dialog
 
 def test_detection_page_has_one_task_button_and_separate_settings_and_reset(dialog):
     d=dialog;content=d.task_scrolls['detect'].widget().layout()
-    assert [content.itemAt(i).widget() for i in range(3)]==[d.detect_group,d.confidence_group,d.reset_group]
+    # Item 0 is the page's one-line explanation.
+    assert [content.itemAt(i).widget() for i in range(1,4)]==[d.detect_group,d.confidence_group,d.reset_group]
     assert d.detect_group.isAncestorOf(d.detect) and d.detect_group.isAncestorOf(d.cancel_scan)
     assert d.confidence_group.isAncestorOf(d.detect_batch) and d.confidence_group.isAncestorOf(d.detect_slots)
     assert not hasattr(d,'detect_frame') and not hasattr(d,'detect_range') and not hasattr(d,'detect_missing')
@@ -2069,13 +2080,13 @@ def test_brush_steps_by_five_and_clamps_to_valid_range(dialog):
     assert dialog.brush_size.singleStep() == 5
     dialog.tool.setCurrentIndex(dialog.tool.findData("paint"))
     dialog.brush_size.setValue(65)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == dialog.canvas.brush_size == 70
     dialog.brush_size.setValue(1)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_C)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketLeft)
     assert dialog.brush_size.value() == 1
     dialog.brush_size.setValue(510)
-    QTest.keyClick(dialog.canvas, Qt.Key.Key_V)
+    QTest.keyClick(dialog.canvas, Qt.Key.Key_BracketRight)
     assert dialog.brush_size.value() == 512
 
 
@@ -2159,18 +2170,21 @@ def test_rendered_preview_anchor_selection_undo_and_save_use_snapshot_ownership(
     assert d.canvas.display_frame is None and not d.anchor_set.isEnabled()
 
 
-def test_review_render_saves_starts_follows_and_stops_without_closing_editor(dialog,monkeypatch):
+def test_review_render_uses_a_snapshot_follows_and_stops_without_saving(dialog,monkeypatch):
     from kukkiri import render_preview
     d=dialog; calls=[]
+    before=d.project_path.read_bytes() if d.project_path.exists() else None
     masks.add_region(d.project,0,[[.2,.2],[.6,.2],[.6,.8],[.2,.8]],0,5)
     d._list(); d._refresh(); d.dirty=True
     d.render_options=['--weights','generated-fake-weights','--model','kiyo-v4']
     d.render_through.setValue(2)
     monkeypatch.setattr(editor.QProcess,'start',lambda self,program,args:calls.append((program,args)))
     d._render_review()
-    assert d.render_worker is not None and d.canvas.read_only and not d.dirty
-    assert masks.load(d.project_path)['regions']
+    assert d.render_worker is not None and d.canvas.read_only and d.dirty
+    assert (d.project_path.read_bytes() if d.project_path.exists() else None)==before
     args=calls[0][1]
+    snapshot=Path(args[args.index('--mask-project')+1])
+    assert snapshot!=d.project_path and masks.load(snapshot)['regions']
     assert float(args[args.index('--duration')+1])==.5
     assert float(args[args.index('--start')+1])==0.
     assert '--mask-project' in args and not d.object_group.isEnabled()
@@ -2351,15 +2365,54 @@ def test_sidebar_uses_task_pages_with_fixed_object_list(dialog):
     expected={'objects':(d.object_group,d.assignment_group,d.region_range_group),
               'keys':(d.motion_group,d.visibility_group,d.propagation_group),
               'detect':(d.confidence_group,d.detect_group,d.reset_group),
-              'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group),
-              'project':(d.project_group,d.model_memory)}
-    assert d.task_tabs.count()==5
+              'render':(d.render_group,d.coverage_group,d.anchor_group,d.history_group,d.model_memory),
+              'project':(d.project_group,),
+              'history':(d.history_list,)}
+    steps={'objects':'edit','keys':'edit','detect':'detect','render':'render','project':'detect','history':'edit'}
+    assert d.task_tabs.count()==5 and not d.task_tabs.tabBar().isVisible()
     for key,groups in expected.items():
         d._show_task(key); QApplication.instance().processEvents()
         assert d.task_tabs.currentIndex()==d.task_pages[key]
         assert d.regions.isVisible()
         assert all(d.task_scrolls[key].isAncestorOf(group) for group in groups)
+        assert d.step_buttons[steps[key]].isChecked()
+        assert d.edit_nav.isVisible()==(steps[key]=='edit')
+    d._show_step('render'); assert d.task_tabs.currentIndex()==d.task_pages['render']
+    d._show_step('edit'); assert d.task_tabs.currentIndex()==d.task_pages['history']
     d._show_task('objects')
+
+
+def test_tool_rail_mirrors_the_tool_choice(dialog):
+    d=dialog
+    for index in range(d.tool.count()):
+        d.tool_buttons.button(index).click()
+        assert d.tool.currentIndex()==index and d.tool_buttons.checkedId()==index
+    d.tool.setCurrentIndex(d.tool.findData('paint'))
+    assert d.tool_buttons.checkedId()==d.tool.findData('paint') and d.brush_label.isEnabled()
+
+
+def test_unsaved_state_is_shown_and_cancel_becomes_close(dialog):
+    from PySide6.QtWidgets import QDialogButtonBox
+    cancel=dialog.buttons.button(QDialogButtonBox.StandardButton.Cancel)
+    dialog.dirty=True
+    assert dialog.dirty_label.text() and cancel.text()==editor.tr('Cancel')
+    dialog.dirty=False
+    assert not dialog.dirty_label.text() and cancel.text()==editor.tr('Close')
+
+
+def test_deleting_a_multi_region_object_asks_first(dialog,monkeypatch,confirmations):
+    import copy
+    first,_=add_segmented_region(dialog)
+    second=copy.deepcopy(first); second['id']='auto-1'
+    dialog.project['regions'].append(second)
+    for region in dialog.project['regions']: region['object_id']='obj-a'
+    dialog.current_id=second['id']; dialog._list()
+    monkeypatch.setattr(editor.MaskReviewDialog,'_confirm',lambda self,text:(confirmations.append(text),False)[1])
+    dialog._confirm_delete_region()
+    assert len(confirmations)==1 and len(dialog.project['regions'])==2
+    monkeypatch.setattr(editor.MaskReviewDialog,'_confirm',lambda self,text:True)
+    dialog._confirm_delete_region()
+    assert dialog.project['regions']==[]
 
 
 def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, monkeypatch):
@@ -2387,3 +2440,107 @@ def test_frame_redetection_callback_replaces_edits_and_can_be_undone(dialog, mon
     np.testing.assert_array_equal(masks.region_at(dialog.project["regions"][0], 3, (64, 96)).mask,
                                   masks.unpack_mask(region["samples"]["3"]["mask"]))
     assert masks.region_at(dialog.project["regions"][0], 0, (64, 96)).box[0] >= 57
+
+
+def test_video_settings_stay_with_the_video_not_the_shared_defaults(tmp_path, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "generated-settings.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 6, (96, 64))
+    for fi in range(3): writer.write(np.full((64, 96, 3), 50 + fi, np.uint8))
+    writer.release()
+    parent = QWidget()
+    parent.settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    d = editor.MaskReviewDialog(parent, path, can_detect=False, sensitivity="high", gap=9, threshold=.3,
+                                mask_padding=4, video_settings=True)
+    try:
+        d.detector_controls.backend.setCurrentIndex(d.detector_controls.backend.count() - 1)
+        d.gap_box.setValue(11)
+        assert not parent.settings.contains("detector_backend")
+        chosen = d.chosen_settings()
+        assert (chosen["sensitivity"], chosen["gap"], chosen["custom_confidence"], chosen["mask_padding"]) == ("high", 11, "true", 4)
+        assert chosen["confidence"] == pytest.approx(.3) and d.gap == 11
+    finally:
+        d.dirty = False
+        d.reject(); d.deleteLater(); parent.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_edit_history_lists_named_steps_and_jumps_back_and_forward(dialog):
+    d=dialog
+    d._show_task('history')
+    assert d.history_list.count()==1 and d.history_list.item(0).text()==editor.tr("Opened")
+    original=copy.deepcopy(d.project)
+    d.timeline.setValue(1)
+    for name in ("A","B"):
+        d.object_name.setText(name); d._new_object()
+    assert d.history_list.count()==3
+    assert d.history_list.item(1).text().startswith(editor.tr("New object"))
+    assert editor.tr("frame {frame}",frame=1) in d.history_list.item(1).text()
+    d.history_list.setCurrentRow(0)
+    assert d.project["regions"]==original["regions"] and len(d.redo_stack)==2
+    assert d.history_list.currentRow()==0 and d.history_list.count()==3
+    d.history_list.setCurrentRow(2)
+    assert [r.get("object_name") for r in d.project["regions"] if r.get("object_track")]==["A","B"]
+    d.history_list.setCurrentRow(1)
+    d.object_name.setText("C"); d._new_object()
+    assert d.history_list.count()==3 and not d.redo_stack
+
+
+def test_object_list_shows_whether_each_object_is_on_this_frame(dialog):
+    from kukkiri import mask_objects, mask_tracks
+    d=dialog
+    a=mask_objects.create(d.project,"A",0,6)
+    a["end"]=5; a["samples"]={str(f):{"box":[.1,.1,.3,.3],"score":1.} for f in range(6)}
+    b=mask_objects.create(d.project,"B",0,6)
+    b["start"],b["end"],b["samples"]=4,5,{"4":{"box":[.5,.5,.7,.7]},"5":{"box":[.5,.5,.7,.7]}}
+    mask_objects.set_hidden(d.project,a["object_id"],2,4,True)
+    d._list(); d.timeline.setValue(2)
+    states={d.regions.item(i).data(editor.Qt.ItemDataRole.UserRole):d.regions.item(i).toolTip().split("\n")[0]
+            for i in range(d.regions.count())}
+    assert states[a["id"]]==editor.tr(mask_tracks.STATE_TEXT[mask_tracks.HIDDEN])
+    assert states[b["id"]]==editor.tr(mask_tracks.STATE_TEXT[mask_tracks.ABSENT])
+    d.frame_only.setChecked(True)
+    hidden={d.regions.item(i).data(editor.Qt.ItemDataRole.UserRole):d.regions.item(i).isHidden() for i in range(d.regions.count())}
+    assert hidden[b["id"]] and not hidden[a["id"]]
+    d.current_id=a["id"]; d._show_hidden_here()
+    assert a["hidden_ranges"]==[] and mask_tracks.state_at(d.project,a,2)==mask_tracks.VISIBLE
+    assert d.undo_stack[-1][1]["label"]=="Show again"
+    d.frame_only.setChecked(False)
+
+
+def test_track_lanes_select_objects_and_seek(dialog):
+    from kukkiri import mask_objects
+    d=dialog
+    a=mask_objects.create(d.project,"A",0,6); a["end"]=5; a["samples"]={str(f):{"box":[.1,.1,.3,.3]} for f in range(6)}
+    b=mask_objects.create(d.project,"B",0,6); b["end"]=5; b["samples"]={str(f):{"box":[.5,.5,.7,.7]} for f in range(6)}
+    d.current_id=a["id"]; d._list()
+    assert [lane["name"] for lane in d.tracks.data][:2]==["B","A"]
+    assert d.tracks.selected==a["object_id"]
+    d.tracks.select.emit(b["object_id"],3); d.tracks.seek.emit(3)
+    assert d.current_id==b["id"] and d.fi==3 and d.tracks.frame==3 and d.tracks.selected==b["object_id"]
+
+
+def test_shortcuts_follow_image_editor_conventions(dialog):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from kukkiri import mask_objects
+    d=dialog
+    assert d.tool.findData("move")==-1
+    for key,mode in ((Qt.Key.Key_T,"transform"),(Qt.Key.Key_R,"rectangle"),(Qt.Key.Key_P,"polygon"),
+                     (Qt.Key.Key_B,"paint"),(Qt.Key.Key_E,"erase"),(Qt.Key.Key_V,"edit")):
+        QTest.keyClick(d.canvas,key); assert d.tool.currentData()==mode
+    assert [d.tool_buttons.button(i).key for i in range(d.tool.count())]==["V","T","R","P","B","E"]
+    QTest.keyClick(d.canvas,Qt.Key.Key_D,Qt.KeyboardModifier.ShiftModifier)
+    assert d.fi==5  # 10 frames forward, clamped to the 6-frame clip
+    QTest.keyClick(d.canvas,Qt.Key.Key_Left,Qt.KeyboardModifier.ShiftModifier)
+    assert d.fi==0
+    obj=mask_objects.create(d.project,"A",0,6); obj["end"]=5
+    obj["samples"]={str(f):{"box":[.1,.1,.3,.3]} for f in range(6)}
+    obj["keyframes"]=[{"frame":f,"points":[[.1,.1],[.3,.1],[.3,.3]]} for f in (2,4)]
+    d.current_id=obj["id"]; d._list()
+    QTest.keyClick(d.canvas,Qt.Key.Key_L); assert d.fi==2
+    QTest.keyClick(d.canvas,Qt.Key.Key_L); assert d.fi==4
+    QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2
+    QTest.keyClick(d.canvas,Qt.Key.Key_J); assert d.fi==2 and d.status.text()==editor.tr("No earlier key")

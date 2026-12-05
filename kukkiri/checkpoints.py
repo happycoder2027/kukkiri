@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import threading
 import time
+
+from kukkiri import project as kproject
 import uuid
 
 from filelock import FileLock
@@ -107,7 +109,7 @@ def identity(namespace,cfg,n_frames,n_out,profile=None,hw=None):
 def completed_candidate(source,cfg,profile,n_frames):
     """Find terminal output without importing/loading any neural models."""
     source=Path(source).absolute()
-    base=_long_path(source.with_name(source.name+'.kukkiri-checkpoints'))
+    base=_long_path(kproject.checkpoint_dir(source))
     if not base.is_dir(): return None
     options,masks=_configuration(cfg); code=_code()
     for folder in base.iterdir():
@@ -139,7 +141,7 @@ class RecoveryJob:
     def __init__(self,source,ident,cache,*,interval_s=120.,notify=None):
         self.identity=ident; self.cache=cache; self.interval_s=interval_s; self.notify=notify
         source=Path(source).absolute()
-        self.root=_long_path(source.with_name(source.name+'.kukkiri-checkpoints')/_hash(ident))
+        self.root=_long_path(kproject.checkpoint_dir(source)/_hash(ident))
         for parent in (self.root,*self.root.parents):
             if parent.is_symlink() or getattr(parent,'is_junction',lambda:False)():
                 raise ValueError('Recovery directory must not traverse symbolic links or junctions')

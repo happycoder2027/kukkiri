@@ -103,8 +103,8 @@ def decode_batch(raw):
 
 
 def default_dir(source):
-    source=Path(source)
-    return source.with_name(source.name+'.kukkiri-cache')/'detection-progress-v1'
+    from kukkiri import project
+    return project.cache_dir(source)/'detection-progress-v1'
 
 
 def _journal_root(root):

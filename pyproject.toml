@@ -44,4 +44,4 @@ kukkiri-gui = "kukkiri.gui:main"
 packages = ["kukkiri"]
 
 [tool.setuptools.package-data]
-kukkiri = ["icon.png", "watermark.png"]
+kukkiri = ["icon.png", "watermark.png", "ui_icons/*.svg"]

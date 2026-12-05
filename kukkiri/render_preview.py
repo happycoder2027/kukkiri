@@ -35,9 +35,9 @@ class PreviewStopped(RuntimeError): pass
 
 
 def folder(source):
-    # Always source-adjacent, even when the optional AI cache is elsewhere.
-    source=Path(source)
-    return source.parent/(source.name+'.kukkiri-cache')/'rendered-preview-v1'
+    # Always the video's own cache folder, even when the AI cache is elsewhere.
+    from kukkiri import project
+    return project.cache_dir(source)/'rendered-preview-v1'
 
 
 def mask_digest(project):
