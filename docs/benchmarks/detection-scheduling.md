@@ -96,3 +96,35 @@ CUDA 版 Lada v4 Fast 和 Accurate 的 batch 16 扫描在剩余至少 1,024 帧�
 .local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --fast-input --confidence 0.12 --repeats 2
 .local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --fast-workers --confidence 0.12 --repeats 2
 ```
+
+## Fast v4 的转换线程试验与后处理时间轴
+
+H.264 生成样本仍为 3,593 帧，置信度 0.12，batch 16，CUDA Graph 开启。每组取两次完整扫描
+的中位数。单帧 BGR 使用 2、3、4 个转换线程分别为 876.4、843.8、822.5 fps。
+另测按批提交不同帧、每帧用一个转换线程的方式。并行转换 2、3、4 帧分别为 828.2、823.6、
+823.9 fps，同组基准为 870.3 fps。各组逐帧检测和项目一致。默认继续使用 2 个单帧转换线程。
+
+对密集生成样本的前 120 帧采集 CUDA 时间轴，按 CPU 调用区间、显式同步和实际拷贝区分：
+
+| 时间轴区段 | CPU 调用区间累计 | CUDA 显式同步 | 同步耗时 |
+| --- | ---: | ---: | ---: |
+| 候选筛选和 NMS | 75.5 ms | 96 次 | 15.3 ms |
+| 其中 NMS | 31.6 ms | 72 次 | 2.7 ms |
+| 构建蒙版 | 34.8 ms | 0 次 | 0 ms |
+| 提交异步回传 | 12.8 ms | 0 次 | 0 ms |
+
+GPU 拷到页锁定主存的记录累计约 8.8 ms，其中含少量同步元数据读取。候选阶段的同步同时等候前面已提交的
+模型工作。CUDA 时间轴采集有额外开销，嵌套区间不能相加。固定容量的候选压缩也做了等价对照，密集样本
+751.1 → 753.6 fps，H.264 785.9 → 792.7 fps，均处于短测波动范围。
+
+把小候选集交给 CPU 做 NMS 的试验，密集样本实际走 CPU 1,311 帧，H.264 为 195 帧。遇到同分、
+边界 IoU 或较大的候选集时沿用 CUDA NMS。逐帧输出和项目一致，密集样本 680.7 → 681.5 fps，
+H.264 779.6 → 777.2 fps。两个样本都继续使用既有的 CUDA 路径。
+
+```powershell
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --fast-color --fixture h264 --confidence 0.12 --repeats 2
+.local-runtime/python.exe scripts/benchmark_detection_scheduling_gpu.py --postprocess-trace --confidence 0.12
+```
+
+时间轴与汇总写入 `.devdeps/generated-fast-postprocess-trace.json` 和
+`.devdeps/detection-scheduling-fast-postprocess-trace-0.12.json`。
