@@ -58,3 +58,21 @@ def test_state_at_tells_visible_hidden_absent_and_excluded():
     assert mt.state_at(p, a, 40) == mt.ABSENT
     assert mt.state_at(p, b, 55) == mt.VISIBLE  # any part of the object counts
     assert mt.state_at(p, off, 5) == mt.EXCLUDED
+
+
+def test_edges_and_flags_point_at_short_appearances_and_gaps():
+    runs = [[0, 30], [33, 34], [40, 80], [84, 90]]
+    assert mt.edges(runs)[:3] == [(0, "appear"), (30, "disappear"), (33, "appear")]
+    assert mt.edges([[5, 5]]) == [(5, "appear")]
+    assert mt.short_limit(24) == 6 and mt.short_limit(8) == 3
+    found = mt.flags(runs, hidden=[], cuts=[], limit=6)
+    assert found == [("gap", 31, 32), ("blip", 33, 34), ("gap", 35, 39), ("gap", 81, 83)]
+    # Hidden on purpose or split by a scene cut: not flagged.
+    assert ("gap", 31, 32) not in mt.flags(runs, hidden=[[31, 32]], cuts=[], limit=6)
+    assert ("gap", 81, 83) not in mt.flags(runs, hidden=[], cuts=[84], limit=6)
+
+
+def test_lanes_carry_flags():
+    o = obj("o1", "o", 0, 60, samples={str(f): {} for f in list(range(0, 20)) + [25] + list(range(28, 61))})
+    (lane,) = mt.lanes(project(o), 0, 100)
+    assert lane["flags"] == [("blip", 25, 25), ("gap", 26, 27)]  # 10 fps: limit 3, so the 5-frame gap is fine

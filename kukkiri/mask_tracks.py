@@ -129,6 +129,34 @@ def key_frames(region, first, stop) -> list[tuple[int, str]]:
     return sorted((f, kind) for f, kind in found.items() if first <= f < stop)
 
 
+def short_limit(fps) -> int:
+    """Runs or gaps up to about a quarter second are suspicious on noisy video."""
+    return max(3, round(float(fps) / 4))
+
+
+def edges(runs) -> list[tuple[int, str]]:
+    """Frames where the object appears (first frame of a run) or is last seen."""
+    found = []
+    for a, b in runs:
+        found.append((a, "appear"))
+        if b != a:
+            found.append((b, "disappear"))
+    return found
+
+
+def flags(runs, hidden, cuts, limit) -> list[tuple[str, int, int]]:
+    """Short appearances ("blip") and short absences ("gap") worth a look.
+
+    Gaps the user hid on purpose, and gaps at a scene cut, are not flagged.
+    """
+    found = [("blip", a, b) for a, b in runs if b - a + 1 <= limit]
+    for (_, b), (a, _) in zip(runs, runs[1:]):
+        lo, hi = b + 1, a - 1
+        if hi - lo + 1 <= limit and not any(h0 <= hi and h1 >= lo for h0, h1 in hidden)                 and not any(lo <= c <= hi + 1 for c in cuts):
+            found.append(("gap", lo, hi))
+    return sorted(found, key=lambda f: f[1])
+
+
 def lanes(project, first, stop) -> list[dict]:
     """One lane per named object (front layer first), then one for unassigned regions."""
     named: dict[str, list] = {}
@@ -152,12 +180,14 @@ def lanes(project, first, stop) -> list[dict]:
             "runs": _subtract(runs, hidden), "hidden": [h for h in hidden if any(a <= h[1] and b >= h[0] for a, b in runs)],
             "keys": sorted({k for r in parts for k in key_frames(r, first, stop)}),
         })
+        lane = result[-1]
+        lane["flags"] = flags(lane["runs"], hidden, project.get("cuts", []), short_limit(project.get("fps", 24)))
     if loose:
         result.append({
             "key": UNASSIGNED, "region_ids": [r["id"] for r in loose], "name": tr("Unassigned regions"),
             "color": UNASSIGNED_COLOR, "enabled": any(r["enabled"] for r in loose),
             "runs": _merge([run for r in loose if r["enabled"] for run in presence_runs(r, first, stop)]),
-            "hidden": [], "keys": sorted({k for r in loose for k in key_frames(r, first, stop)}),
+            "hidden": [], "keys": sorted({k for r in loose for k in key_frames(r, first, stop)}), "flags": [],
         })
     return result
 
@@ -319,6 +349,18 @@ class TrackView(QWidget):
             for a, b in lane["hidden"]:
                 x0, x1 = self._x(a) - half, self._x(b) + half
                 p.fillRect(QRectF(x0, top + 4, max(1.5, x1 - x0), self.LANE - 8), QBrush(hatch, Qt.BrushStyle.BDiagPattern))
+            warn = color("danger")
+            for kind, a, b in lane.get("flags", []):
+                # A small red marker above the span (visible even for one
+                # frame); gaps also get a dashed line where the mask is missing.
+                x0, x1 = self._x(a) - half, self._x(b) + half
+                if kind == "gap":
+                    p.setPen(QPen(warn, 1.5, Qt.PenStyle.DashLine))
+                    p.drawLine(QPointF(x0, top + self.LANE / 2), QPointF(x1, top + self.LANE / 2))
+                mid = (x0 + x1) / 2
+                marker = QPainterPath()
+                marker.moveTo(mid - 3.5, top); marker.lineTo(mid + 3.5, top); marker.lineTo(mid, top + 5); marker.closeSubpath()
+                p.fillPath(marker, warn)
             p.setPen(QPen(color("bg"), 1))
             for frame, kind in lane["keys"]:
                 x, y, r = self._x(frame), top + self.LANE / 2, 4.5 if kind != "brush" else 3.
@@ -374,6 +416,11 @@ class TrackView(QWidget):
                 tip += " · " + tr({"motion": "Motion key", "shape": "Shape key", "brush": "Brush edit"}[kind])
             elif any(a <= frame <= b for a, b in lane["hidden"]):
                 tip += " · " + tr("hidden")
+            for kind, a, b in lane.get("flags", []):
+                if a <= frame <= b:
+                    tip += "\n" + (tr("Short appearance: frames {a}–{b} ({n} frames), often a false detection", a=a, b=b, n=b - a + 1)
+                                   if kind == "blip" else
+                                   tr("Short gap: frames {a}–{b} ({n} frames), often a missed detection", a=a, b=b, n=b - a + 1))
         self.setToolTip(tip)
 
     def mouseReleaseEvent(self, _event):
