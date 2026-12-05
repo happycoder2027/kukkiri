@@ -182,4 +182,5 @@ def serve(stream=sys.stdin,emit=None):
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING,format='%(name)s: %(message)s')
     logging.getLogger('kukkiri.mask_review').setLevel(logging.INFO)
+    logging.getLogger('kukkiri.detection_nvdec').setLevel(logging.INFO)
     serve()

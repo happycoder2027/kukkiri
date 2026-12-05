@@ -540,7 +540,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     if getattr(detector,"checkpoint_hash",None): project["detector"]["sha256"]=detector.checkpoint_hash
     if decoder not in ('opencv','ffmpeg'): raise ValueError('Unknown detection decoder')
     fast_input=False
-    nvdec=None
+    nvdec=None;nvdec_skipped=[]
     if decoder=='ffmpeg':
         from kukkiri.detection_pipeline import enabled
         from kukkiri.detection_scan import FFmpegCapture
@@ -549,7 +549,7 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
                     and os.environ.get('KUKKIRI_DETECT_FAST_INPUT','1')!='0'
                     and os.environ.get('KUKKIRI_DETECT_NATIVE_DECODE','1')!='0')
         # NVDEC frames stay on the GPU; unsupported sources keep libav.
-        cap=nvdec=detection_nvdec.open_scan(src,project,first,stop,detector)
+        cap=nvdec=detection_nvdec.open_scan(src,project,first,stop,detector,nvdec_skipped)
         if cap is None: cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
     else: cap = cv2.VideoCapture(str(src))
     if first:
@@ -578,11 +578,13 @@ def scan(src: Path, detector, *, gap=6, threshold=.2, progress=None, start_s=0.,
     else:
         if nvdec is not None:  # GPU frames need the CUDA scan pipeline.
             cap.release();cap=FFmpegCapture(src,project,first,stop,fast_input=fast_input)
+            nvdec_skipped.append('no-gpu-preparer')
             if first: cap.set(cv2.CAP_PROP_POS_FRAMES,first)
         reader=DecodedBatches(cap,first,stop,batch_size,prefetch=os.environ.get('KUKKIRI_DETECT_PREFETCH','1')!='0',
                               prepare=preparer.prepare if preparer is not None else None)
     timings = {"batch_size": batch_size, "batches": 0, "decode_s": 0., "cuts_s": 0.,
                "inference_s": 0., "first_batch_s": 0., "tracking_s": 0.,'prefetch':reader.prefetch}
+    if nvdec_skipped: timings['nvdec_skip']=nvdec_skipped[0]
     encoded = {}
     journal=None
     if checkpoint_dir is not None:

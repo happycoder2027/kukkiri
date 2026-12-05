@@ -14,6 +14,7 @@ conceals bitstream errors instead of reporting them, so set
 from __future__ import annotations
 
 import logging
+import re
 import os
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
@@ -53,17 +54,17 @@ def source_matrix(source, project):
         stream = container.streams.video[0]
         context = stream.codec_context
         if context.name not in _CODECS:
-            return None, f'codec {context.name}'
+            return None, f'codec-{context.name}'
         if context.pix_fmt != 'yuv420p':
-            return None, f'pixel format {context.pix_fmt}'
+            return None, f'pixfmt-{context.pix_fmt}'
         frame = next(container.decode(stream))
         colorspace = int(getattr(frame, 'colorspace', 2) or 2)
         if colorspace not in _MATRICES:
-            return None, f'colorspace {colorspace}'
+            return None, f'colorspace-{colorspace}'
         if (frame.height, frame.width) != (project['height'], project['width']):
-            return None, 'frame size'
+            return None, 'frame-size'
     if _field_coded(source):
-        return None, 'field-coded video'
+        return None, 'field-coded'
     return _MATRICES[colorspace], None
 
 
@@ -282,18 +283,31 @@ class NvdecBatches:
     def __exit__(self, *args): self.close()
 
 
-def open_scan(source, project, first, stop, detector):
-    """Return an NvdecCapture, or None (with the reason logged) to use the CPU decoder."""
-    if not enabled() or getattr(detector, 'backend', None) not in ('lada-v4-fast', 'lada-v4-accurate'):
-        return None
+def _code(text):
+    return re.sub(r'[^A-Za-z0-9_-]+', '-', str(text))[:40]
+
+
+def open_scan(source, project, first, stop, detector, skipped=None):
+    """Return an NvdecCapture, or None to use the CPU decoder.
+
+    ``skipped`` (a list) receives a short reason code without paths, kept in
+    the scan timings so fallbacks are visible in diagnostics.
+    """
+    skipped = [] if skipped is None else skipped
+    if not enabled():
+        skipped.append('disabled'); return None
+    if getattr(detector, 'backend', None) not in ('lada-v4-fast', 'lada-v4-accurate'):
+        skipped.append('backend'); return None
     if not str(getattr(detector, 'device', '')).startswith('cuda'):
-        return None
+        skipped.append('device'); return None
     try:
         matrix, reason = source_matrix(source, project)
         if matrix is None:
+            skipped.append(_code(reason))
             logger.info('Using CPU detection decoding: %s is not handled by NVDEC', reason)
             return None
         return NvdecCapture(source, project, first, stop, device=detector.device, matrix=matrix)
     except Exception as error:  # Missing runtime, unsupported GPU/codec: keep the CPU path.
+        skipped.append('setup-' + _code(type(error).__name__))
         logger.info('Using CPU detection decoding after NVDEC setup failed: %s', error)
         return None
