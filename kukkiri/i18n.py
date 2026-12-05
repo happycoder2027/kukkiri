@@ -4,6 +4,7 @@ LANGUAGES = {"en": "English", "ko": "한국어", "zh_CN": "简体中文", "zh_TW
 
 _STRINGS = {
     'Finalizing and saving detection results…': ('탐지 결과 정리 및 저장 중…', '正在整理并保存检测结果…', '正在整理並儲存偵測結果…'),
+    'Loading detection results…': ('탐지 결과 불러오는 중…', '正在载入检测结果…', '正在載入偵測結果…'),
     'Average detection speed {fps} fps · elapsed {elapsed} · resumed {cached} saved frames': ('평균 탐지 속도 {fps} fps · 경과 {elapsed} · 저장된 {cached}프레임 재개', '平均检测速度 {fps} fps · 已用 {elapsed} · 续用已保存的 {cached} 帧', '平均偵測速度 {fps} fps · 已用 {elapsed} · 續用已儲存的 {cached} 影格'),
     'Resume saved detection progress': ('저장된 탐지 진행 상태 이어가기', '从已保存的检测进度继续', '從已儲存的偵測進度繼續'),
     'Completed batches are saved beside the source video, including empty detections. Interrupted runs replay saved results to rebuild tracking, then detect the remaining frames. Uncheck to discard this run\'s saved progress and start over.': (

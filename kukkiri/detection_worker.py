@@ -139,7 +139,7 @@ def detect(args,cache,progress=None,*,keep_gpu=False,progress_event=None):
         else:
             project=masks.scan(Path(args.input),detector,start_s=args.start,duration_s=args.duration,**options)
         save_started=time.perf_counter()
-        masks.save(project,Path(args.output))
+        masks.save(project,Path(args.output),validated=True)  # both scans validate their result
         save_s=time.perf_counter()-save_started
         scan_s=time.perf_counter()-started
         complete=True

@@ -5,6 +5,7 @@ import base64
 import copy
 import hashlib
 import json
+import pickle
 import logging
 import math
 import os
@@ -242,10 +243,11 @@ def validate(project: dict, src: Path | None = None, *, _checked_masks=None) -> 
         validate(dict(project_without_original(project), regions=original["regions"], cuts=original.get("cuts", [])),_checked_masks=checked)
 
 
-def load(path: Path, src: Path | None = None) -> dict:
+def load(path: Path, src: Path | None = None, *, _checked_masks=None) -> dict:
+    """``_checked_masks`` lets a following merge skip re-checking these payloads."""
     with open(path, encoding="utf-8") as f:
         project = json.load(f)
-    validate(project, src)
+    validate(project, src, _checked_masks=_checked_masks)
     return project
 
 
@@ -258,9 +260,14 @@ def fingerprint(project):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def copy_tree(value):
+    """Deep copy of JSON-like project data, ~3x faster than copy.deepcopy."""
+    return pickle.loads(pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+
+
 def original_snapshot(project):
-    return {"regions": copy.deepcopy(project["regions"]), "cuts": list(project.get("cuts", [])),
-            "scanned_ranges": copy.deepcopy(project.get("scanned_ranges", []))}
+    return {"regions": copy_tree(project["regions"]), "cuts": list(project.get("cuts", [])),
+            "scanned_ranges": copy_tree(project.get("scanned_ranges", []))}
 
 
 def original_project(project):
@@ -269,8 +276,9 @@ def original_project(project):
                 scanned_ranges=original.get("scanned_ranges", []))
 
 
-def save(project: dict, path: Path) -> None:
-    validate(project)
+def save(project: dict, path: Path, *, validated=False) -> None:
+    """``validated``: the caller just validated this exact, unchanged object."""
+    if not validated: validate(project)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
@@ -968,7 +976,7 @@ def merge_scan(previous, detected, first, stop):
     return result
 
 
-def replace_period(previous, replacement, first, stop):
+def replace_period(previous, replacement, first, stop, *, _checked_masks=None):
     """Discard edits only inside an interval; leave all other source frames intact."""
     if previous["source"] != replacement["source"]:
         raise ValueError("Cannot replace masks for different source videos")
@@ -997,7 +1005,7 @@ def replace_period(previous, replacement, first, stop):
     result = dict(previous, regions=regions,
                   cuts=sorted(set(c for c in previous.get("cuts", []) if c <= first or c >= stop)
                               | set(c for c in replacement.get("cuts", []) if first <= c < stop)))
-    validate(result)
+    validate(result, _checked_masks=_checked_masks)
     return result
 
 
@@ -1005,7 +1013,9 @@ def apply_frame_detection(project, detected, frame):
     return apply_period_detection(project,detected,frame,frame+1)
 
 
-def apply_period_detection(project,detected,first,stop):
+def apply_period_detection(project,detected,first,stop,*,_checked_masks=None):
+    """``_checked_masks`` (e.g. from ``load``) is shared by every validation here."""
+    checked={} if _checked_masks is None else _checked_masks
     coverage=detected.get('scan_status')
     if coverage is not None and not coverage['complete']:
         first=max(first,coverage['first']); stop=min(stop,coverage['completed_stop'])
@@ -1031,13 +1041,13 @@ def apply_period_detection(project,detected,first,stop):
                             if key in old: region[key]=copy.deepcopy(old[key])
             remap(detected['regions'])
             if 'original_masks' in detected: remap(detected['original_masks']['regions'])
-    result = replace_period(project, detected, first, stop)
-    baseline = replace_period(original_project(project), original_project(detected), first, stop)
+    result = replace_period(project, detected, first, stop, _checked_masks=checked)
+    baseline = replace_period(original_project(project), original_project(detected), first, stop, _checked_masks=checked)
     result["original_masks"] = original_snapshot(baseline)
     if "detector" in detected: result["detector"]=copy.deepcopy(detected["detector"])
     result["scanned_ranges"]=project.get("scanned_ranges",[])+[[first,stop]]
     if coverage is not None: result['scan_status']=copy.deepcopy(coverage)
-    validate(result)
+    validate(result, _checked_masks=checked)
     return result
 
 

@@ -3572,23 +3572,48 @@ class MaskReviewDialog(QDialog):
                 self.scan_log.write(self.worker.errorString() + "\n")
             self._scan_done(1)
 
+    def _off_ui_thread(self, work):
+        """Run pure data work in a thread while the window keeps repainting.
+
+        Input stays queued until it returns, so nothing can edit the project
+        meanwhile; callers still get the result synchronously.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait
+        from PySide6.QtCore import QEventLoop
+        with ThreadPoolExecutor(1, thread_name_prefix='kukkiri-import') as pool:
+            future = pool.submit(work)
+            while not wait([future], timeout=.03).done:
+                QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            return future.result()
+
+    def _import_detection(self):
+        # Large scans (hundreds of thousands of frames) take seconds to parse,
+        # validate and merge; one validation cache serves all of it.
+        checked = {}
+        project = masks.load(self.scan_output, self.read_src, _checked_masks=checked)
+        detected_project = project
+        if getattr(self,'scan_missing',False):
+            from kukkiri.detection_scan import merge_missing
+            project = merge_missing(self.project,project,self.scan_first,self.scan_stop)
+        elif self.scan_frame_only:
+            project = masks.apply_frame_detection(self.project, project, self.scan_first)
+        else:
+            project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop, _checked_masks=checked)
+        return project, detected_project
+
     def _scan_done(self, code, *unused):
-        if self.worker is None:
+        if self.worker is None or getattr(self,'scan_importing',False):
             return
         self._scan_read()
         if hasattr(self,'scan_fps_timer'): self.scan_fps_timer.stop()
         failed = code != 0
         if code == 0:
             try:
-                project = masks.load(self.scan_output, self.read_src)
-                detected_project=project
-                if getattr(self,'scan_missing',False):
-                    from kukkiri.detection_scan import merge_missing
-                    project=merge_missing(self.project,project,self.scan_first,self.scan_stop)
-                elif self.scan_frame_only:
-                    project = masks.apply_frame_detection(self.project, project, self.scan_first)
-                else:
-                    project = masks.apply_period_detection(self.project, project, self.scan_first, self.scan_stop)
+                self.scan_importing = True
+                if self.scan_progress and self.scan_progress.get('done') == self.scan_progress.get('total'):
+                    self.status.setText(self.status.text().split('\n')[0]+'\n'+tr('Loading detection results…'))
+                try: project, detected_project = self._off_ui_thread(self._import_detection)
+                finally: self.scan_importing = False
                 self._remember()
                 self.project, self.current_id, self.dirty = project, None, True
                 self.project_path=self.scan_project_path

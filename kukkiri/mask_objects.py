@@ -153,9 +153,9 @@ def create(project, name, first, stop, source_ids=()):
         raise ValueError("Choose ordinary regions or create an empty object")
     if len(selected)>1:
         temporary,rid=masks.merge_selected(project,[r["id"] for r in selected],first,stop)
-        region=copy.deepcopy(next(r for r in temporary["regions"] if r["id"]==rid))
+        region=masks.copy_tree(next(r for r in temporary["regions"] if r["id"]==rid))
     elif selected:
-        region=copy.deepcopy(selected[0])
+        region=masks.copy_tree(selected[0])
         region["start"],region["end"]=max(first,region["start"]),min(stop-1,region["end"])
         if region["start"]>region["end"]:
             raise ValueError("Selected region has no masks in this period")
